@@ -60,7 +60,8 @@ Runtime::Value read_typed_slot(
     Runtime::Value v = read_named_slot(rt, name);
     if (v.shape_addr != expected_shape) {
         throw std::runtime_error(
-            "intrinsic: field '" + std::string(name) + "' must be " + std::string(type_label));
+            "intrinsic: field '" + std::string(name) + "' must be " + std::string(type_label) +
+            " (got " + rt.describe_shape(v.shape_addr) + ")");
     }
     return v;
 }
@@ -781,7 +782,8 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                     const auto* sl = v.shape();
                     if (!sl || !sl->is_leaf() || sl->align != 1) {
                         throw std::runtime_error(
-                            "symbols.intern_bytes: field 'bytes' must be a RawBytes leaf value (align = 1)");
+                            "symbols.intern_bytes: field 'bytes' must be a RawBytes leaf value (align = 1, got " +
+                            rt.describe_shape(v.shape_addr) + ")");
                     }
                     return rt.make_symbol(rt.symbols.intern(
                         std::string_view(reinterpret_cast<const char*>(v.bytes.data()), v.bytes.size())));
@@ -791,7 +793,8 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                     const auto* sl = v.shape();
                     if (!sl || !sl->is_leaf() || sl->align != 1) {
                         throw std::runtime_error(
-                            "intrinsics.bytes_at: field 'bytes' must be a RawBytes leaf value (align = 1)");
+                            "intrinsics.bytes_at: field 'bytes' must be a RawBytes leaf value (align = 1, got " +
+                            rt.describe_shape(v.shape_addr) + ")");
                     }
                     auto idx = read_typed_slot(rt, "index", rt.shapes.raw8_shape, "raw8").as_pod<uint64_t>();
                     if (idx >= v.bytes.size()) throw std::out_of_range("intrinsics.bytes_at: out of range");
@@ -802,7 +805,8 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                     const auto* sl = v.shape();
                     if (!sl || !sl->is_leaf() || sl->align != 1) {
                         throw std::runtime_error(
-                            "intrinsics.bytes_slice: field 'bytes' must be a RawBytes leaf value (align = 1)");
+                            "intrinsics.bytes_slice: field 'bytes' must be a RawBytes leaf value (align = 1, got " +
+                            rt.describe_shape(v.shape_addr) + ")");
                     }
                     auto start = read_typed_slot(rt, "start", rt.shapes.raw8_shape, "raw8").as_pod<uint64_t>();
                     auto len = read_typed_slot(rt, "len", rt.shapes.raw8_shape, "raw8").as_pod<uint64_t>();
@@ -819,7 +823,8 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                     if (!sl_l || !sl_l->is_leaf() || sl_l->align != 1 ||
                         !sl_r || !sl_r->is_leaf() || sl_r->align != 1) {
                         throw std::runtime_error(
-                            "intrinsics.bytes_concat: fields 'lhs' and 'rhs' must be RawBytes leaf values (align = 1)");
+                            "intrinsics.bytes_concat: fields 'lhs' and 'rhs' must be RawBytes leaf values (align = 1, got lhs=" +
+                            rt.describe_shape(lhs.shape_addr) + ", rhs=" + rt.describe_shape(rhs.shape_addr) + ")");
                     }
                     std::vector<uint8_t> out = std::move(lhs.bytes);
                     out.insert(out.end(), rhs.bytes.begin(), rhs.bytes.end());

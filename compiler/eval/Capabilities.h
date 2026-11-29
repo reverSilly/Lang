@@ -3,6 +3,8 @@
 #include "CliArgs.h"
 #include "Evaluator.h"
 
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -19,6 +21,33 @@ void install_runtime_with_ffi(Runtime::RuntimeContext& rt);
 void install_all_capabilities(Runtime::RuntimeContext& rt);
 
 namespace CapabilitiesDetail {
+
+// Lightweight non-owning view over an open frame (#this) or closed struct PointerLayout.
+// Provides typed & optional field readers without copying parent structs.
+struct StructView {
+    Runtime::RuntimeContext& rt;
+    Runtime::PointerLayout ptr;
+    std::string_view ctx;
+
+    std::optional<Runtime::PointerLayout> try_field_ptr(std::string_view name) const noexcept;
+    Runtime::PointerLayout field_ptr(std::string_view name) const;
+    std::optional<StructView> try_struct(std::string_view name) const;
+    StructView require_struct(std::string_view name) const;
+
+    Runtime::Value value(std::string_view name) const;
+    Runtime::SymbolId symbol(std::string_view name) const;
+    std::string_view symbol_name(std::string_view name) const;
+    std::optional<std::string_view> try_symbol_name(std::string_view name) const;
+    uint64_t shape_addr(std::string_view name) const;
+    uint64_t u64(std::string_view name) const;
+    uint8_t u8(std::string_view name) const;
+    bool flag(std::string_view name) const;
+    std::vector<uint8_t> raw_bytes(std::string_view name) const;
+    std::string string_bytes(std::string_view name) const;
+};
+
+StructView frame_view(Evaluator& ev, std::string_view ctx = "capabilities");
+Runtime::Value make_sym(Runtime::RuntimeContext& rt, std::string_view name);
 
 Runtime::Value read_field(Evaluator& ev, std::string_view name);
 std::vector<uint8_t> read_raw_bytes(Evaluator& ev, std::string_view name);

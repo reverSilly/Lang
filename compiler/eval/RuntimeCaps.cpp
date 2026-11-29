@@ -8,8 +8,8 @@ namespace reverSilly::Lang::Eval::CapabilitiesDetail {
 
 namespace {
 
-uint8_t read_int_width(Evaluator& ev, std::string_view field_name, std::string_view op_name) {
-    uint64_t w = read_field(ev, field_name).as_pod<uint64_t>();
+uint8_t read_int_width(const StructView& args, std::string_view field_name, std::string_view op_name) {
+    uint64_t w = args.u64(field_name);
     if (w != 1 && w != 2 && w != 4 && w != 8) {
         throw std::runtime_error(
             "capabilities.intrinsics." + std::string(op_name) + ": invalid integer width " + std::to_string(w));
@@ -17,26 +17,13 @@ uint8_t read_int_width(Evaluator& ev, std::string_view field_name, std::string_v
     return static_cast<uint8_t>(w);
 }
 
-uint8_t read_float_width(Evaluator& ev, std::string_view field_name, std::string_view op_name) {
-    uint64_t w = read_field(ev, field_name).as_pod<uint64_t>();
+uint8_t read_float_width(const StructView& args, std::string_view field_name, std::string_view op_name) {
+    uint64_t w = args.u64(field_name);
     if (w != 4 && w != 8) {
         throw std::runtime_error(
             "capabilities.intrinsics." + std::string(op_name) + ": invalid float width " + std::to_string(w));
     }
     return static_cast<uint8_t>(w);
-}
-
-bool read_signed_flag(Evaluator& ev) {
-    return read_field(ev, "signed").as_pod<uint8_t>() != 0;
-}
-
-Runtime::SymbolId read_sym_field(Evaluator& ev, std::string_view field_name) {
-    Runtime::Value v = read_field(ev, field_name);
-    if (v.shape_addr != ev.rt.shapes.symbol_shape) {
-        throw std::runtime_error(
-            "capabilities.intrinsics: field '" + std::string(field_name) + "' must be a Symbol");
-    }
-    return v.as_pod<Runtime::SymbolId>();
 }
 
 Runtime::Value runtime_intrinsic(Runtime::RuntimeContext& rt, Runtime::RuntimeIntrinsicKind kind) {
@@ -46,12 +33,8 @@ Runtime::Value runtime_intrinsic(Runtime::RuntimeContext& rt, Runtime::RuntimeIn
 template <Runtime::IntBinKind Kind>
 Runtime::Value make_int_binop_factory(Runtime::RuntimeContext& rt, std::string name) {
     return native_proto(rt, "capabilities.intrinsics." + name, [name](Evaluator& ev) {
-        Runtime::IntBinOp op{
-            Kind,
-            read_int_width(ev, "width", name),
-            read_sym_field(ev, "lhs"),
-            read_sym_field(ev, "rhs"),
-        };
+        auto args = frame_view(ev, "capabilities.intrinsics");
+        Runtime::IntBinOp op{Kind, read_int_width(args, "width", name), args.symbol("lhs"), args.symbol("rhs")};
         return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
     });
 }
@@ -59,11 +42,12 @@ Runtime::Value make_int_binop_factory(Runtime::RuntimeContext& rt, std::string n
 template <Runtime::IntBinKind SignedKind, Runtime::IntBinKind UnsignedKind>
 Runtime::Value make_signed_int_binop_factory(Runtime::RuntimeContext& rt, std::string name) {
     return native_proto(rt, "capabilities.intrinsics." + name, [name](Evaluator& ev) {
+        auto args = frame_view(ev, "capabilities.intrinsics");
         Runtime::IntBinOp op{
-            read_signed_flag(ev) ? SignedKind : UnsignedKind,
-            read_int_width(ev, "width", name),
-            read_sym_field(ev, "lhs"),
-            read_sym_field(ev, "rhs"),
+            args.flag("signed") ? SignedKind : UnsignedKind,
+            read_int_width(args, "width", name),
+            args.symbol("lhs"),
+            args.symbol("rhs"),
         };
         return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
     });
@@ -72,12 +56,8 @@ Runtime::Value make_signed_int_binop_factory(Runtime::RuntimeContext& rt, std::s
 template <Runtime::FloatBinKind Kind>
 Runtime::Value make_float_binop_factory(Runtime::RuntimeContext& rt, std::string name) {
     return native_proto(rt, "capabilities.intrinsics." + name, [name](Evaluator& ev) {
-        Runtime::FloatBinOp op{
-            Kind,
-            read_float_width(ev, "width", name),
-            read_sym_field(ev, "lhs"),
-            read_sym_field(ev, "rhs"),
-        };
+        auto args = frame_view(ev, "capabilities.intrinsics");
+        Runtime::FloatBinOp op{Kind, read_float_width(args, "width", name), args.symbol("lhs"), args.symbol("rhs")};
         return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
     });
 }
@@ -85,11 +65,12 @@ Runtime::Value make_float_binop_factory(Runtime::RuntimeContext& rt, std::string
 template <Runtime::CmpKind SignedKind, Runtime::CmpKind UnsignedKind>
 Runtime::Value make_int_cmp_factory(Runtime::RuntimeContext& rt, std::string name) {
     return native_proto(rt, "capabilities.intrinsics." + name, [name](Evaluator& ev) {
+        auto args = frame_view(ev, "capabilities.intrinsics");
         Runtime::CmpOp op{
-            read_signed_flag(ev) ? SignedKind : UnsignedKind,
-            read_int_width(ev, "width", name),
-            read_sym_field(ev, "lhs"),
-            read_sym_field(ev, "rhs"),
+            args.flag("signed") ? SignedKind : UnsignedKind,
+            read_int_width(args, "width", name),
+            args.symbol("lhs"),
+            args.symbol("rhs"),
         };
         return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
     });
@@ -98,12 +79,8 @@ Runtime::Value make_int_cmp_factory(Runtime::RuntimeContext& rt, std::string nam
 template <Runtime::CmpKind Kind>
 Runtime::Value make_float_cmp_factory(Runtime::RuntimeContext& rt, std::string name) {
     return native_proto(rt, "capabilities.intrinsics." + name, [name](Evaluator& ev) {
-        Runtime::CmpOp op{
-            Kind,
-            read_float_width(ev, "width", name),
-            read_sym_field(ev, "lhs"),
-            read_sym_field(ev, "rhs"),
-        };
+        auto args = frame_view(ev, "capabilities.intrinsics");
+        Runtime::CmpOp op{Kind, read_float_width(args, "width", name), args.symbol("lhs"), args.symbol("rhs")};
         return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
     });
 }
@@ -187,7 +164,8 @@ Runtime::Value build_intrinsics_module(Runtime::RuntimeContext& rt) {
         {"bit_or", make_int_binop_factory<IB::BitOr>(rt, "bit_or")},
         {"bit_xor", make_int_binop_factory<IB::BitXor>(rt, "bit_xor")},
         {"bit_not", native_proto(rt, "capabilities.intrinsics.bit_not", [](Evaluator& ev) {
-            Runtime::IntUnaryOp op{IU::BitNot, read_int_width(ev, "width", "bit_not"), read_sym_field(ev, "src")};
+            auto args = frame_view(ev, "capabilities.intrinsics.bit_not");
+            Runtime::IntUnaryOp op{IU::BitNot, read_int_width(args, "width", "bit_not"), args.symbol("src")};
             return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
         })},
         {"shl", make_int_binop_factory<IB::Shl>(rt, "shl")},
@@ -195,18 +173,19 @@ Runtime::Value build_intrinsics_module(Runtime::RuntimeContext& rt) {
 
         // Integer width conversions -> bytes(to_width)
         {"ext_int", native_proto(rt, "capabilities.intrinsics.ext_int", [](Evaluator& ev) {
-            bool is_signed = read_signed_flag(ev);
-            uint8_t from_w = read_int_width(ev, "from", "ext_int");
-            uint8_t to_w = read_int_width(ev, "to", "ext_int");
+            auto args = frame_view(ev, "capabilities.intrinsics.ext_int");
+            uint8_t from_w = read_int_width(args, "from", "ext_int");
+            uint8_t to_w = read_int_width(args, "to", "ext_int");
             if (from_w >= to_w) throw std::runtime_error("capabilities.intrinsics.ext_int: requires from < to");
-            Runtime::CastOp op{is_signed ? CK::SExt : CK::ZExt, from_w, to_w, read_sym_field(ev, "src")};
+            Runtime::CastOp op{args.flag("signed") ? CK::SExt : CK::ZExt, from_w, to_w, args.symbol("src")};
             return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
         })},
         {"trunc_int", native_proto(rt, "capabilities.intrinsics.trunc_int", [](Evaluator& ev) {
-            uint8_t from_w = read_int_width(ev, "from", "trunc_int");
-            uint8_t to_w = read_int_width(ev, "to", "trunc_int");
+            auto args = frame_view(ev, "capabilities.intrinsics.trunc_int");
+            uint8_t from_w = read_int_width(args, "from", "trunc_int");
+            uint8_t to_w = read_int_width(args, "to", "trunc_int");
             if (from_w <= to_w) throw std::runtime_error("capabilities.intrinsics.trunc_int: requires from > to");
-            Runtime::CastOp op{CK::Trunc, from_w, to_w, read_sym_field(ev, "src")};
+            Runtime::CastOp op{CK::Trunc, from_w, to_w, args.symbol("src")};
             return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
         })},
 
@@ -218,35 +197,36 @@ Runtime::Value build_intrinsics_module(Runtime::RuntimeContext& rt) {
 
         // Float / integer conversions -> bytes(to_width)
         {"ext_float", native_proto(rt, "capabilities.intrinsics.ext_float", [](Evaluator& ev) {
-            Runtime::CastOp op{CK::FPExt, 4, 8, read_sym_field(ev, "src")};
+            Runtime::CastOp op{CK::FPExt, 4, 8, frame_view(ev, "capabilities.intrinsics.ext_float").symbol("src")};
             return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
         })},
         {"trunc_float", native_proto(rt, "capabilities.intrinsics.trunc_float", [](Evaluator& ev) {
-            Runtime::CastOp op{CK::FPTrunc, 8, 4, read_sym_field(ev, "src")};
+            Runtime::CastOp op{CK::FPTrunc, 8, 4, frame_view(ev, "capabilities.intrinsics.trunc_float").symbol("src")};
             return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
         })},
         {"int_to_float", native_proto(rt, "capabilities.intrinsics.int_to_float", [](Evaluator& ev) {
-            bool is_signed = read_signed_flag(ev);
-            uint8_t from_w = read_int_width(ev, "from", "int_to_float");
-            uint8_t to_w = read_float_width(ev, "to", "int_to_float");
-            Runtime::CastOp op{is_signed ? CK::SIToFP : CK::UIToFP, from_w, to_w, read_sym_field(ev, "src")};
+            auto args = frame_view(ev, "capabilities.intrinsics.int_to_float");
+            uint8_t from_w = read_int_width(args, "from", "int_to_float");
+            uint8_t to_w = read_float_width(args, "to", "int_to_float");
+            Runtime::CastOp op{args.flag("signed") ? CK::SIToFP : CK::UIToFP, from_w, to_w, args.symbol("src")};
             return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
         })},
         {"float_to_int", native_proto(rt, "capabilities.intrinsics.float_to_int", [](Evaluator& ev) {
-            bool is_signed = read_signed_flag(ev);
-            uint8_t from_w = read_float_width(ev, "from", "float_to_int");
-            uint8_t to_w = read_int_width(ev, "to", "float_to_int");
-            Runtime::CastOp op{is_signed ? CK::FPToSI : CK::FPToUI, from_w, to_w, read_sym_field(ev, "src")};
+            auto args = frame_view(ev, "capabilities.intrinsics.float_to_int");
+            uint8_t from_w = read_float_width(args, "from", "float_to_int");
+            uint8_t to_w = read_int_width(args, "to", "float_to_int");
+            Runtime::CastOp op{args.flag("signed") ? CK::FPToSI : CK::FPToUI, from_w, to_w, args.symbol("src")};
             return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
         })},
 
         // Comparisons -> bytes(1, 1) (0x01 / 0x00)
         {"eq_bytes", native_proto(rt, "capabilities.intrinsics.eq_bytes", [](Evaluator& ev) {
-            uint64_t w = read_field(ev, "width").as_pod<uint64_t>();
+            auto args = frame_view(ev, "capabilities.intrinsics.eq_bytes");
+            uint64_t w = args.u64("width");
             if (w == 0 || w > 255) {
                 throw std::runtime_error("capabilities.intrinsics.eq_bytes: width must be in 1..255");
             }
-            Runtime::CmpOp op{CM::EqBytes, static_cast<uint8_t>(w), read_sym_field(ev, "lhs"), read_sym_field(ev, "rhs")};
+            Runtime::CmpOp op{CM::EqBytes, static_cast<uint8_t>(w), args.symbol("lhs"), args.symbol("rhs")};
             return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
         })},
         {"lt_int", make_int_cmp_factory<CM::SLt, CM::ULt>(rt, "lt_int")},
