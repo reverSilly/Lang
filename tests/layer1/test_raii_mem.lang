@@ -35,12 +35,12 @@ cond := $($.mem.is_pod (#shape($.plain))) ; #evaluate($.assert_true) ; #drop(.co
 
 ! __destroy at offset 0 (verifies shape_ptr ~= 0 check, not addr ~= 0) !
 d_at_zero := { __destroy := self -> {} ; tag := 1 } ;
-cond := ~($($.mem.is_pod (#shape($.d_at_zero)))) ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := ~($($.mem.is_pod (#shape(#deref(.d_at_zero))))) ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 ! Nested struct containing a non-POD child !
 r_tmp := $.make_res (1, .log) ;
 nested_check := { a := 10 ; inner := $.mem.move (.r_tmp) } ;
-cond := ~($($.mem.is_pod (#shape($.nested_check)))) ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := ~($($.mem.is_pod (#shape(#deref(.nested_check))))) ; #evaluate($.assert_true) ; #drop(.cond) ;
 $.mem.drop (.nested_check) ;
 cond := $.log == 1 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
@@ -89,7 +89,7 @@ owned_buf := {
         )
     }
 } ;
-cond := ~($($.mem.is_pod (#shape($.owned_buf)))) ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := ~($($.mem.is_pod (#shape(#deref(.owned_buf))))) ; #evaluate($.assert_true) ; #drop(.cond) ;
 $.mem.drop (.owned_buf) ;
 
 ! ---------------------------------------------------------------------------- !
@@ -121,7 +121,7 @@ cond := $.holder.f.id == 4 ; #evaluate($.assert_true) ; #drop(.cond) ;
 cond := (#field(#this, r_new)).shape_ptr == (#field(#this, __nonexistent__)).shape_ptr ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 ! Uninitialized slot -> move_into must NOT call __destroy on uninit garbage !
-res_sh := #shape($.holder.f) ;
+res_sh := #shape(#deref(.holder.f)) ;
 uninit_s := #allocate($.res_sh, $.T) ;
 r_init := $.make_res (5, .log) ;
 $.mem.move_into (.uninit_s, .r_init) ;
