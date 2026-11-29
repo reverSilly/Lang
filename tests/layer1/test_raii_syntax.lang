@@ -1,0 +1,197 @@
+! ============================================================================ !
+! tests/layer1/test_raii_syntax.lang — Layer 1 RAII Syntax & POD Gate E2E      !
+! ============================================================================ !
+
+assert_true := ^(
+    ok if $.cond else #deref(#field(#this, __assertion_failed__))
+) ;
+
+F_raw := false ; F := $.F_raw.__raw ;
+T_raw := true  ; T := $.T_raw.__raw ;
+
+! Mutable destruction log accumulator (log = log * 10 + id) !
+log := #allocate_val(0, $.T) ;
+
+! Helper factory: non-POD tracked resource !
+make_res := p -> {
+    id        := $.p.\0 ;
+    __destroy := {
+        __env  := { log_p := $.p.\1 } ;
+        __code := ^(
+            old := #deref($.log_p) ;
+            rid := #deref(#field($.__arg, id)) ;
+            #write($.log_p, $.old * 10 + $.rid) ;
+            {}
+        )
+    }
+} ;
+
+! ---------------------------------------------------------------------------- !
+! 1. Deref (`$ptr`) POD Gate: POD values deref cleanly                         !
+! ---------------------------------------------------------------------------- !
+n := 42 ;
+cond := $.n == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
+pt := { x := 3 ; y := 4 } ;
+pt_copy := $.pt ;
+cond := $.pt_copy.x + $.pt_copy.y == 7 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+! ---------------------------------------------------------------------------- !
+! 2. Assign (`dst = rhs`): POD write, non-POD move-assign, Pointer-into-Ptr    !
+! ---------------------------------------------------------------------------- !
+.log = 0 ;
+x_mut := #allocate_val(10, $.T) ;
+.x_mut = 25 ;
+cond := $.x_mut == 25 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+! Non-POD move-assign from fresh factory call (unbound slot -> move_into) !
+r_init := $.make_res (1, .log) ;
+holder := #block(^(
+    f := #allocate_val(#deref(#parent(#this).r_init), $#parent(#this).T)
+), $.T) ;
+#drop(.r_init) ;
+
+.holder.f = $.make_res (2, .log) ;
+cond := $.log == 1 ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := $.holder.f.id == 2 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+! Non-POD move-assign from explicit $.mem.move (.r) !
+r3 := $.make_res (3, .log) ;
+.holder.f = $.mem.move (.r3) ;
+cond := $.log == 12 ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := $.holder.f.id == 3 ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := (#field(#this, r3)).shape_ptr == (#field(#this, __nonexistent__)).shape_ptr ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+! Pointer value assigned into Pointer-typed slot (POD pointer write) !
+p_slot := #allocate_val(.x_mut, $.T) ;
+y_mut  := #allocate_val(99, $.T) ;
+.p_slot = .y_mut ;
+cond := $$.p_slot == 99 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+$.mem.drop (.holder) ;
+cond := $.log == 123 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+! ---------------------------------------------------------------------------- !
+! 3. Coro resume (`c @ rhs`): POD resume & non-POD move-resume                 !
+! ---------------------------------------------------------------------------- !
+.log = 0 ;
+coro_pod := #new(^(
+    v := $#in ;
+    #break($.v + 10)
+)) ;
+$.coro_pod @ 5 ;
+out_pod := $#in ;
+cond := $.out_pod == 15 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+coro_res := #new(^(
+    rid  := #deref(#field(#in, id)) ;
+    d_fn := #deref(#field(#in, __destroy)) ;
+    $.d_fn (#in) ;
+    #break($.rid)
+)) ;
+r_send := $.make_res (6, .log) ;
+$.coro_res @ ($.mem.move (.r_send)) ;
+out_res := $#in ;
+cond := $.out_res == 6 ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := $.log == 6 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+! ---------------------------------------------------------------------------- !
+! 4. NonEmptyBlock (`{ Expr }`): auto-cleans anonymous temps, keeps named      !
+! ---------------------------------------------------------------------------- !
+.log = 0 ;
+box := {
+    keep := $.make_res (1, .log) ;
+    $.make_res (7, .log) ;
+    $.make_res (8, .log) ;
+    tag := 100
+} ;
+! Anonymous temps (8 then 7) destroyed automatically on block close; keep(1) stays live !
+cond := $.log == 87 ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := $.box.keep.id == 1 ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := $.box.tag == 100 ; #evaluate($.assert_true) ; #drop(.cond) ;
+$.mem.drop (.box) ;
+cond := $.log == 871 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+! ---------------------------------------------------------------------------- !
+! 5a. BreakExpr (`break expr`): cleans all locals in reverse, moves ret out    !
+! ---------------------------------------------------------------------------- !
+.log = 0 ;
+brk_pod := {
+    a := $.make_res (1, .log) ;
+    b := $.make_res (2, .log) ;
+    break 77
+} ;
+cond := $.brk_pod == 77 ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := $.log == 21 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+! Break returning a moved non-POD local (survives cleanup_all, others destroyed) !
+.log = 0 ;
+brk_res := {
+    a := $.make_res (1, .log) ;
+    b := $.make_res (2, .log) ;
+    c := $.make_res (3, .log) ;
+    break $.mem.move (.b)
+} ;
+! c(3) and a(1) destroyed in reverse; b(2) moved out alive !
+cond := $.log == 31 ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := $.brk_res.id == 2 ; #evaluate($.assert_true) ; #drop(.cond) ;
+$.mem.drop (.brk_res) ;
+cond := $.log == 312 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+! ---------------------------------------------------------------------------- !
+! 5b. Function call (`f x`): auto-cleans locals & param, moves non-POD return  !
+! ---------------------------------------------------------------------------- !
+.log = 0 ;
+fn_with_locals := {
+    __env  := { mk := $.make_res ; log_p := .log } ;
+    __code := ^(
+        n  := #deref(#field(#this, __arg)) ;
+        l1 := $.mk (1, $.log_p) ;
+        l2 := $.mk (2, $.log_p) ;
+        $.n + $.l1.id + $.l2.id
+    )
+} ;
+res_n := $.fn_with_locals 10 ;
+cond := $.res_n == 13 ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := $.log == 21 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+! Function consuming a moved non-POD param and returning a new non-POD resource !
+.log = 0 ;
+fn_consume_and_make := {
+    __env  := { mk := $.make_res ; log_p := .log ; m_move := $.mem.move } ;
+    __code := ^(
+        r_in := #deref(#field(#this, __arg)) ;
+        #drop(#field(#this, __arg)) ;
+        tmp := $.mk (9, $.log_p) ;
+        out := $.mk ($.r_in.id + 1, $.log_p) ;
+        $.m_move (.out)
+    )
+} ;
+r_arg := $.make_res (4, .log) ;
+r_out := $.fn_consume_and_make ($.mem.move (.r_arg)) ;
+! Inside fn: out(5) moved out; cleanup_all destroys tmp(9) then r_in(4) => 94 !
+cond := $.log == 94 ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := $.r_out.id == 5 ; #evaluate($.assert_true) ; #drop(.cond) ;
+$.mem.drop (.r_out) ;
+cond := $.log == 945 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+! Early break inside function body (cleans up once, no double-destroy) !
+.log = 0 ;
+fn_early_break := {
+    __env  := { mk := $.make_res ; log_p := .log } ;
+    __code := ^(
+        flag := #deref(#field(#this, __arg)) ;
+        e1 := $.mk (1, $.log_p) ;
+        (
+            e2 := $.mk (2, $.log_p) ;
+            break 100
+        ) if $.flag else (
+            e3 := $.mk (3, $.log_p) ;
+            200
+        )
+    )
+} ;
+eb_val := $.fn_early_break true ;
+cond := $.eb_val == 100 ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := $.log == 21 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+raii_syntax_tests_passed

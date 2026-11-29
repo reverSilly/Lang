@@ -139,9 +139,12 @@ h_tuple := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
 ! --- 3. Register TupleExpr = ControlExpr (_ "," _ ControlExpr)* --- !
 lit_comma  := #block(^( fe := $#parent(#this).fe ; sym := \, ; #break(#evaluate($#parent(#this).c_syn.lit)) ), $.F) ;
 tup_body   := #block(^( fe := $#parent(#this).fe ; \0 := $#parent(#this).ref_ws ; \1 := $#parent(#this).lit_comma ; \2 := $#parent(#this).ref_ws ; \3 := $#parent(#this).ref_ctrl ; #break(#evaluate($#parent(#this).c_syn.seq)) ), $.F) ;
-tup_tail   := #block(^( fe := $#parent(#this).fe ; body := $#parent(#this).tup_body ; min := $#parent(#this).Z ; max := $#parent(#this).MAX ; #break(#evaluate($#parent(#this).c_syn.repeat)) ), $.F) ;
-e_tuple    := #block(^( fe := $#parent(#this).fe ; \0 := $#parent(#this).ref_ctrl ; \1 := $#parent(#this).tup_tail ; #break(#evaluate($#parent(#this).c_syn.seq)) ), $.F) ;
-#block(^( fe := $#parent(#this).fe ; name := TupleExpr ; expr := $#parent(#this).e_tuple ; hidden := $#parent(#this).F ; handler := $#parent(#this).h_tuple ; #evaluate($#parent(#this).c_syn.set_rule) ), $.F) ;
+tup_tail   := #block(^( fe := $#parent(#this).fe ; body := $#parent(#this).tup_body ; min := $#parent(#this).ONE ; max := $#parent(#this).MAX ; #break(#evaluate($#parent(#this).c_syn.repeat)) ), $.F) ;
+e_tup_app  := #block(^( fe := $#parent(#this).fe ; \0 := $#parent(#this).ref_ctrl ; \1 := $#parent(#this).tup_tail ; #break(#evaluate($#parent(#this).c_syn.seq)) ), $.F) ;
+#block(^( fe := $#parent(#this).fe ; name := TupleApp ; expr := $#parent(#this).e_tup_app ; hidden := $#parent(#this).F ; handler := $#parent(#this).h_tuple ; #evaluate($#parent(#this).c_syn.set_rule) ), $.F) ;
+ref_tup_a  := #block(^( fe := $#parent(#this).fe ; name := TupleApp ; #break(#evaluate($#parent(#this).c_syn.ref)) ), $.F) ;
+e_tuple    := #block(^( fe := $#parent(#this).fe ; \0 := $#parent(#this).ref_tup_a ; \1 := $#parent(#this).ref_ctrl ; #break(#evaluate($#parent(#this).c_syn.choice)) ), $.F) ;
+#block(^( fe := $#parent(#this).fe ; name := TupleExpr ; expr := $#parent(#this).e_tuple ; hidden := $#parent(#this).F ; handler := $#parent(#this).Z ; #evaluate($#parent(#this).c_syn.set_rule) ), $.F) ;
 ref_tuple  := #block(^( fe := $#parent(#this).fe ; name := TupleExpr ; #break(#evaluate($#parent(#this).c_syn.ref)) ), $.F) ;
 
 ! --- 4. Wire TupleExpr into LambdaExpr body & Infix --- !

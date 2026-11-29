@@ -7,6 +7,7 @@
 !   3. lib/std/syntax/ops.lang       — Type-dispatched operators (P7 ~ P12)    !
 !   4. lib/std/syntax/functions.lang — Juxtaposition calls, lambdas, `.sym`    !
 !   5. lib/std/syntax/tuples.lang    — Pure transparent tuples (`a, b, c`)     !
+!   6. lib/std/syntax/raii.lang      — POD Gate & block/break RAII cleanup     !
 ! ============================================================================ !
 
 ! 1. Load lib/std/syntax/types.lang -> binds `types` in root #this !
@@ -43,6 +44,13 @@ src := #evaluate($.c_io.read_file) ; #drop(.path) ;
 ast := #evaluate($.c_syn.parse) ; #drop(.src) ;
 p_tups := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
 #evaluate($.p_tups) ;
+
+! 6. Load lib/std/syntax/raii.lang -> registers POD Gate & RAII block/break hooks !
+path := "lib/std/syntax/raii.lang" ;
+src := #evaluate($.c_io.read_file) ; #drop(.path) ;
+ast := #evaluate($.c_syn.parse) ; #drop(.src) ;
+p_raii := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+#evaluate($.p_raii) ;
 
 ! Export full Layer 1 frontend as fe_layer1 !
 fe_layer1 := $.fe ;

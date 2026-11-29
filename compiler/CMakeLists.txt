@@ -167,6 +167,7 @@ foreach(l1_test IN ITEMS
     test_functions
     test_tuples
     test_raii_mem
+    test_raii_syntax
 )
     add_test(
         NAME layer1_${l1_test}

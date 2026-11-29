@@ -226,9 +226,12 @@ kw_ctrl  := #block(^( fe := $#parent(#this).fe ; \0 := $#parent(#this).kw_if ; \
 not_ctrl := #block(^( fe := $#parent(#this).fe ; body := $#parent(#this).kw_ctrl ; positive := $#parent(#this).F ; #break(#evaluate($#parent(#this).c_syn.lookahead)) ), $.F) ;
 
 apply_body := #block(^( fe := $#parent(#this).fe ; \0 := $#parent(#this).ref_ws ; \1 := $#parent(#this).not_ctrl ; \2 := $#parent(#this).ref_prefix ; #break(#evaluate($#parent(#this).c_syn.seq)) ), $.F) ;
-apply_tail := #block(^( fe := $#parent(#this).fe ; body := $#parent(#this).apply_body ; min := $#parent(#this).Z ; max := $#parent(#this).MAX ; #break(#evaluate($#parent(#this).c_syn.repeat)) ), $.F) ;
-e_apply    := #block(^( fe := $#parent(#this).fe ; \0 := $#parent(#this).ref_prefix ; \1 := $#parent(#this).apply_tail ; #break(#evaluate($#parent(#this).c_syn.seq)) ), $.F) ;
-#block(^( fe := $#parent(#this).fe ; name := ApplyExpr ; expr := $#parent(#this).e_apply ; hidden := $#parent(#this).F ; handler := $#parent(#this).h_apply ; #evaluate($#parent(#this).c_syn.set_rule) ), $.F) ;
+apply_tail := #block(^( fe := $#parent(#this).fe ; body := $#parent(#this).apply_body ; min := $#parent(#this).ONE ; max := $#parent(#this).MAX ; #break(#evaluate($#parent(#this).c_syn.repeat)) ), $.F) ;
+e_apply_a  := #block(^( fe := $#parent(#this).fe ; \0 := $#parent(#this).ref_prefix ; \1 := $#parent(#this).apply_tail ; #break(#evaluate($#parent(#this).c_syn.seq)) ), $.F) ;
+#block(^( fe := $#parent(#this).fe ; name := ApplyApp ; expr := $#parent(#this).e_apply_a ; hidden := $#parent(#this).F ; handler := $#parent(#this).h_apply ; #evaluate($#parent(#this).c_syn.set_rule) ), $.F) ;
+ref_app_a  := #block(^( fe := $#parent(#this).fe ; name := ApplyApp ; #break(#evaluate($#parent(#this).c_syn.ref)) ), $.F) ;
+e_apply    := #block(^( fe := $#parent(#this).fe ; \0 := $#parent(#this).ref_app_a ; \1 := $#parent(#this).ref_prefix ; #break(#evaluate($#parent(#this).c_syn.choice)) ), $.F) ;
+#block(^( fe := $#parent(#this).fe ; name := ApplyExpr ; expr := $#parent(#this).e_apply ; hidden := $#parent(#this).F ; handler := $#parent(#this).Z ; #evaluate($#parent(#this).c_syn.set_rule) ), $.F) ;
 ref_apply  := #block(^( fe := $#parent(#this).fe ; name := ApplyExpr ; #break(#evaluate($#parent(#this).c_syn.ref)) ), $.F) ;
 
 ! Re-wire UnaryExpr = (UnaryOp _ UnaryExpr) / ApplyExpr !
@@ -251,8 +254,9 @@ raw_h := ^(
     d_arg  := #block(^( arena := $#parent(#this).arena ; kind := deref ; \0 := $#parent(#this).p_arg ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.caps.constants.\false) ;
     al_p   := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).d_arg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.caps.constants.\false) ;
     s_bp   := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).p_ast ; \1 := $#parent(#this).al_p ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.caps.constants.\false) ;
+    dr_arg := #block(^( arena := $#parent(#this).arena ; kind := drop ; \0 := $#parent(#this).p_arg ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.caps.constants.\false) ;
 
-    code_s := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).s_bp ; \1 := $#parent(#this).b_ast ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $.caps.constants.\false) ;
+    code_s := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).s_bp ; \1 := $#parent(#this).dr_arg ; \2 := $#parent(#this).b_ast ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $.caps.constants.\false) ;
     code_p := #block(^( ast := $#parent(#this).code_s ; #break(#evaluate($#parent(#this).caps.ast.to_proto)) ), $.caps.constants.\false) ;
 
     val := { __env := {} ; __code := $#parent(#this).code_p } ;
