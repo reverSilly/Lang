@@ -380,45 +380,26 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
             return lifted;
         })},
         {"emit", native_proto(rt, "capabilities.backends.interpreter.emit", [](Evaluator& ev) {
-            Ast::ExprPtr expr = load_ast_node(read_field(ev, "ast").as_pod<uint64_t>());
+            auto args = frame_view(ev, "capabilities.backends.interpreter.emit");
+            Ast::ExprPtr expr = load_ast_node(args.u64("ast"));
 
-            // Optional `options` struct: validate `kind` (default: executable) and `target` (default: host).
-            Runtime::PointerLayout opts_ptr = ev.rt.active_coro->current_frame()->field(ev.rt.symbols.intern("options"));
-            if (!opts_ptr.is_null()) {
-                Runtime::PointerLayout kind_ptr = ev.rt.field(opts_ptr, ev.rt.symbols.intern("kind"));
-                if (!kind_ptr.is_null()) {
-                    Runtime::Value kind_val = ev.rt.deref(kind_ptr);
-                    if (kind_val.shape_addr != ev.rt.shapes.symbol_shape) {
-                        throw std::runtime_error("capabilities.backends.interpreter.emit: options.kind must be a Symbol");
-                    }
-                    auto kind_sym = kind_val.as_pod<Runtime::SymbolId>();
-                    if (ev.rt.symbols.name(kind_sym) != "executable") {
-                        throw std::runtime_error(
-                            "capabilities.backends.interpreter.emit: unsupported options.kind '" +
-                            std::string(ev.rt.symbols.name(kind_sym)) + "' (only 'executable' is supported)");
-                    }
+            if (auto opts = args.try_struct("options")) {
+                if (auto kind = opts->try_symbol_name("kind"); kind && *kind != "executable") {
+                    throw std::runtime_error(
+                        "capabilities.backends.interpreter.emit: unsupported options.kind '" +
+                        std::string(*kind) + "' (only 'executable' is supported)");
                 }
-                Runtime::PointerLayout target_ptr = ev.rt.field(opts_ptr, ev.rt.symbols.intern("target"));
-                if (!target_ptr.is_null()) {
-                    auto check_target_field = [&](std::string_view fname, std::string_view expected) {
-                        Runtime::PointerLayout fp = ev.rt.field(target_ptr, ev.rt.symbols.intern(fname));
-                        if (!fp.is_null()) {
-                            Runtime::Value fv = ev.rt.deref(fp);
-                            if (fv.shape_addr != ev.rt.shapes.symbol_shape) {
-                                throw std::runtime_error(
-                                    "capabilities.backends.interpreter.emit: options.target." + std::string(fname) + " must be a Symbol");
-                            }
-                            std::string_view actual = ev.rt.symbols.name(fv.as_pod<Runtime::SymbolId>());
-                            if (actual != expected) {
-                                throw std::runtime_error(
-                                    "capabilities.backends.interpreter.emit: unsupported options.target." + std::string(fname) +
-                                    " '" + std::string(actual) + "' (interpreter backend only supports host '" + std::string(expected) + "')");
-                            }
+                if (auto target = opts->try_struct("target")) {
+                    auto check_target = [&](std::string_view fname, std::string_view expected) {
+                        if (auto actual = target->try_symbol_name(fname); actual && *actual != expected) {
+                            throw std::runtime_error(
+                                "capabilities.backends.interpreter.emit: unsupported options.target." + std::string(fname) +
+                                " '" + std::string(*actual) + "' (interpreter backend only supports host '" + std::string(expected) + "')");
                         }
                     };
-                    check_target_field("arch", host_arch_name());
-                    check_target_field("os", host_os_name());
-                    check_target_field("abi", host_abi_name());
+                    check_target("arch", host_arch_name());
+                    check_target("os", host_os_name());
+                    check_target("abi", host_abi_name());
                 }
             }
 
@@ -437,20 +418,18 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
             out.insert(out.end(), payload.begin(), payload.end());
             out.insert(out.end(), trailer.begin(), trailer.end());
 
-            Runtime::Value target_val = build_struct(ev.rt, {
-                {"arch", ev.rt.make_symbol(ev.rt.symbols.intern(host_arch_name()))},
-                {"os",   ev.rt.make_symbol(ev.rt.symbols.intern(host_os_name()))},
-                {"abi",  ev.rt.make_symbol(ev.rt.symbols.intern(host_abi_name()))},
-            });
-            Runtime::Value meta_val = build_struct(ev.rt, {
-                {"entry",     ev.rt.make_symbol(ev.rt.symbols.intern("main"))},
-                {"link_libs", ev.rt.make_unit()},
-            });
             return build_struct(ev.rt, {
-                {"kind",   ev.rt.make_symbol(ev.rt.symbols.intern("executable"))},
-                {"format", ev.rt.make_symbol(ev.rt.symbols.intern("lang_pack"))},
-                {"target", std::move(target_val)},
-                {"meta",   std::move(meta_val)},
+                {"kind",   make_sym(ev.rt, "executable")},
+                {"format", make_sym(ev.rt, "lang_pack")},
+                {"target", build_struct(ev.rt, {
+                    {"arch", make_sym(ev.rt, host_arch_name())},
+                    {"os",   make_sym(ev.rt, host_os_name())},
+                    {"abi",  make_sym(ev.rt, host_abi_name())},
+                })},
+                {"meta",   build_struct(ev.rt, {
+                    {"entry",     make_sym(ev.rt, "main")},
+                    {"link_libs", ev.rt.make_unit()},
+                })},
                 {"bytes",  ev.rt.make_raw_bytes(out.data(), out.size())},
             });
         })},
@@ -464,8 +443,7 @@ Runtime::Value build_io_module(Runtime::RuntimeContext& rt) {
     // Temporary Phase 1 compile-script file IO (to be superseded by capabilities.ffi).
     return build_struct(rt, {
         {"read_file", native_proto(rt, "capabilities.io.read_file", [](Evaluator& ev) {
-            auto path_raw = read_raw_bytes(ev, "path");
-            std::string path(reinterpret_cast<const char*>(path_raw.data()), path_raw.size());
+            std::string path = frame_view(ev, "capabilities.io.read_file").string_bytes("path");
             std::ifstream ifs(path, std::ios::binary);
             if (!ifs) {
                 throw std::runtime_error("capabilities.io.read_file: failed to open '" + path + "'");
@@ -475,9 +453,9 @@ Runtime::Value build_io_module(Runtime::RuntimeContext& rt) {
             return ev.rt.make_raw_bytes(oss.str());
         })},
         {"write_file", native_proto(rt, "capabilities.io.write_file", [](Evaluator& ev) {
-            auto path_raw = read_raw_bytes(ev, "path");
-            auto data_raw = read_raw_bytes(ev, "bytes");
-            std::string path(reinterpret_cast<const char*>(path_raw.data()), path_raw.size());
+            auto args = frame_view(ev, "capabilities.io.write_file");
+            std::string path = args.string_bytes("path");
+            auto data_raw = args.raw_bytes("bytes");
             std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
             if (!ofs) {
                 throw std::runtime_error("capabilities.io.write_file: failed to open '" + path + "'");
