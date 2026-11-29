@@ -643,6 +643,72 @@ static void test_backends_interpreter_run_isolation() {
     }
 }
 
+
+static void test_backends_interpreter_emit() {
+    RuntimeContext rt;
+    install_all_capabilities(rt);
+    Evaluator ev(rt);
+    Frontend fe;
+
+    // 1. Default emit({ ast }) returns pure Artifact with kind/format/target/meta/bytes (ending in LANGPK01)
+    Value res = ev.run(fe.parse(R"(
+        #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
+        #bind(arena, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), new_arena))), #deref(#field(#this, F)))) ;
+        #bind(sym, #allocate_val(hello, #deref(#field(#this, F)))) ;
+        #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), word))), #deref(#field(#this, F)))) ;
+        #drop(#field(#this, sym)) ;
+        #bind(art, #allocate_val(#evaluate(#deref(#field(#field(#field(#field(#this, capabilities), backends), interpreter), emit))), #deref(#field(#this, F)))) ;
+        #evaluate(#deref(#field(#field(#field(#this, capabilities), ast), destroy_arena))) ;
+        #deref(#field(#this, art))
+    )"));
+
+    // Inspect Artifact fields via shape_of / field_of on a bound root slot
+    ConstructingFrame* rf = rt.active_coro->current_frame();
+    PointerLayout a_ptr = rf->field(rt.symbols.intern("art"));
+    assert(!a_ptr.is_null());
+
+    auto kind_sym = rt.deref(rt.field(a_ptr, rt.symbols.intern("kind"))).as_pod<SymbolId>();
+    assert(rt.symbols.name(kind_sym) == "executable");
+
+    auto fmt_sym = rt.deref(rt.field(a_ptr, rt.symbols.intern("format"))).as_pod<SymbolId>();
+    assert(rt.symbols.name(fmt_sym) == "lang_pack");
+
+    PointerLayout target_ptr = rt.field(a_ptr, rt.symbols.intern("target"));
+    assert(!target_ptr.is_null());
+    assert(!rt.field(target_ptr, rt.symbols.intern("arch")).is_null());
+    assert(!rt.field(target_ptr, rt.symbols.intern("os")).is_null());
+    assert(!rt.field(target_ptr, rt.symbols.intern("abi")).is_null());
+
+    PointerLayout meta_ptr = rt.field(a_ptr, rt.symbols.intern("meta"));
+    assert(!meta_ptr.is_null());
+    auto entry_sym = rt.deref(rt.field(meta_ptr, rt.symbols.intern("entry"))).as_pod<SymbolId>();
+    assert(rt.symbols.name(entry_sym) == "main");
+
+    Value bytes_val = rt.deref(rt.field(a_ptr, rt.symbols.intern("bytes")));
+    assert(bytes_val.bytes.size() > 16);
+    std::string_view magic(
+        reinterpret_cast<const char*>(bytes_val.bytes.data() + bytes_val.bytes.size() - 8), 8);
+    assert(magic == "LANGPK01");
+
+    // 2. Reject unsupported options.kind
+    bool bad_kind_rejected = false;
+    try {
+        (void)ev.run(fe.parse(R"(
+            #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
+            #bind(arena, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), new_arena))), #deref(#field(#this, F)))) ;
+            #bind(sym, #allocate_val(hello, #deref(#field(#this, F)))) ;
+            #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), word))), #deref(#field(#this, F)))) ;
+            #drop(#field(#this, sym)) ;
+            #bind(options, #allocate_val(#block(^( #bind(kind, #allocate_val(object, #deref(#field(#parent(#this), F)))) ), #deref(#field(#this, F))), #deref(#field(#this, F)))) ;
+            #evaluate(#deref(#field(#field(#field(#field(#this, capabilities), backends), interpreter), emit)))
+        )"));
+    } catch (const std::runtime_error&) {
+        bad_kind_rejected = true;
+    }
+    assert(bad_kind_rejected);
+    (void)res;
+}
+
 int main() {
     test_io_read_write_and_symbols_intern();
     test_intrinsics_bytes_u8_and_eq_shape();
@@ -651,6 +717,7 @@ int main() {
     test_syntax_cst_view_bytes_and_child_view_sym();
     test_install_runtime_isolation();
     test_backends_interpreter_run_isolation();
+    test_backends_interpreter_emit();
     std::cout << "All Capabilities C++ tests passed!" << std::endl;
     return 0;
 }

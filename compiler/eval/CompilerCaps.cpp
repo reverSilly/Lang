@@ -10,7 +10,6 @@
 
 #include <array>
 #include <deque>
-#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -322,6 +321,44 @@ Runtime::Value build_syntax_module(Runtime::RuntimeContext& rt) {
     });
 }
 
+constexpr std::string_view host_arch_name() noexcept {
+#if defined(__x86_64__) || defined(_M_X64)
+    return "x86_64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return "aarch64";
+#elif defined(__riscv) && (__riscv_xlen == 64)
+    return "riscv64";
+#else
+    return "unknown";
+#endif
+}
+
+constexpr std::string_view host_os_name() noexcept {
+#if defined(__linux__)
+    return "linux";
+#elif defined(__APPLE__)
+    return "macos";
+#elif defined(_WIN32)
+    return "windows";
+#else
+    return "unknown";
+#endif
+}
+
+constexpr std::string_view host_abi_name() noexcept {
+#if defined(__APPLE__)
+    return "apple";
+#elif defined(_MSC_VER)
+    return "msvc";
+#elif defined(__GLIBC__)
+    return "gnu";
+#elif defined(__linux__)
+    return "musl";
+#else
+    return "unknown";
+#endif
+}
+
 Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
     // Target backends consume compile-time Core IR (`Ast` handle), never host `Prototype` objects.
     Runtime::Value interpreter_mod = build_struct(rt, {
@@ -342,46 +379,80 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
             }
             return lifted;
         })},
-        {"emit_executable", native_proto(rt, "capabilities.backends.interpreter.emit_executable", [](Evaluator& ev) {
+        {"emit", native_proto(rt, "capabilities.backends.interpreter.emit", [](Evaluator& ev) {
             Ast::ExprPtr expr = load_ast_node(read_field(ev, "ast").as_pod<uint64_t>());
-            auto out_path_raw = read_raw_bytes(ev, "out_path");
-            std::string out_path(reinterpret_cast<const char*>(out_path_raw.data()), out_path_raw.size());
-            if (out_path.empty()) {
-                throw std::runtime_error("capabilities.backends.interpreter.emit_executable: empty out_path");
+
+            // Optional `options` struct: validate `kind` (default: executable) and `target` (default: host).
+            Runtime::PointerLayout opts_ptr = ev.rt.active_coro->current_frame()->field(ev.rt.symbols.intern("options"));
+            if (!opts_ptr.is_null()) {
+                Runtime::PointerLayout kind_ptr = ev.rt.field(opts_ptr, ev.rt.symbols.intern("kind"));
+                if (!kind_ptr.is_null()) {
+                    Runtime::Value kind_val = ev.rt.deref(kind_ptr);
+                    if (kind_val.shape_addr != ev.rt.shapes.symbol_shape) {
+                        throw std::runtime_error("capabilities.backends.interpreter.emit: options.kind must be a Symbol");
+                    }
+                    auto kind_sym = kind_val.as_pod<Runtime::SymbolId>();
+                    if (ev.rt.symbols.name(kind_sym) != "executable") {
+                        throw std::runtime_error(
+                            "capabilities.backends.interpreter.emit: unsupported options.kind '" +
+                            std::string(ev.rt.symbols.name(kind_sym)) + "' (only 'executable' is supported)");
+                    }
+                }
+                Runtime::PointerLayout target_ptr = ev.rt.field(opts_ptr, ev.rt.symbols.intern("target"));
+                if (!target_ptr.is_null()) {
+                    auto check_target_field = [&](std::string_view fname, std::string_view expected) {
+                        Runtime::PointerLayout fp = ev.rt.field(target_ptr, ev.rt.symbols.intern(fname));
+                        if (!fp.is_null()) {
+                            Runtime::Value fv = ev.rt.deref(fp);
+                            if (fv.shape_addr != ev.rt.shapes.symbol_shape) {
+                                throw std::runtime_error(
+                                    "capabilities.backends.interpreter.emit: options.target." + std::string(fname) + " must be a Symbol");
+                            }
+                            std::string_view actual = ev.rt.symbols.name(fv.as_pod<Runtime::SymbolId>());
+                            if (actual != expected) {
+                                throw std::runtime_error(
+                                    "capabilities.backends.interpreter.emit: unsupported options.target." + std::string(fname) +
+                                    " '" + std::string(actual) + "' (interpreter backend only supports host '" + std::string(expected) + "')");
+                            }
+                        }
+                    };
+                    check_target_field("arch", host_arch_name());
+                    check_target_field("os", host_os_name());
+                    check_target_field("abi", host_abi_name());
+                }
             }
 
             std::span<const uint8_t> stub = embedded_lang_stub();
             if (stub.empty()) {
-                throw std::runtime_error("capabilities.backends.interpreter.emit_executable: embedded lang_stub is empty");
+                throw std::runtime_error("capabilities.backends.interpreter.emit: embedded lang_stub is empty");
             }
 
             std::vector<uint8_t> payload = Ast::serialize(expr);
             std::array<uint8_t, Ast::kPackTrailerSize> trailer{};
             Ast::encode_pack_trailer(static_cast<uint64_t>(payload.size()), trailer);
 
-            {
-                std::ofstream ofs(out_path, std::ios::binary | std::ios::trunc);
-                if (!ofs) {
-                    throw std::runtime_error(
-                        "capabilities.backends.interpreter.emit_executable: failed to open '" + out_path + "'");
-                }
-                ofs.write(reinterpret_cast<const char*>(stub.data()), static_cast<std::streamsize>(stub.size()));
-                ofs.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
-                ofs.write(reinterpret_cast<const char*>(trailer.data()), static_cast<std::streamsize>(trailer.size()));
-                if (!ofs) {
-                    throw std::runtime_error(
-                        "capabilities.backends.interpreter.emit_executable: write failed for '" + out_path + "'");
-                }
-            }
+            std::vector<uint8_t> out;
+            out.reserve(stub.size() + payload.size() + trailer.size());
+            out.insert(out.end(), stub.begin(), stub.end());
+            out.insert(out.end(), payload.begin(), payload.end());
+            out.insert(out.end(), trailer.begin(), trailer.end());
 
-            std::error_code ec;
-            std::filesystem::permissions(
-                out_path,
-                std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec | std::filesystem::perms::others_exec,
-                std::filesystem::perm_options::add,
-                ec);
-
-            return ev.rt.make_unit();
+            Runtime::Value target_val = build_struct(ev.rt, {
+                {"arch", ev.rt.make_symbol(ev.rt.symbols.intern(host_arch_name()))},
+                {"os",   ev.rt.make_symbol(ev.rt.symbols.intern(host_os_name()))},
+                {"abi",  ev.rt.make_symbol(ev.rt.symbols.intern(host_abi_name()))},
+            });
+            Runtime::Value meta_val = build_struct(ev.rt, {
+                {"entry",     ev.rt.make_symbol(ev.rt.symbols.intern("main"))},
+                {"link_libs", ev.rt.make_unit()},
+            });
+            return build_struct(ev.rt, {
+                {"kind",   ev.rt.make_symbol(ev.rt.symbols.intern("executable"))},
+                {"format", ev.rt.make_symbol(ev.rt.symbols.intern("lang_pack"))},
+                {"target", std::move(target_val)},
+                {"meta",   std::move(meta_val)},
+                {"bytes",  ev.rt.make_raw_bytes(out.data(), out.size())},
+            });
         })},
     });
     return build_struct(rt, {
