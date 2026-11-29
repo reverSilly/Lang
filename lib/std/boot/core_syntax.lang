@@ -1,4 +1,3 @@
-! ============================================================================ !
 ! lib/std/boot/core_syntax.lang — Type-Agnostic Layer 1 Structural Syntax      !
 ! (Written in fe_boot1: ^, .a, p.a, $p, basic :=)                              !
 !                                                                              !

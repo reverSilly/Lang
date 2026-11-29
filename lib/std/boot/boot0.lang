@@ -1,4 +1,3 @@
-! ============================================================================ !
 ! lib/std/boot0.lang — Stage 1 Pure Layer 0 Bootstrap (5 Hardcoded Symbols)    !
 !                                                                              !
 ! Registers ONLY 4 minimal rules on a fresh Layer 0 frontend -> fe_boot1:      !
