@@ -6,10 +6,12 @@
 ! written as readable stageable Prototypes; AST builders only emit thin glue.  !
 ! ============================================================================ !
 
-! --- 1. Pure stageable upward lookup prototype `fn_lookup_sym` --- !
+! --- 1. Pure stageable upward lookup prototype `fn_lookup_sym` (pure Core hot-path) --- !
 lk_iops := {
     zero_raw8 := $#parent(#this).Z ;
-    T_raw     := $#parent(#this).T
+    F_raw     := $#parent(#this).F ;
+    T_raw     := $#parent(#this).T ;
+    eq_i64    := $#parent(#this).p_eq_i64
 } ;
 
 wrap_lk_op := ^(
@@ -30,52 +32,90 @@ wrap_lk_op := ^(
 ) ;
 
 op_raw := ^(
-    cur  := #allocate_val(#parent(#this), $.iops.T_raw) ;
-    res  := #allocate_val(#field($.cur, $.sym), $.iops.T_raw) ;
-    done := #allocate_val(~($.res.addr == $.iops.zero_raw8), $.iops.T_raw) ;
-    (
-        env_p := #field($.cur, __fn_env) ;
-        (
-            .res  = #field($.env_p, $.sym) ;
-            .done = true
-        ) if ~($.env_p.addr == $.iops.zero_raw8) else (
-            .cur = #parent($.cur) ;
-            (
-                .done = true
-            ) if ($.cur.addr == $.iops.zero_raw8) else (
-                .res  = #field($.cur, $.sym) ;
-                .done = ~($.res.addr == $.iops.zero_raw8)
-            )
-        ) ;
-        #drop(.env_p)
-    ) while ~($.done) ;
-    $.res
+    #bind(cur, #allocate_val(#parent(#this), $.iops.T_raw)) ;
+    #bind(res, #allocate_val(#field($.cur, $.sym), $.iops.F_raw)) ;
+    #branch(
+        $#block(^(
+            #bind(a, #allocate_val($#parent(#this).res.addr, $#parent(#this).iops.F_raw)) ;
+            #bind(b, #allocate_val($#parent(#this).iops.zero_raw8, $#parent(#this).iops.F_raw)) ;
+            #break(#evaluate($#parent(#this).iops.eq_i64))
+        ), $.iops.F_raw),
+        ^(
+            #bind(loop_p, #allocate_val(^(
+                #bind(env_p, #allocate_val(#field($.cur, __fn_env), $.iops.F_raw)) ;
+                #branch(
+                    $#block(^(
+                        #bind(a, #allocate_val($#parent(#this).env_p.addr, $#parent(#this).iops.F_raw)) ;
+                        #bind(b, #allocate_val($#parent(#this).iops.zero_raw8, $#parent(#this).iops.F_raw)) ;
+                        #break(#evaluate($#parent(#this).iops.eq_i64))
+                    ), $.iops.F_raw),
+                    ^(
+                        #drop(.env_p) ;
+                        #write(.cur, #parent($.cur)) ;
+                        #branch(
+                            $#block(^(
+                                #bind(a, #allocate_val($#parent(#this).cur.addr, $#parent(#this).iops.F_raw)) ;
+                                #bind(b, #allocate_val($#parent(#this).iops.zero_raw8, $#parent(#this).iops.F_raw)) ;
+                                #break(#evaluate($#parent(#this).iops.eq_i64))
+                            ), $.iops.F_raw),
+                            ^( $.res ),
+                            ^(
+                                #bind(cand, #allocate_val(#field($.cur, $.sym), $.iops.F_raw)) ;
+                                #branch(
+                                    $#block(^(
+                                        #bind(a, #allocate_val($#parent(#this).cand.addr, $#parent(#this).iops.F_raw)) ;
+                                        #bind(b, #allocate_val($#parent(#this).iops.zero_raw8, $#parent(#this).iops.F_raw)) ;
+                                        #break(#evaluate($#parent(#this).iops.eq_i64))
+                                    ), $.iops.F_raw),
+                                    ^( #drop(.cand) ; #evaluate($.loop_p) ),
+                                    ^( $.cand )
+                                )
+                            )
+                        )
+                    ),
+                    ^( #field($.env_p, $.sym) )
+                )
+            ), $.iops.F_raw)) ;
+            #evaluate($.loop_p)
+        ),
+        ^( $.res )
+    )
 ) ;
 fn_lookup_sym := #evaluate($.wrap_lk_op) ; #drop(.op_raw) ;
 
 p_exec_lookup := ^(
-    __p := #field(#parent(#this), $.__cfg.s) ;
-    sym := #deref($.__p) ;
+    #bind(__p, #allocate_val(#field(#parent(#this), $.__cfg.s), $.__cfg.F)) ;
+    #bind(sym, #allocate_val(#deref($.__p), $.__cfg.F)) ;
     #drop($.__p) ;
     #break(#evaluate($.__cfg.op))
 ) ;
 
-! --- 1b. Prototype-first Smart-Bind (`p_smart_bind` + thin AST glue) --- !
+! --- 1b. Prototype-first Smart-Bind (`p_smart_bind`, pure Core hot-path) --- !
 sb_iops := {
     pointer_shape := $#parent(#this).c_con.pointer_shape ;
-    F             := $#parent(#this).F
+    F             := $#parent(#this).F ;
+    eq_i64        := $#parent(#this).p_eq_i64
 } ;
 
 p_sb_raw := ^(
-    (
-        #branch(
-            #bind($.__sb_k, $.__sb_v),
-            ^( #drop(.__sb_k) ; #drop(.__sb_v) ; #drop(.__sb_iops) ),
-            ^( #bind($.__sb_k, #allocate_val($.__sb_v, $.__sb_iops.F)) ; #drop(.__sb_k) ; #drop(.__sb_v) ; #drop(.__sb_iops) )
+    #branch(
+        $#block(^(
+            #bind(sh, #allocate_val(#shape($#parent(#this).__sb_v), $#parent(#this).__sb_iops.F)) ;
+            #bind(a, #allocate_val($.sh.addr, $#parent(#this).__sb_iops.F)) ;
+            #bind(b, #allocate_val($#parent(#this).__sb_iops.pointer_shape.addr, $#parent(#this).__sb_iops.F)) ;
+            #break(#evaluate($#parent(#this).__sb_iops.eq_i64))
+        ), $.__sb_iops.F),
+        ^(
+            #branch(
+                #bind($.__sb_k, $.__sb_v),
+                ^( #drop(.__sb_k) ; #drop(.__sb_v) ; #drop(.__sb_iops) ),
+                ^( #bind($.__sb_k, #allocate_val($.__sb_v, $.__sb_iops.F)) ; #drop(.__sb_k) ; #drop(.__sb_v) ; #drop(.__sb_iops) )
+            )
+        ),
+        ^(
+            #bind($.__sb_k, #allocate_val($.__sb_v, $.__sb_iops.F)) ;
+            #drop(.__sb_k) ; #drop(.__sb_v) ; #drop(.__sb_iops)
         )
-    ) if (#shape($.__sb_v) == $.__sb_iops.pointer_shape) else (
-        #bind($.__sb_k, #allocate_val($.__sb_v, $.__sb_iops.F)) ;
-        #drop(.__sb_k) ; #drop(.__sb_v) ; #drop(.__sb_iops)
     )
 ) ;
 
@@ -308,7 +348,7 @@ raw_h := ^(
     al_lk  := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).sym_ast ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.caps.constants.\false) ;
     s_bind := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_lk ; \1 := $#parent(#this).al_lk ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.caps.constants.\false) ;
 
-    cfg_v  := { s := $#parent(#this).lk_sym ; op := $#parent(#this).env.lookup_sym } ;
+    cfg_v  := { s := $#parent(#this).lk_sym ; op := $#parent(#this).env.lookup_sym ; F := $#parent(#this).F } ;
     n_cfg  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).cfg_v ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.caps.constants.\false) ;
     al_cfg := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).n_cfg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.caps.constants.\false) ;
     b_cfg  := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_cfg ; \1 := $#parent(#this).al_cfg ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.caps.constants.\false) ;
