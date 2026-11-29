@@ -233,9 +233,9 @@ e_apply    := #block(^( fe := $#parent(#this).fe ; \0 := $#parent(#this).ref_app
 #block(^( fe := $#parent(#this).fe ; name := ApplyExpr ; expr := $#parent(#this).e_apply ; hidden := $#parent(#this).F ; handler := $#parent(#this).Z ; #evaluate($#parent(#this).c_syn.set_rule) ), $.F) ;
 ref_apply  := #block(^( fe := $#parent(#this).fe ; name := ApplyExpr ; #break(#evaluate($#parent(#this).c_syn.ref)) ), $.F) ;
 
-! Re-wire UnaryExpr = (UnaryOp _ UnaryExpr) / ApplyExpr !
-e_unary2 := #block(^( fe := $#parent(#this).fe ; \0 := $#parent(#this).e_unary_app ; \1 := $#parent(#this).ref_apply ; #break(#evaluate($#parent(#this).c_syn.choice)) ), $.F) ;
-#block(^( fe := $#parent(#this).fe ; name := UnaryExpr ; expr := $#parent(#this).e_unary2 ; hidden := $#parent(#this).F ; handler := $#parent(#this).h_unary ; #evaluate($#parent(#this).c_syn.set_rule) ), $.F) ;
+! Re-wire UnaryExpr = UnaryApp / ApplyExpr (zero-overhead passthrough) !
+e_unary2 := #block(^( fe := $#parent(#this).fe ; \0 := $#parent(#this).ref_unary_app ; \1 := $#parent(#this).ref_apply ; #break(#evaluate($#parent(#this).c_syn.choice)) ), $.F) ;
+#block(^( fe := $#parent(#this).fe ; name := UnaryExpr ; expr := $#parent(#this).e_unary2 ; hidden := $#parent(#this).F ; handler := $#parent(#this).Z ; #evaluate($#parent(#this).c_syn.set_rule) ), $.F) ;
 
 ! --- 3b. Register LambdaExpr (`param -> body`, strictly single-arg, right-assoc) --- !
 raw_h := ^(
