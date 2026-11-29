@@ -180,7 +180,9 @@ Value invoke_prepared(RuntimeContext& rt, const PreparedCif& state, void* fn_ptr
         if (slot_ptr.shape_ptr != expected.sub_shape_addr()) {
             throw std::runtime_error(
                 "ffi: argument slot '" +
-                std::string(rt.symbols.name(expected.sym)) + "' Shape mismatch");
+                std::string(rt.symbols.name(expected.sym)) + "' Shape mismatch (expected " +
+                rt.describe_shape(expected.sub_shape_addr()) + ", got " +
+                rt.describe_shape(slot_ptr.shape_ptr) + ")");
         }
         arg_ptrs[i] = reinterpret_cast<void*>(slot_ptr.addr);
     }
