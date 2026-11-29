@@ -377,7 +377,7 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
             std::error_code ec;
             std::filesystem::permissions(
                 out_path,
-                std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec | std::filesystem::others_exec,
+                std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec | std::filesystem::perms::others_exec,
                 std::filesystem::perm_options::add,
                 ec);
 
