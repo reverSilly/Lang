@@ -441,112 +441,112 @@ raii_h_env := {
 
 ! --- 1. Override Deref (`$ptr`) --- !
 raw_h := ^(
-    F    := $.caps.constants.\false ;
-    Z    := $.caps.constants.u64_zero ;
-    n_F  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).F ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-    arg  := #block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).Z ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $.F) ;
-    bs   := #evaluate($.caps.syntax.cst_view_bytes) ;
+    F    := $#field(#this, caps).constants.\false ;
+    Z    := $#field(#this, caps).constants.u64_zero ;
+    n_F  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).F ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+    arg  := #block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).Z ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $#field(#this, F)) ;
+    bs   := #evaluate($#field(#this, caps).syntax.cst_view_bytes) ;
     s_nm := #block(^(
         lhs := "__rd_" ; rhs := $#parent(#this).bs ;
         bytes := #evaluate($#parent(#this).caps.intrinsics.bytes_concat) ;
         #break(#evaluate($#parent(#this).caps.symbols.intern_bytes))
-    ), $.F) ;
-    w_s   := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).s_nm ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $.F) ;
-    w_cfg := #block(^( arena := $#parent(#this).arena ; sym := __cfg ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $.F) ;
-    al_a  := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).arg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    s_b   := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_s ; \1 := $#parent(#this).al_a ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
+    ), $#field(#this, F)) ;
+    w_s   := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).s_nm ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $#field(#this, F)) ;
+    w_cfg := #block(^( arena := $#parent(#this).arena ; sym := __cfg ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $#field(#this, F)) ;
+    al_a  := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).arg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    s_b   := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_s ; \1 := $#parent(#this).al_a ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
     cfg_v := { s := $#parent(#this).s_nm } ;
-    n_cfg := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).cfg_v ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-    al_c  := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).n_cfg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    b_c   := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_cfg ; \1 := $#parent(#this).al_c ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    v_op  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).env.p_deref ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-    ev_op := #block(^( arena := $#parent(#this).arena ; kind := evaluate ; \0 := $#parent(#this).v_op ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    in_s  := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).b_c ; \1 := $#parent(#this).ev_op ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $.F) ;
-    v_ip  := #block(^( arena := $#parent(#this).arena ; ast := $#parent(#this).in_s ; #break(#evaluate($#parent(#this).caps.ast.proto)) ), $.F) ;
-    blk_p := #block(^( arena := $#parent(#this).arena ; kind := block ; \0 := $#parent(#this).v_ip ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    dr_p  := #block(^( arena := $#parent(#this).arena ; kind := deref ; \0 := $#parent(#this).blk_p ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    \0 := $.s_b ; \1 := $.dr_p ;
-    #evaluate($.caps.ast.seq)
+    n_cfg := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).cfg_v ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+    al_c  := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).n_cfg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    b_c   := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_cfg ; \1 := $#parent(#this).al_c ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    v_op  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).env.p_deref ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+    ev_op := #block(^( arena := $#parent(#this).arena ; kind := evaluate ; \0 := $#parent(#this).v_op ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    in_s  := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).b_c ; \1 := $#parent(#this).ev_op ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $#field(#this, F)) ;
+    v_ip  := #block(^( arena := $#parent(#this).arena ; ast := $#parent(#this).in_s ; #break(#evaluate($#parent(#this).caps.ast.proto)) ), $#field(#this, F)) ;
+    blk_p := #block(^( arena := $#parent(#this).arena ; kind := block ; \0 := $#parent(#this).v_ip ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    dr_p  := #block(^( arena := $#parent(#this).arena ; kind := deref ; \0 := $#parent(#this).blk_p ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    \0 := $#field(#this, s_b) ; \1 := $#field(#this, dr_p) ;
+    #evaluate($#field(#this, caps).ast.seq)
 ) ;
 h_raii_deref := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
 #block(^( fe := $#parent(#this).fe ; name := Deref ; expr := $#parent(#this).e_deref2 ; hidden := $#parent(#this).F ; handler := $#parent(#this).h_raii_deref ; #evaluate($#parent(#this).c_syn.set_rule) ), $.F) ;
 
 ! --- 2. Override AssignInfix (`dst = rhs`) --- !
 raw_h := ^(
-    F    := $.caps.constants.\false ;
-    Z    := $.caps.constants.u64_zero ;
-    ONE  := $.caps.constants.u64_one ;
-    n_F  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).F ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-    lhs  := #block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).Z   ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $.F) ;
-    rhs  := #block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).ONE ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $.F) ;
-    bs   := #evaluate($.caps.syntax.cst_view_bytes) ;
-    sd_n := #block(^( lhs := "__ad_" ; rhs := $#parent(#this).bs ; bytes := #evaluate($#parent(#this).caps.intrinsics.bytes_concat) ; #break(#evaluate($#parent(#this).caps.symbols.intern_bytes)) ), $.F) ;
-    sr_n := #block(^( lhs := "__ar_" ; rhs := $#parent(#this).bs ; bytes := #evaluate($#parent(#this).caps.intrinsics.bytes_concat) ; #break(#evaluate($#parent(#this).caps.symbols.intern_bytes)) ), $.F) ;
-    w_d  := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).sd_n ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $.F) ;
-    w_r  := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).sr_n ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $.F) ;
-    w_cfg := #block(^( arena := $#parent(#this).arena ; sym := __cfg ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $.F) ;
-    al_r := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).rhs ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    s_r  := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_r ; \1 := $#parent(#this).al_r ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    al_d := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).lhs ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    s_d  := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_d ; \1 := $#parent(#this).al_d ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
+    F    := $#field(#this, caps).constants.\false ;
+    Z    := $#field(#this, caps).constants.u64_zero ;
+    ONE  := $#field(#this, caps).constants.u64_one ;
+    n_F  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).F ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+    lhs  := #block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).Z   ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $#field(#this, F)) ;
+    rhs  := #block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).ONE ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $#field(#this, F)) ;
+    bs   := #evaluate($#field(#this, caps).syntax.cst_view_bytes) ;
+    sd_n := #block(^( lhs := "__ad_" ; rhs := $#parent(#this).bs ; bytes := #evaluate($#parent(#this).caps.intrinsics.bytes_concat) ; #break(#evaluate($#parent(#this).caps.symbols.intern_bytes)) ), $#field(#this, F)) ;
+    sr_n := #block(^( lhs := "__ar_" ; rhs := $#parent(#this).bs ; bytes := #evaluate($#parent(#this).caps.intrinsics.bytes_concat) ; #break(#evaluate($#parent(#this).caps.symbols.intern_bytes)) ), $#field(#this, F)) ;
+    w_d  := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).sd_n ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $#field(#this, F)) ;
+    w_r  := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).sr_n ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $#field(#this, F)) ;
+    w_cfg := #block(^( arena := $#parent(#this).arena ; sym := __cfg ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $#field(#this, F)) ;
+    al_r := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).rhs ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    s_r  := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_r ; \1 := $#parent(#this).al_r ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    al_d := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).lhs ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    s_d  := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_d ; \1 := $#parent(#this).al_d ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
     cfg_v := { sd := $#parent(#this).sd_n ; sr := $#parent(#this).sr_n } ;
-    n_cfg := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).cfg_v ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-    al_c  := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).n_cfg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    b_c   := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_cfg ; \1 := $#parent(#this).al_c ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    v_op  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).env.p_assign ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-    ev_op := #block(^( arena := $#parent(#this).arena ; kind := evaluate ; \0 := $#parent(#this).v_op ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    in_s  := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).b_c ; \1 := $#parent(#this).ev_op ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $.F) ;
-    v_ip  := #block(^( arena := $#parent(#this).arena ; ast := $#parent(#this).in_s ; #break(#evaluate($#parent(#this).caps.ast.proto)) ), $.F) ;
-    blk_p := #block(^( arena := $#parent(#this).arena ; kind := block ; \0 := $#parent(#this).v_ip ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    dr_p  := #block(^( arena := $#parent(#this).arena ; kind := deref ; \0 := $#parent(#this).blk_p ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    \0 := $.s_r ; \1 := $.s_d ; \2 := $.dr_p ;
-    #evaluate($.caps.ast.seq)
+    n_cfg := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).cfg_v ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+    al_c  := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).n_cfg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    b_c   := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_cfg ; \1 := $#parent(#this).al_c ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    v_op  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).env.p_assign ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+    ev_op := #block(^( arena := $#parent(#this).arena ; kind := evaluate ; \0 := $#parent(#this).v_op ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    in_s  := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).b_c ; \1 := $#parent(#this).ev_op ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $#field(#this, F)) ;
+    v_ip  := #block(^( arena := $#parent(#this).arena ; ast := $#parent(#this).in_s ; #break(#evaluate($#parent(#this).caps.ast.proto)) ), $#field(#this, F)) ;
+    blk_p := #block(^( arena := $#parent(#this).arena ; kind := block ; \0 := $#parent(#this).v_ip ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    dr_p  := #block(^( arena := $#parent(#this).arena ; kind := deref ; \0 := $#parent(#this).blk_p ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    \0 := $#field(#this, s_r) ; \1 := $#field(#this, s_d) ; \2 := $#field(#this, dr_p) ;
+    #evaluate($#field(#this, caps).ast.seq)
 ) ;
 h_raii_assign := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
 #block(^( fe := $#parent(#this).fe ; name := AssignInfix ; expr := $#parent(#this).e_assign ; hidden := $#parent(#this).F ; handler := $#parent(#this).h_raii_assign ; #evaluate($#parent(#this).c_syn.set_rule) ), $.F) ;
 
 ! --- 3. Override CoroExpr (`c @ rhs`) --- !
 raw_h := ^(
-    F   := $.caps.constants.\false ;
-    Z   := $.caps.constants.u64_zero ;
-    ONE := $.caps.constants.u64_one ;
-    cnt := #evaluate($.caps.syntax.cst_child_count) ;
-    first := $#block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).Z ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $.F) ;
+    F   := $#field(#this, caps).constants.\false ;
+    Z   := $#field(#this, caps).constants.u64_zero ;
+    ONE := $#field(#this, caps).constants.u64_one ;
+    cnt := #evaluate($#field(#this, caps).syntax.cst_child_count) ;
+    first := $#block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).Z ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $#field(#this, F)) ;
     (
-        $.first
-    ) if ($.cnt == $.ONE) else (
-        T   := $.caps.constants.\true ;
-        acc := #allocate_val($.first, $.T) ;
-        n_F := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).F ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-        bs  := #evaluate($.caps.syntax.cst_view_bytes) ;
-        sc_n := #block(^( lhs := "__cc_" ; rhs := $#parent(#this).bs ; bytes := #evaluate($#parent(#this).caps.intrinsics.bytes_concat) ; #break(#evaluate($#parent(#this).caps.symbols.intern_bytes)) ), $.F) ;
-        sr_n := #block(^( lhs := "__cr_" ; rhs := $#parent(#this).bs ; bytes := #evaluate($#parent(#this).caps.intrinsics.bytes_concat) ; #break(#evaluate($#parent(#this).caps.symbols.intern_bytes)) ), $.F) ;
-        w_c  := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).sc_n ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $.F) ;
-        w_r  := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).sr_n ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $.F) ;
-        w_cfg := #block(^( arena := $#parent(#this).arena ; sym := __cfg ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $.F) ;
-        i := #allocate_val($.ONE, $.T) ;
+        $#field(#this, first)
+    ) if ($#field(#this, cnt) == $#field(#this, ONE)) else (
+        T   := $#field(#this, caps).constants.\true ;
+        acc := #allocate_val($#field(#this, first), $#field(#this, T)) ;
+        n_F := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).F ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+        bs  := #evaluate($#field(#this, caps).syntax.cst_view_bytes) ;
+        sc_n := #block(^( lhs := "__cc_" ; rhs := $#parent(#this).bs ; bytes := #evaluate($#parent(#this).caps.intrinsics.bytes_concat) ; #break(#evaluate($#parent(#this).caps.symbols.intern_bytes)) ), $#field(#this, F)) ;
+        sr_n := #block(^( lhs := "__cr_" ; rhs := $#parent(#this).bs ; bytes := #evaluate($#parent(#this).caps.intrinsics.bytes_concat) ; #break(#evaluate($#parent(#this).caps.symbols.intern_bytes)) ), $#field(#this, F)) ;
+        w_c  := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).sc_n ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $#field(#this, F)) ;
+        w_r  := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).sr_n ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $#field(#this, F)) ;
+        w_cfg := #block(^( arena := $#parent(#this).arena ; sym := __cfg ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $#field(#this, F)) ;
+        i := #allocate_val($#field(#this, ONE), $#field(#this, T)) ;
         (
-            rhs  := #block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).i ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $.F) ;
-            al_c := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).acc ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-            s_c  := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_c ; \1 := $#parent(#this).al_c ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-            al_r := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).rhs ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-            s_r  := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_r ; \1 := $#parent(#this).al_r ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
+            rhs  := #block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).i ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $#field(#this, F)) ;
+            al_c := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).acc ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+            s_c  := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_c ; \1 := $#parent(#this).al_c ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+            al_r := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).rhs ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+            s_r  := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_r ; \1 := $#parent(#this).al_r ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
             cfg_v := { sc := $#parent(#this).sc_n ; sr := $#parent(#this).sr_n } ;
-            n_cfg := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).cfg_v ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-            al_k  := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).n_cfg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-            b_k   := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_cfg ; \1 := $#parent(#this).al_k ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-            v_op  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).env.p_resume ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-            ev_op := #block(^( arena := $#parent(#this).arena ; kind := evaluate ; \0 := $#parent(#this).v_op ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-            in_s  := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).b_k ; \1 := $#parent(#this).ev_op ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $.F) ;
-            v_ip  := #block(^( arena := $#parent(#this).arena ; ast := $#parent(#this).in_s ; #break(#evaluate($#parent(#this).caps.ast.proto)) ), $.F) ;
-            blk_p := #block(^( arena := $#parent(#this).arena ; kind := block ; \0 := $#parent(#this).v_ip ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-            dr_p  := #block(^( arena := $#parent(#this).arena ; kind := deref ; \0 := $#parent(#this).blk_p ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-            nxt   := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).s_c ; \1 := $#parent(#this).s_r ; \2 := $#parent(#this).dr_p ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $.F) ;
-            .acc  = $.nxt ;
-            .i    = $#block(^( a := $#parent(#this).i ; b := $#parent(#this).ONE ; #break(#evaluate($#parent(#this).env.iops.add_i64)) ), $.F) ;
-            #drop(.rhs) ; #drop(.al_c) ; #drop(.s_c) ; #drop(.al_r) ; #drop(.s_r) ; #drop(.cfg_v) ; #drop(.n_cfg) ; #drop(.al_k) ; #drop(.b_k) ; #drop(.v_op) ; #drop(.ev_op) ; #drop(.in_s) ; #drop(.v_ip) ; #drop(.blk_p) ; #drop(.dr_p) ; #drop(.nxt)
-        ) while ($.i < $.cnt) ;
-        $.acc
+            n_cfg := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).cfg_v ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+            al_k  := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).n_cfg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+            b_k   := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_cfg ; \1 := $#parent(#this).al_k ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+            v_op  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).env.p_resume ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+            ev_op := #block(^( arena := $#parent(#this).arena ; kind := evaluate ; \0 := $#parent(#this).v_op ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+            in_s  := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).b_k ; \1 := $#parent(#this).ev_op ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $#field(#this, F)) ;
+            v_ip  := #block(^( arena := $#parent(#this).arena ; ast := $#parent(#this).in_s ; #break(#evaluate($#parent(#this).caps.ast.proto)) ), $#field(#this, F)) ;
+            blk_p := #block(^( arena := $#parent(#this).arena ; kind := block ; \0 := $#parent(#this).v_ip ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+            dr_p  := #block(^( arena := $#parent(#this).arena ; kind := deref ; \0 := $#parent(#this).blk_p ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+            nxt   := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).s_c ; \1 := $#parent(#this).s_r ; \2 := $#parent(#this).dr_p ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $#field(#this, F)) ;
+            #field(#this, acc)  = $#field(#this, nxt) ;
+            #field(#this, i)    = $#block(^( a := $#parent(#this).i ; b := $#parent(#this).ONE ; #break(#evaluate($#parent(#this).env.iops.add_i64)) ), $#field(#this, F)) ;
+            #drop(#field(#this, rhs)) ; #drop(#field(#this, al_c)) ; #drop(#field(#this, s_c)) ; #drop(#field(#this, al_r)) ; #drop(#field(#this, s_r)) ; #drop(#field(#this, cfg_v)) ; #drop(#field(#this, n_cfg)) ; #drop(#field(#this, al_k)) ; #drop(#field(#this, b_k)) ; #drop(#field(#this, v_op)) ; #drop(#field(#this, ev_op)) ; #drop(#field(#this, in_s)) ; #drop(#field(#this, v_ip)) ; #drop(#field(#this, blk_p)) ; #drop(#field(#this, dr_p)) ; #drop(#field(#this, nxt))
+        ) while ($#field(#this, i) < $#field(#this, cnt)) ;
+        $#field(#this, acc)
     )
 ) ;
 h_raii_coro := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
@@ -559,45 +559,45 @@ e_coro2 := #block(^( fe := $#parent(#this).fe ; \0 := $#parent(#this).ref_coro_a
 
 ! --- 4. Override NonEmptyBlock (`{ Expr }`) with `cleanup_unbound` --- !
 raw_h := ^(
-    F     := $.caps.constants.\false ;
-    Z     := $.caps.constants.u64_zero ;
-    b_ast := #block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).Z ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $.F) ;
-    v_cu  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).env.p_cleanup ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-    ev_cu := #block(^( arena := $#parent(#this).arena ; kind := evaluate ; \0 := $#parent(#this).v_cu ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    full  := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).b_ast ; \1 := $#parent(#this).ev_cu ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $.F) ;
-    v_p   := #block(^( arena := $#parent(#this).arena ; ast := $#parent(#this).full ; #break(#evaluate($#parent(#this).caps.ast.proto)) ), $.F) ;
-    n_F   := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).F ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-    kind := block ; \0 := $.v_p ; \1 := $.n_F ;
-    #evaluate($.caps.ast.builtin)
+    F     := $#field(#this, caps).constants.\false ;
+    Z     := $#field(#this, caps).constants.u64_zero ;
+    b_ast := #block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).Z ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $#field(#this, F)) ;
+    v_cu  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).env.p_cleanup ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+    ev_cu := #block(^( arena := $#parent(#this).arena ; kind := evaluate ; \0 := $#parent(#this).v_cu ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    full  := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).b_ast ; \1 := $#parent(#this).ev_cu ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $#field(#this, F)) ;
+    v_p   := #block(^( arena := $#parent(#this).arena ; ast := $#parent(#this).full ; #break(#evaluate($#parent(#this).caps.ast.proto)) ), $#field(#this, F)) ;
+    n_F   := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).F ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+    kind := block ; \0 := $#field(#this, v_p) ; \1 := $#field(#this, n_F) ;
+    #evaluate($#field(#this, caps).ast.builtin)
 ) ;
 h_raii_blk := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
 #block(^( fe := $#parent(#this).fe ; name := NonEmptyBlock ; expr := $#parent(#this).e_blk ; hidden := $#parent(#this).F ; handler := $#parent(#this).h_raii_blk ; #evaluate($#parent(#this).c_syn.set_rule) ), $.F) ;
 
 ! --- 5. Register BreakExpr (`break Expr`) & upgrade ApplyExpr (`p_raii_apply_body`) --- !
 raw_h := ^(
-    F    := $.caps.constants.\false ;
-    Z    := $.caps.constants.u64_zero ;
-    n_F  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).F ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-    arg  := #block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).Z ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $.F) ;
-    bs   := #evaluate($.caps.syntax.cst_view_bytes) ;
-    s_nm := #block(^( lhs := "__bv_" ; rhs := $#parent(#this).bs ; bytes := #evaluate($#parent(#this).caps.intrinsics.bytes_concat) ; #break(#evaluate($#parent(#this).caps.symbols.intern_bytes)) ), $.F) ;
-    w_s  := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).s_nm ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $.F) ;
-    w_cfg := #block(^( arena := $#parent(#this).arena ; sym := __cfg ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $.F) ;
-    al_a := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).arg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    s_b  := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_s ; \1 := $#parent(#this).al_a ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
+    F    := $#field(#this, caps).constants.\false ;
+    Z    := $#field(#this, caps).constants.u64_zero ;
+    n_F  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).F ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+    arg  := #block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).Z ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $#field(#this, F)) ;
+    bs   := #evaluate($#field(#this, caps).syntax.cst_view_bytes) ;
+    s_nm := #block(^( lhs := "__bv_" ; rhs := $#parent(#this).bs ; bytes := #evaluate($#parent(#this).caps.intrinsics.bytes_concat) ; #break(#evaluate($#parent(#this).caps.symbols.intern_bytes)) ), $#field(#this, F)) ;
+    w_s  := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).s_nm ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $#field(#this, F)) ;
+    w_cfg := #block(^( arena := $#parent(#this).arena ; sym := __cfg ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $#field(#this, F)) ;
+    al_a := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).arg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    s_b  := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_s ; \1 := $#parent(#this).al_a ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
     cfg_v := { s := $#parent(#this).s_nm } ;
-    n_cfg := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).cfg_v ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-    al_c  := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).n_cfg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    b_c   := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_cfg ; \1 := $#parent(#this).al_c ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    v_op  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).env.p_brk ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-    ev_op := #block(^( arena := $#parent(#this).arena ; kind := evaluate ; \0 := $#parent(#this).v_op ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    in_s  := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).b_c ; \1 := $#parent(#this).ev_op ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $.F) ;
-    v_ip  := #block(^( arena := $#parent(#this).arena ; ast := $#parent(#this).in_s ; #break(#evaluate($#parent(#this).caps.ast.proto)) ), $.F) ;
-    blk_p := #block(^( arena := $#parent(#this).arena ; kind := block ; \0 := $#parent(#this).v_ip ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    dr_p  := #block(^( arena := $#parent(#this).arena ; kind := deref ; \0 := $#parent(#this).blk_p ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    brk_a := #block(^( arena := $#parent(#this).arena ; kind := break ; \0 := $#parent(#this).dr_p ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-    \0 := $.s_b ; \1 := $.brk_a ;
-    #evaluate($.caps.ast.seq)
+    n_cfg := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).cfg_v ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+    al_c  := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).n_cfg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    b_c   := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_cfg ; \1 := $#parent(#this).al_c ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    v_op  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).env.p_brk ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+    ev_op := #block(^( arena := $#parent(#this).arena ; kind := evaluate ; \0 := $#parent(#this).v_op ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    in_s  := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).b_c ; \1 := $#parent(#this).ev_op ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $#field(#this, F)) ;
+    v_ip  := #block(^( arena := $#parent(#this).arena ; ast := $#parent(#this).in_s ; #break(#evaluate($#parent(#this).caps.ast.proto)) ), $#field(#this, F)) ;
+    blk_p := #block(^( arena := $#parent(#this).arena ; kind := block ; \0 := $#parent(#this).v_ip ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    dr_p  := #block(^( arena := $#parent(#this).arena ; kind := deref ; \0 := $#parent(#this).blk_p ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    brk_a := #block(^( arena := $#parent(#this).arena ; kind := break ; \0 := $#parent(#this).dr_p ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+    \0 := $#field(#this, s_b) ; \1 := $#field(#this, brk_a) ;
+    #evaluate($#field(#this, caps).ast.seq)
 ) ;
 h_raii_break := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
 
@@ -629,48 +629,48 @@ e_apply_app := #block(^( fe := $#parent(#this).fe ; \0 := $#parent(#this).ref_pr
 
 ! Upgrade ApplyExpr handler to use `p_raii_apply_body` (with `p_brk` cleanup on return) !
 raw_h := ^(
-    F   := $.caps.constants.\false ;
-    Z   := $.caps.constants.u64_zero ;
-    ONE := $.caps.constants.u64_one ;
-    cnt := #evaluate($.caps.syntax.cst_child_count) ;
-    first := $#block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).Z ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $.F) ;
+    F   := $#field(#this, caps).constants.\false ;
+    Z   := $#field(#this, caps).constants.u64_zero ;
+    ONE := $#field(#this, caps).constants.u64_one ;
+    cnt := #evaluate($#field(#this, caps).syntax.cst_child_count) ;
+    first := $#block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).Z ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $#field(#this, F)) ;
     (
-        $.first
-    ) if ($.cnt == $.ONE) else (
-        T   := $.caps.constants.\true ;
-        acc := #allocate_val($.first, $.T) ;
-        i   := #allocate_val($.ONE, $.T) ;
-        bs  := #evaluate($.caps.syntax.cst_view_bytes) ;
-        cf_sym := #block(^( lhs := "__cf_" ; rhs := $#parent(#this).bs ; bytes := #evaluate($#parent(#this).caps.intrinsics.bytes_concat) ; #break(#evaluate($#parent(#this).caps.symbols.intern_bytes)) ), $.F) ;
-        ca_sym := #block(^( lhs := "__ca_" ; rhs := $#parent(#this).bs ; bytes := #evaluate($#parent(#this).caps.intrinsics.bytes_concat) ; #break(#evaluate($#parent(#this).caps.symbols.intern_bytes)) ), $.F) ;
-        n_F   := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).F ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-        w_cf  := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).cf_sym ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $.F) ;
-        w_ca  := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).ca_sym ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $.F) ;
-        w_cfg := #block(^( arena := $#parent(#this).arena ; sym := __ap_cfg ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $.F) ;
+        $#field(#this, first)
+    ) if ($#field(#this, cnt) == $#field(#this, ONE)) else (
+        T   := $#field(#this, caps).constants.\true ;
+        acc := #allocate_val($#field(#this, first), $#field(#this, T)) ;
+        i   := #allocate_val($#field(#this, ONE), $#field(#this, T)) ;
+        bs  := #evaluate($#field(#this, caps).syntax.cst_view_bytes) ;
+        cf_sym := #block(^( lhs := "__cf_" ; rhs := $#parent(#this).bs ; bytes := #evaluate($#parent(#this).caps.intrinsics.bytes_concat) ; #break(#evaluate($#parent(#this).caps.symbols.intern_bytes)) ), $#field(#this, F)) ;
+        ca_sym := #block(^( lhs := "__ca_" ; rhs := $#parent(#this).bs ; bytes := #evaluate($#parent(#this).caps.intrinsics.bytes_concat) ; #break(#evaluate($#parent(#this).caps.symbols.intern_bytes)) ), $#field(#this, F)) ;
+        n_F   := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).F ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+        w_cf  := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).cf_sym ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $#field(#this, F)) ;
+        w_ca  := #block(^( arena := $#parent(#this).arena ; sym := $#parent(#this).ca_sym ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $#field(#this, F)) ;
+        w_cfg := #block(^( arena := $#parent(#this).arena ; sym := __ap_cfg ; #break(#evaluate($#parent(#this).caps.ast.word)) ), $#field(#this, F)) ;
         (
-            a_fn  := $.acc ;
-            a_arg := #block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).i ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $.F) ;
-            sb_w_key := $.w_cf ; sb_rhs := $.a_fn ;
-            s_cf := #evaluate($.env.smart_bind) ;
-            #drop(.sb_w_key) ; #drop(.sb_rhs) ;
-            sb_w_key := $.w_ca ; sb_rhs := $.a_arg ;
-            s_ca := #evaluate($.env.smart_bind) ;
-            #drop(.sb_w_key) ; #drop(.sb_rhs) ;
+            a_fn  := $#field(#this, acc) ;
+            a_arg := #block(^( arena := $#parent(#this).arena ; node := $#parent(#this).node ; index := $#parent(#this).i ; #break(#evaluate($#parent(#this).caps.syntax.cst_eval_child)) ), $#field(#this, F)) ;
+            sb_w_key := $#field(#this, w_cf) ; sb_rhs := $#field(#this, a_fn) ;
+            s_cf := #evaluate($#field(#this, env).smart_bind) ;
+            #drop(#field(#this, sb_w_key)) ; #drop(#field(#this, sb_rhs)) ;
+            sb_w_key := $#field(#this, w_ca) ; sb_rhs := $#field(#this, a_arg) ;
+            s_ca := #evaluate($#field(#this, env).smart_bind) ;
+            #drop(#field(#this, sb_w_key)) ; #drop(#field(#this, sb_rhs)) ;
             cfg_v := { cf := $#parent(#this).cf_sym ; ca := $#parent(#this).ca_sym ; p_brk := $#parent(#this).env.p_brk } ;
-            n_cfg := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).cfg_v ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-            al_c  := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).n_cfg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-            b_c   := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_cfg ; \1 := $#parent(#this).al_c ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-            v_ab  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).env.p_apply ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $.F) ;
-            ev_ab := #block(^( arena := $#parent(#this).arena ; kind := evaluate ; \0 := $#parent(#this).v_ab ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-            in_s  := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).b_c ; \1 := $#parent(#this).ev_ab ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $.F) ;
-            v_ip  := #block(^( arena := $#parent(#this).arena ; ast := $#parent(#this).in_s ; #break(#evaluate($#parent(#this).caps.ast.proto)) ), $.F) ;
-            blk_p := #block(^( arena := $#parent(#this).arena ; kind := block ; \0 := $#parent(#this).v_ip ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $.F) ;
-            nxt   := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).s_cf ; \1 := $#parent(#this).s_ca ; \2 := $#parent(#this).blk_p ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $.F) ;
-            .acc  = $.nxt ;
-            .i    = $#block(^( a := $#parent(#this).i ; b := $#parent(#this).ONE ; #break(#evaluate($#parent(#this).env.iops.add_i64)) ), $.F) ;
-            #drop(.a_fn) ; #drop(.a_arg) ; #drop(.s_cf) ; #drop(.s_ca) ; #drop(.cfg_v) ; #drop(.n_cfg) ; #drop(.al_c) ; #drop(.b_c) ; #drop(.v_ab) ; #drop(.ev_ab) ; #drop(.in_s) ; #drop(.v_ip) ; #drop(.blk_p) ; #drop(.nxt)
-        ) while ($.i < $.cnt) ;
-        $.acc
+            n_cfg := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).cfg_v ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+            al_c  := #block(^( arena := $#parent(#this).arena ; kind := allocate_val ; \0 := $#parent(#this).n_cfg ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+            b_c   := #block(^( arena := $#parent(#this).arena ; kind := bind ; \0 := $#parent(#this).w_cfg ; \1 := $#parent(#this).al_c ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+            v_ab  := #block(^( arena := $#parent(#this).arena ; val := $#parent(#this).env.p_apply ; #break(#evaluate($#parent(#this).caps.ast.value)) ), $#field(#this, F)) ;
+            ev_ab := #block(^( arena := $#parent(#this).arena ; kind := evaluate ; \0 := $#parent(#this).v_ab ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+            in_s  := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).b_c ; \1 := $#parent(#this).ev_ab ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $#field(#this, F)) ;
+            v_ip  := #block(^( arena := $#parent(#this).arena ; ast := $#parent(#this).in_s ; #break(#evaluate($#parent(#this).caps.ast.proto)) ), $#field(#this, F)) ;
+            blk_p := #block(^( arena := $#parent(#this).arena ; kind := block ; \0 := $#parent(#this).v_ip ; \1 := $#parent(#this).n_F ; #break(#evaluate($#parent(#this).caps.ast.builtin)) ), $#field(#this, F)) ;
+            nxt   := #block(^( arena := $#parent(#this).arena ; \0 := $#parent(#this).s_cf ; \1 := $#parent(#this).s_ca ; \2 := $#parent(#this).blk_p ; #break(#evaluate($#parent(#this).caps.ast.seq)) ), $#field(#this, F)) ;
+            #field(#this, acc)  = $#field(#this, nxt) ;
+            #field(#this, i)    = $#block(^( a := $#parent(#this).i ; b := $#parent(#this).ONE ; #break(#evaluate($#parent(#this).env.iops.add_i64)) ), $#field(#this, F)) ;
+            #drop(#field(#this, a_fn)) ; #drop(#field(#this, a_arg)) ; #drop(#field(#this, s_cf)) ; #drop(#field(#this, s_ca)) ; #drop(#field(#this, cfg_v)) ; #drop(#field(#this, n_cfg)) ; #drop(#field(#this, al_c)) ; #drop(#field(#this, b_c)) ; #drop(#field(#this, v_ab)) ; #drop(#field(#this, ev_ab)) ; #drop(#field(#this, in_s)) ; #drop(#field(#this, v_ip)) ; #drop(#field(#this, blk_p)) ; #drop(#field(#this, nxt))
+        ) while ($#field(#this, i) < $#field(#this, cnt)) ;
+        $#field(#this, acc)
     )
 ) ;
 h_raii_apply := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
