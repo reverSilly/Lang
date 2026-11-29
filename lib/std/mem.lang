@@ -1,4 +1,3 @@
-! ============================================================================ !
 ! lib/std/mem.lang — Stageable Standard Library RAII & Ownership Primitives    !
 !                                                                              !
 ! Evaluates inside a `#block` (reading `#parent(#this).capabilities`) and      !

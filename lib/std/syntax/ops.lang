@@ -1,4 +1,3 @@
-! ============================================================================ !
 ! lib/std/syntax/ops.lang — Type-Dispatched Layer 1 Operators                  !
 !                                                                              !
 ! Written in Layer 1 (with core_syntax + types + literals active).             !

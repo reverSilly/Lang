@@ -1,4 +1,3 @@
-! ============================================================================ !
 ! lib/std/syntax/raii.lang — Layer 1 RAII & POD Gate Syntax Instrumentation    !
 !                                                                              !
 ! Loaded by lib/std/syntax/layer1.lang after tuples.lang.                      !
