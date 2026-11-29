@@ -1,4 +1,3 @@
-! ============================================================================ !
 ! lib/std/types.lang — Stdlib ZST-Marker Primitive Type System (Pure Layer 1)  !
 !                                                                              !
 ! Written in core_syntax Layer 1 ({}, "...", smart :=, =, if/else, while).     !

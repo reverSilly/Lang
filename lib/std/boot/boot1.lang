@@ -1,4 +1,3 @@
-! ============================================================================ !
 ! lib/std/boot1.lang — Stage 1.5 Bootstrap (uses ^Expr, .a, $p from boot0)     !
 !                                                                              !
 ! Installs Postfix (p.a) and basic BindInfix (x := expr) on fe -> fe_boot1,    !

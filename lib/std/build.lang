@@ -1,4 +1,3 @@
-! ============================================================================ !
 ! lib/std/build.lang — Layer 1 Standalone Executable Builder (`libc` & `mem`)  !
 !                                                                              !
 ! Usage: lang lib/std/start.lang lib/std/build.lang <program.lang> <out_exe>   !
