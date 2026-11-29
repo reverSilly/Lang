@@ -3,7 +3,9 @@
 ! Usage: lang lib/std/start.lang lib/std/build.lang <program.lang> <out_exe>   !
 !   1. Stages `lib/std/libc.lang` & `lib/std/mem.lang` at compile time         !
 !   2. Reads & parses <program.lang> from `args.1`                             !
-!   3. Lifts `libc` and `mem` into target Ast and emits executable to `args.2` !
+!   3. Lifts `libc` and `mem` into target Ast                                  !
+!   4. Emits pure Artifact via `backends.interpreter.emit`                     !
+!   5. Installs Artifact bytes to `args.2` and sets +x via FFI `chmod`         !
 ! ============================================================================ !
 
 ! 1. Stage lib/std/libc.lang at compile time -> pure stageable `libc` value !
@@ -35,8 +37,50 @@ a_bind_mem  := #block(^( arena := $.arena ; kind := bind ; \0 := $.a_w_mem ; \1 
 
 ast := #block(^( arena := $.arena ; \0 := $.a_bind_libc ; \1 := $.a_bind_mem ; \2 := $.user_ast ; #break(#evaluate($.c_ast.seq)) ), $.F) ;
 
-! 5. Emit standalone packed executable to `args.2` !
-out_path := $.args.\2 ;
-#evaluate($.caps.backends.interpreter.emit_executable) ;
-#drop(.ast) ; #drop(.out_path) ;
+! 5. Emit pure Artifact from interpreter backend !
+art := #evaluate($.caps.backends.interpreter.emit) ;
+#drop(.ast) ;
+
+! 6. Install: write Artifact bytes to `args.2`  !
+path := $.args.\2 ;
+bytes := $.art.bytes ;
+#evaluate($.c_io.write_file) ;
+#drop(.bytes) ;
+
+! 7. Install permissions: on POSIX, chmod(path, 0755) when artifact is executable !
+c_int := $.caps.intrinsics ;
+c_con := $.caps.constants ;
+W4    := $(($.c_con.raw4_shape).size) ;
+W8    := $(($.c_con.raw8_shape).size) ;
+p_eq4 := #block(^( width := $.W4 ; lhs := a ; rhs := b ; #break(#evaluate($.c_int.eq_bytes)) ), $.F) ;
+
+sym_exec := executable ;
+sym_win  := windows ;
+is_exec  := #block(^( a := $.art.kind.__raw ; b := $.sym_exec.__raw ; #break(#evaluate($.p_eq4)) ), $.F) ;
+is_win   := #block(^( a := $.art.target.os.__raw ; b := $.sym_win.__raw ; #break(#evaluate($.p_eq4)) ), $.F) ;
+
+#branch($.is_exec, ^(
+    #branch($.is_win, ^( ok ), ^(
+        path_z := #block(^( lhs := $.path ; rhs := $.F ; #break(#evaluate($.c_int.bytes_concat)) ), $.F) ;
+        p_trunc := #block(^( from := $.W8 ; to := $.W4 ; src := x ; #break(#evaluate($.c_int.trunc_int)) ), $.F) ;
+        m755_i64 := 493 ;
+        mode_755 := #block(^( x := $.m755_i64.__raw ; #break(#evaluate($.p_trunc)) ), $.F) ;
+        args_8_4 := #shape($({ \0 := $.c_con.u64_zero ; \1 := $.mode_755 })) ;
+        f_chmod := #block(^(
+            lib  := "" ;
+            name := "chmod" ;
+            abi  := { args := $.args_8_4 ; ret := $.c_con.raw4_shape ; cc := c } ;
+            #break(#evaluate($.caps.ffi.extern_symbol))
+        ), $.F) ;
+        p_path_z := #field(#this, path_z) ;
+        #block(^(
+            \0 := $.p_path_z.addr ;
+            \1 := $.mode_755 ;
+            #break(#evaluate($.f_chmod))
+        ), $.F)
+    ))
+), ^( ok )) ;
+
+#drop(.path) ;
+#drop(.art) ;
 ok

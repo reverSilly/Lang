@@ -92,7 +92,7 @@
 
 ## 5. Capabilities 与 FFI ABI（`Capabilities.cpp`、`RuntimeCaps.cpp`、`CompilerCaps.cpp`、`FfiCaps.cpp`、`FfiDispatch.cpp`）
 
-宿主机 `capabilities` 结构体本身为编译期设施，目标隔离运行环境（`backends.interpreter.run` 与打包可执行文件）**零 `capabilities`**；其中纯数据 `IntrinsicProto`（含 `field_map`、`shapes`、`symbols`、`bytes_*` 及算术/比较指令工厂产物）与 `FfiProto` / `FfiBindPtrProto` 均可经 `ast.value` 跨阶段嵌入目标程序运行。
+宿主机 `capabilities` 结构体本身为编译期设施，目标隔离运行环境（`backends.interpreter.run` 与打包可执行文件）**零 `capabilities`**；其中纯数据 `IntrinsicProto`（含 `field_map`、`shapes`、`symbols` 及算术/比较指令工厂产物）与 `FfiProto` / `FfiBindPtrProto` 均可经 `ast.value` 跨阶段嵌入目标程序运行。
 
 ### 5.1 10 个编译期挂载模块
 1. **`constants`（17 项）**：`true`/`false`（`raw1`）、`u64_zero`/`u64_one`/`u64_max`（`raw8`），以及 12 个 `Pointer(Shape)`（`unit_shape`, `raw1/2/4/8_shape`, `symbol_shape`, `pointer_shape`, `field_entry_shape`, `field_map_shape`, `shape_meta`, `prototype_shape`, `handle_shape`）。
@@ -108,7 +108,7 @@
    - `abi := { args: Pointer(Shape), ret: Pointer(Shape), cc: c }`；两工厂在编译期即急切校验并缓存 `ffi_cif`。
 7. **`ast`（10 项）**：`new_arena`, `destroy_arena`, `word`, `builtin`, `seq`, `value`, `proto`, `to_proto`, `serialize`, `deserialize`。
 8. **`syntax`（19 项）**：`new_layer0`, `destroy_frontend`, `lit`, `range`, `ref`, `any`, `eof`, `seq`, `choice`, `repeat`, `lookahead`, `get_rule`, `set_rule`（执行 CST handler 时除 `node`/`arena` 外会隐式复制 `capabilities` 到回调帧）, `parse`, `cst_child_count`, `cst_view_sym`, `cst_view_bytes`, `cst_child_view_sym`, `cst_eval_child`。
-9. **`backends.interpreter`（2 项）**：`run({ ast })`（新建隔离 `RuntimeContext`+`Evaluator` 执行并回传可跨阶段结果）、`emit_executable({ ast, out_path })`（输出独立打包可执行文件并赋 `+x`）。
+9. **`backends.interpreter`（2 项）**：`run({ ast })`（新建隔离 `RuntimeContext`+`Evaluator` 执行并回传可跨阶段结果）、`emit({ ast, options? }) -> Artifact`（纯内存打包并返回 `{ kind, format, target: { arch, os, abi }, meta: { entry, link_libs }, bytes }`，零磁盘 IO 与权限副作用）。
 10. **`io`（2 项，Phase 1 临时）**：`read_file`, `write_file`。
 
 ### 5.2 FFI `Shape -> ffi_type` 纯净 4 条映射规则（仅支持 `cc = c`）
