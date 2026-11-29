@@ -897,35 +897,9 @@ EvalTask Evaluator::eval_expr(const Ast::ExprPtr& expr) {
 
 EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
     using K = Ast::BuiltinKind;
-    auto describe_shape = [&](uint64_t shape_addr) -> std::string {
-        if (shape_addr == 0) return "null";
-        if (shape_addr == rt.shapes.unit_shape) return "Unit";
-        if (shape_addr == rt.shapes.symbol_shape) return "Symbol";
-        if (shape_addr == rt.shapes.pointer_shape) return "Pointer";
-        if (shape_addr == rt.shapes.shape_meta) return "Shape";
-        if (shape_addr == rt.shapes.prototype_shape) return "Prototype";
-        if (shape_addr == rt.shapes.handle_shape) return "Handle";
-        const auto* sl = reinterpret_cast<const Runtime::ShapeLayout*>(shape_addr);
-        std::string out = "{size=" + std::to_string(sl->size)
-                        + ", align=" + std::to_string(sl->align)
-                        + ", fields=[";
-        const auto* entries = sl->fields.entries_begin();
-        uint32_t shown = 0;
-        bool truncated = false;
-        for (uint32_t i = 0; i < sl->fields.count; ++i) {
-            if (entries[i].sym == 0) continue;
-            if (shown >= 8) { truncated = true; break; }
-            if (shown > 0) out += ", ";
-            out += rt.symbols.name(entries[i].sym);
-            ++shown;
-        }
-        if (truncated) out += ", ...";
-        out += "]}";
-        return out;
-    };
     auto expect_shape = [&](const Runtime::Value& v, uint64_t expected, const char* msg) {
         if (v.shape_addr != expected) {
-            throw std::runtime_error(std::string(msg) + " (got " + describe_shape(v.shape_addr) + ")");
+            throw std::runtime_error(std::string(msg) + " (got " + rt.describe_shape(v.shape_addr) + ")");
         }
     };
 
@@ -1050,7 +1024,7 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
                     }
                 }
                 if (frame) {
-                    std::string f_desc = describe_shape(reinterpret_cast<uint64_t>(&frame->live_shape));
+                    std::string f_desc = rt.describe_shape(reinterpret_cast<uint64_t>(&frame->live_shape));
                     if (!extra.empty()) extra += "; ";
                     extra += "#this has " + f_desc;
                 }
@@ -1065,8 +1039,8 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
             const auto dst = args[0].as_pod<Runtime::PointerLayout>();
             if (!dst.is_null() && dst.shape_ptr != 0 && dst.shape_ptr != args[1].shape_addr) {
                 throw std::runtime_error(
-                    "#write: shape mismatch (destination expects " + describe_shape(dst.shape_ptr)
-                    + ", got " + describe_shape(args[1].shape_addr) + ")");
+                    "#write: shape mismatch (destination expects " + rt.describe_shape(dst.shape_ptr)
+                    + ", got " + rt.describe_shape(args[1].shape_addr) + ")");
             }
             rt.write(dst, args[1]);
             co_return rt.make_unit();

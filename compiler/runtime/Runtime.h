@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <string_view>
 
 namespace reverSilly::Lang::Runtime {
@@ -44,6 +45,7 @@ public:
     PointerLayout field(const PointerLayout& ptr, SymbolId sym) const noexcept;
     Value deref(const PointerLayout& ptr) const;
     void write(const PointerLayout& dst_ptr, const Value& val);
+    std::string describe_shape(uint64_t shape_addr) const;
 };
 
 } // namespace reverSilly::Lang::Runtime

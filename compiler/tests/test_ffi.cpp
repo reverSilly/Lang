@@ -218,7 +218,7 @@ static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
     int32_t rem = rt.deref(rt.field(d_slot->pointer(), rt.symbols.intern("rem"))).as_pod<int32_t>();
     assert(quot == 3 && rem == 2);
 
-    // 3. Shape mismatch on argument must throw
+    // 3. Shape mismatch on argument must throw with readable expected vs actual Shape
     bool arg_threw = false;
     try {
         (void)ev.run(fe.parse(R"(
@@ -226,10 +226,29 @@ static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
             #bind(numer, #allocate_val(#deref(#field(#this, Z)), #deref(#field(#this, F)))) ;
             #evaluate(#deref(#field(#this, c_div)))
         )"));
-    } catch (const std::runtime_error&) {
+    } catch (const std::runtime_error& e) {
+        std::string msg = e.what();
+        assert(msg.find("expected raw4") != std::string::npos);
+        assert(msg.find("got raw8") != std::string::npos);
         arg_threw = true;
     }
     assert(arg_threw);
+
+    // 3b. Passing a Pointer where raw4 is expected must report "got Pointer"
+    bool ptr_arg_threw = false;
+    try {
+        (void)ev.run(fe.parse(R"(
+            #drop(#field(#this, numer)) ;
+            #bind(numer, #allocate_val(#field(#this, Z), #deref(#field(#this, F)))) ;
+            #evaluate(#deref(#field(#this, c_div)))
+        )"));
+    } catch (const std::runtime_error& e) {
+        std::string msg = e.what();
+        assert(msg.find("expected raw4") != std::string::npos);
+        assert(msg.find("got Pointer") != std::string::npos);
+        ptr_arg_threw = true;
+    }
+    assert(ptr_arg_threw);
 
     // 4. Non-C-ABI packed struct layout must be rejected eagerly by extern_symbol
     bool layout_threw = false;

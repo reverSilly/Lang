@@ -128,4 +128,39 @@ void RuntimeContext::write(const PointerLayout& dst_ptr, const Value& val) {
     }
 }
 
+
+std::string RuntimeContext::describe_shape(uint64_t shape_addr) const {
+    if (shape_addr == 0) return "null";
+    if (shape_addr == shapes.unit_shape) return "Unit";
+    if (shape_addr == shapes.raw1_shape) return "raw1";
+    if (shape_addr == shapes.raw2_shape) return "raw2";
+    if (shape_addr == shapes.raw4_shape) return "raw4";
+    if (shape_addr == shapes.raw8_shape) return "raw8";
+    if (shape_addr == shapes.symbol_shape) return "Symbol";
+    if (shape_addr == shapes.pointer_shape) return "Pointer";
+    if (shape_addr == shapes.shape_meta) return "Shape";
+    if (shape_addr == shapes.prototype_shape) return "Prototype";
+    if (shape_addr == shapes.handle_shape) return "Handle";
+    const auto* sl = reinterpret_cast<const ShapeLayout*>(shape_addr);
+    if (sl->is_leaf()) {
+        return "Leaf(size=" + std::to_string(sl->size) + ", align=" + std::to_string(sl->align) + ")";
+    }
+    std::string out = "{size=" + std::to_string(sl->size)
+                    + ", align=" + std::to_string(sl->align)
+                    + ", fields=[";
+    const auto* entries = sl->fields.entries_begin();
+    uint32_t shown = 0;
+    bool truncated = false;
+    for (uint32_t i = 0; i < sl->fields.count; ++i) {
+        if (entries[i].sym == 0) continue;
+        if (shown >= 8) { truncated = true; break; }
+        if (shown > 0) out += ", ";
+        out += symbols.name(entries[i].sym);
+        ++shown;
+    }
+    if (truncated) out += ", ...";
+    out += "]}";
+    return out;
+}
+
 } // namespace reverSilly::Lang::Runtime

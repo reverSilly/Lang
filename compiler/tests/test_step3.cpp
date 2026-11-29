@@ -523,7 +523,7 @@ static void test_runtime_error_diagnostics() {
         std::string msg = e.what();
         assert(msg.find("#write: shape mismatch") != std::string::npos);
         assert(msg.find("destination expects") != std::string::npos);
-        assert(msg.find("got {size=1, align=1, fields=[]}") != std::string::npos);
+        assert(msg.find("got raw1") != std::string::npos);
     }
     assert(threw);
 }
