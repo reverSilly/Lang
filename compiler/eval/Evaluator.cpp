@@ -1,4 +1,5 @@
 #include "Evaluator.h"
+#include "../runtime/Profiler.h"
 
 #include <cstring>
 #include <limits>
@@ -672,6 +673,7 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
         },
 
         [&](const Runtime::RuntimeOp& op) -> Runtime::Value {
+            Runtime::Profiler::record_intrinsic(op.op);
             using K = Runtime::RuntimeIntrinsicKind;
             switch (op.op) {
                 case K::FieldMapEmpty:
@@ -830,6 +832,7 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
 }
 
 EvalTask Evaluator::eval_proto(uint64_t proto_addr) {
+    Runtime::Profiler::record_eval_proto();
     const Runtime::PrototypeObject* obj = rt.prototypes.get(proto_addr);
     if (const auto* ast_p = std::get_if<Runtime::AstProto>(&obj->payload)) {
         co_return co_await eval_expr(ast_p->ast);

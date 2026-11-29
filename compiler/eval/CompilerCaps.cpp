@@ -1,4 +1,6 @@
 #include "Capabilities.h"
+#include "../runtime/Profiler.h"
+#include <chrono>
 
 #include "../ast/Ast.h"
 #include "../ast/AstCodec.h"
@@ -273,6 +275,10 @@ Runtime::Value build_syntax_module(Runtime::RuntimeContext& rt) {
             auto raw = read_raw_bytes(ev, "src");
             std::string_view source(reinterpret_cast<const char*>(raw.data()), raw.size());
 
+            const bool prof = Runtime::Profiler::enabled();
+            const auto t0 = prof ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+            const uint64_t ep0 = prof ? Runtime::Profiler::eval_proto_count() : 0;
+
             AstArena* prev_arena = fe->active_parse_arena;
             fe->active_parse_arena = arena;
             Ast::ExprPtr root;
@@ -283,6 +289,11 @@ Runtime::Value build_syntax_module(Runtime::RuntimeContext& rt) {
                 throw;
             }
             fe->active_parse_arena = prev_arena;
+
+            if (prof) {
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                Runtime::Profiler::log_parse(source, ms, Runtime::Profiler::eval_proto_count() - ep0);
+            }
             return ev.rt.make_handle(arena->alloc(std::move(root)));
         })},
         {"cst_child_count", native_proto(rt, "capabilities.syntax.cst_child_count", [](Evaluator& ev) {
@@ -315,11 +326,21 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
     // Target backends consume compile-time Core IR (`Ast` handle), never host `Prototype` objects.
     Runtime::Value interpreter_mod = build_struct(rt, {
         {"run", native_proto(rt, "capabilities.backends.interpreter.run", [](Evaluator& ev) {
+            const bool prof = Runtime::Profiler::enabled();
+            const auto t0 = prof ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+            const uint64_t ep0 = prof ? Runtime::Profiler::eval_proto_count() : 0;
+
             Ast::ExprPtr expr = load_ast_node(read_field(ev, "ast").as_pod<uint64_t>());
             Runtime::RuntimeContext target_rt;
             Evaluator target_ev(target_rt);
             Runtime::Value target_res = target_ev.run(expr);
-            return intern_ast_value(ev.rt, reify_ast_value(target_rt, target_res));
+            Runtime::Value lifted = intern_ast_value(ev.rt, reify_ast_value(target_rt, target_res));
+
+            if (prof) {
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                Runtime::Profiler::log_run(ms, Runtime::Profiler::eval_proto_count() - ep0);
+            }
+            return lifted;
         })},
         {"emit_executable", native_proto(rt, "capabilities.backends.interpreter.emit_executable", [](Evaluator& ev) {
             Ast::ExprPtr expr = load_ast_node(read_field(ev, "ast").as_pod<uint64_t>());
@@ -356,7 +377,7 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
             std::error_code ec;
             std::filesystem::permissions(
                 out_path,
-                std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec | std::filesystem::perms::others_exec,
+                std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec | std::filesystem::others_exec,
                 std::filesystem::perm_options::add,
                 ec);
 

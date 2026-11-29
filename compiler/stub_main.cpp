@@ -2,6 +2,7 @@
 #include "ast/PackFormat.h"
 #include "eval/CliArgs.h"
 #include "eval/Evaluator.h"
+#include "runtime/Profiler.h"
 #include "runtime/Runtime.h"
 
 #include <array>
@@ -122,6 +123,7 @@ int extract_exit_code(
 } // namespace
 
 int main(int argc, char** argv) {
+    reverSilly::Lang::Runtime::Profiler::SummaryGuard _profile_guard;
     try {
         const auto self_path = get_self_executable_path(argc > 0 ? argv[0] : nullptr);
         const auto ast = load_packed_ast(self_path);
