@@ -1,6 +1,7 @@
 #include "eval/Capabilities.h"
 #include "eval/Evaluator.h"
 #include "parser/Layer0.h"
+#include "runtime/Profiler.h"
 #include "runtime/Runtime.h"
 
 #include <exception>
@@ -12,6 +13,7 @@
 #include <vector>
 
 int main(int argc, char** argv) {
+    reverSilly::Lang::Runtime::Profiler::SummaryGuard _profile_guard;
     if (argc < 2) {
         std::cerr << "Usage: lang <entry.lang> [args...]\n";
         return 1;

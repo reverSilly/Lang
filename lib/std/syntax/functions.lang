@@ -1,4 +1,3 @@
-! ============================================================================ !
 ! lib/std/syntax/functions.lang — Upward `.sym` Lookup, Calls & Lambdas        !
 !                                                                              !
 ! Loaded by lib/std/syntax/layer1.lang after ops.lang (full Layer 1 active).   !

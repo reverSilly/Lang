@@ -1,4 +1,3 @@
-! ============================================================================ !
 ! lib/std/run.lang — Layer 1 Target Program Runner (with `libc` & `mem`)       !
 !                                                                              !
 ! Usage: lang lib/std/start.lang lib/std/run.lang <program.lang>               !

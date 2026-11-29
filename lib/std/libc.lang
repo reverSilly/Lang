@@ -1,4 +1,3 @@
-! ============================================================================ !
 ! lib/std/libc.lang — Standard C89/C99 Declarative FFI Module (Pure Layer 1)   !
 !                                                                              !
 ! Evaluates inside a `#block` (reading `#parent(#this).capabilities`) and `#break`s   !

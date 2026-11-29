@@ -1,4 +1,3 @@
-! ============================================================================ !
 ! lib/std/syntax/tuples.lang — Pure Transparent Tuple Syntax (`a, b, c`)       !
 !                                                                              !
 ! Loaded by lib/std/syntax/layer1.lang after functions.lang (full Layer 1).    !

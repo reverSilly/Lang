@@ -1,4 +1,3 @@
-! ============================================================================ !
 ! lib/std/syntax/layer1.lang — Layer 1 Syntax Preset (written in core_syntax)  !
 !                                                                              !
 ! Assembles the full Layer 1 frontend `fe_layer1` from optional syntax modules:!
