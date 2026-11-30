@@ -194,4 +194,4 @@ eb_val := $.fn_early_break true ;
 cond := $.eb_val == 100 ; #evaluate($.assert_true) ; #drop(.cond) ;
 cond := $.log == 21 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
-raii_syntax_tests_passed
+raii_syntax_tests_passed ; ${}

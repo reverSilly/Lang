@@ -186,6 +186,7 @@ Coroutine::~Coroutine() {
 void Coroutine::release_resources() noexcept {
     frames.clear();
     in_slot.reset();
+    scratch.clear();
     if (root_handle) {
         root_handle.destroy();
         root_handle = {};

@@ -126,4 +126,4 @@ cond := $($.make_adder2 10 32) == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
 box := v -> $.v ;
 cond := $(($.box (15, 27)).\0) + $(($.box (15, 27)).\1) == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
-functions_tests_passed
+functions_tests_passed ; ${}

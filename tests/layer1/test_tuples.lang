@@ -40,4 +40,4 @@ cond := $.dp.\1 == 28 ; #evaluate($.assert_true) ; #drop(.cond) ;
 bf := false ; t_box := #allocate_val($((7, 8)), $.bf.__raw) ;
 cond := $.t_box.\0 + $.t_box.\1 == 15 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
-tuples_tests_passed
+tuples_tests_passed ; ${}
