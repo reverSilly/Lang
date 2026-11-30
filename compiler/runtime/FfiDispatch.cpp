@@ -198,10 +198,7 @@ Value invoke_prepared(RuntimeContext& rt, const PreparedCif& state, void* fn_ptr
     ffi_call(const_cast<ffi_cif*>(&state.cif), FFI_FN(fn_ptr), rbuf.data(),
              nargs > 0 ? arg_ptrs.data() : nullptr);
 
-    Value out;
-    out.shape_addr = state.ret_shape_addr;
-    out.bytes.assign(rbuf.begin(), rbuf.begin() + static_cast<std::ptrdiff_t>(state.ret_size));
-    return out;
+    return rt.push(state.ret_shape_addr, std::span<const uint8_t>(rbuf.data(), state.ret_size));
 }
 
 } // namespace

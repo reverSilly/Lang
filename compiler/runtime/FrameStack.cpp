@@ -68,13 +68,14 @@ FrameSlot* ConstructingFrame::allocate(uint64_t shape_addr, bool is_mut) {
     return raw;
 }
 
-FrameSlot* ConstructingFrame::allocate_val(const Value& val, bool is_mut) {
-    FrameSlot* slot = allocate(val.shape_addr, is_mut);
-    if (val.bytes.size() != slot->storage.size()) {
+FrameSlot* ConstructingFrame::allocate_val(
+    uint64_t shape_addr, std::span<const uint8_t> bytes, bool is_mut) {
+    FrameSlot* slot = allocate(shape_addr, is_mut);
+    if (bytes.size() != slot->storage.size()) {
         throw std::runtime_error("ConstructingFrame::allocate_val: size mismatch");
     }
-    if (!val.bytes.empty()) {
-        std::memcpy(slot->storage.data(), val.bytes.data(), val.bytes.size());
+    if (!bytes.empty()) {
+        std::memcpy(slot->storage.data(), bytes.data(), bytes.size());
     }
     slot->state = SlotState::Live;
     sync_live_shape();
@@ -148,7 +149,8 @@ void ConstructingFrame::drop_in_chain(const PointerLayout& ptr) {
     throw std::runtime_error("#drop: target is not a direct child slot in active construction chain");
 }
 
-Value ConstructingFrame::close_and_flatten(ShapeArena& shapes) const {
+FrameSlot* ConstructingFrame::close_into(
+    ConstructingFrame& dst_frame, ShapeArena& shapes, bool is_mut) const {
     std::vector<ShapeArena::FieldSpec> specs;
     std::vector<const FrameSlot*> live_slots;
 
@@ -165,18 +167,17 @@ Value ConstructingFrame::close_and_flatten(ShapeArena& shapes) const {
     uint64_t closed_shape_addr = shapes.intern_struct_auto(specs);
     const auto* closed_shape = reinterpret_cast<const ShapeLayout*>(closed_shape_addr);
 
-    Value result;
-    result.shape_addr = closed_shape_addr;
-    result.bytes.resize(closed_shape->size, 0);
-
+    FrameSlot* dst_slot = dst_frame.allocate(closed_shape_addr, is_mut);
     for (size_t i = 0; i < live_slots.size(); ++i) {
         const FieldEntry& fe = closed_shape->fields.entries_begin()[i];
         const FrameSlot* slot = live_slots[i];
         if (!slot->storage.empty()) {
-            std::memcpy(result.bytes.data() + fe.offset(), slot->storage.data(), slot->storage.size());
+            std::memcpy(dst_slot->storage.data() + fe.offset(), slot->storage.data(), slot->storage.size());
         }
     }
-    return result;
+    dst_slot->state = SlotState::Live;
+    dst_frame.sync_live_shape();
+    return dst_slot;
 }
 
 Coroutine::~Coroutine() {
@@ -228,12 +229,12 @@ void Coroutine::pop_frame() {
     }
 }
 
-void Coroutine::set_in_value(const Value& val) {
+void Coroutine::set_in_value(uint64_t shape_addr, std::span<const uint8_t> bytes) {
     auto slot = std::make_unique<FrameSlot>();
-    slot->shape_addr = val.shape_addr;
+    slot->shape_addr = shape_addr;
     slot->mutability = 0;
     slot->state = SlotState::Live;
-    slot->storage = val.bytes;
+    slot->storage.assign(bytes.begin(), bytes.end());
     in_slot = std::move(slot);
 }
 
