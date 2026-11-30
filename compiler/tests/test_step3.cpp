@@ -21,9 +21,9 @@ static void test_pure_layer0_slots_and_intrinsics() {
     Frontend fe;
 
     auto root_frame = rt.current_frame();
-    auto* s_10 = root_frame->allocate_val(Value::from_pod<int64_t>(rt.shapes.raw8_shape, 10), false);
+    auto* s_10 = rt.allocate_val(rt.push<int64_t>(rt.shapes.raw8_shape, 10), false);
     root_frame->bind(rt.symbols.intern("v10"), s_10->pointer());
-    auto* s_32 = root_frame->allocate_val(Value::from_pod<int64_t>(rt.shapes.raw8_shape, 32), false);
+    auto* s_32 = rt.allocate_val(rt.push<int64_t>(rt.shapes.raw8_shape, 32), false);
     root_frame->bind(rt.symbols.intern("v32"), s_32->pointer());
 
     const char* src = R"(
@@ -39,7 +39,7 @@ static void test_pure_layer0_slots_and_intrinsics() {
 
     Value res = ev.run(fe.parse(src));
     assert(res.shape_addr == rt.shapes.raw8_shape);
-    assert(res.as_pod<int64_t>() == 42);
+    assert(rt.as<int64_t>(res) == 42);
 }
 
 static void test_block_flatten_break_and_branch() {
@@ -54,13 +54,13 @@ static void test_block_flatten_break_and_branch() {
         #drop(#field(#this, y))
     )");
     uint64_t blk_proto = rt.prototypes.create_ast(blk_body);
-    auto* p_slot = rt.current_frame()->allocate_val(rt.make_proto(blk_proto), false);
+    auto* p_slot = rt.allocate_val(rt.make_proto(blk_proto), false);
     rt.current_frame()->bind(rt.symbols.intern("blk_p"), p_slot->pointer());
 
     Value closed_ptr_val = ev.run(fe.parse(
         "#block(#deref(#field(#this, blk_p)), #deref(#field(#field(#field(#this, capabilities), constants), false)))"));
     assert(closed_ptr_val.shape_addr == rt.shapes.pointer_shape);
-    PointerLayout closed_ptr = closed_ptr_val.as_pod<PointerLayout>();
+    PointerLayout closed_ptr = rt.as<PointerLayout>(closed_ptr_val);
     assert(!closed_ptr.is_null() && closed_ptr.mutability == 0);
     const ShapeLayout* cs = reinterpret_cast<const ShapeLayout*>(closed_ptr.shape_ptr);
     assert(cs->fields.count == 1);
@@ -76,33 +76,33 @@ static void test_block_flatten_break_and_branch() {
         #bind(map, #allocate_val(#deref(#field(#deref(#field(#this, s)), fields)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
         #evaluate(#deref(#field(#field(#field(#this, capabilities), field_map), count)))
     )"));
-    assert(count_val.as_pod<uint64_t>() == 1);
+    assert(rt.as<uint64_t>(count_val) == 1);
 
     ExprPtr brk_body = fe.parse("#break(early_exit) ; unreachable");
     uint64_t brk_proto = rt.prototypes.create_ast(brk_body);
-    auto* bp_slot = rt.current_frame()->allocate_val(rt.make_proto(brk_proto), false);
+    auto* bp_slot = rt.allocate_val(rt.make_proto(brk_proto), false);
     rt.current_frame()->bind(rt.symbols.intern("brk_p"), bp_slot->pointer());
 
     Value brk_ptr_val = ev.run(fe.parse(
         "#block(#deref(#field(#this, brk_p)), #deref(#field(#field(#field(#this, capabilities), constants), true)))"));
     assert(brk_ptr_val.shape_addr == rt.shapes.pointer_shape);
-    PointerLayout brk_ptr = brk_ptr_val.as_pod<PointerLayout>();
+    PointerLayout brk_ptr = rt.as<PointerLayout>(brk_ptr_val);
     assert(!brk_ptr.is_null() && brk_ptr.mutability == 1 && brk_ptr.shape_ptr == rt.shapes.symbol_shape);
     Value brk_res = rt.deref(brk_ptr);
-    assert(rt.symbols.name(brk_res.as_pod<SymbolId>()) == "early_exit");
+    assert(rt.symbols.name(rt.as<SymbolId>(brk_res)) == "early_exit");
     // Mutable R_B returned by #block(p, true) can be overwritten directly
     rt.write(brk_ptr, rt.make_symbol(rt.symbols.intern("mutated_exit")));
-    assert(rt.symbols.name(rt.deref(brk_ptr).as_pod<SymbolId>()) == "mutated_exit");
+    assert(rt.symbols.name(rt.as<SymbolId>(rt.deref(brk_ptr))) == "mutated_exit");
 
     uint64_t p_yes = rt.prototypes.create_ast(fe.parse("yes_branch"));
     uint64_t p_no = rt.prototypes.create_ast(fe.parse("no_branch"));
-    rt.current_frame()->bind(rt.symbols.intern("p_yes"), rt.current_frame()->allocate_val(rt.make_proto(p_yes), false)->pointer());
-    rt.current_frame()->bind(rt.symbols.intern("p_no"), rt.current_frame()->allocate_val(rt.make_proto(p_no), false)->pointer());
+    rt.current_frame()->bind(rt.symbols.intern("p_yes"), rt.allocate_val(rt.make_proto(p_yes), false)->pointer());
+    rt.current_frame()->bind(rt.symbols.intern("p_no"), rt.allocate_val(rt.make_proto(p_no), false)->pointer());
 
     Value b_true = ev.run(fe.parse(
         "#branch(#deref(#field(#field(#field(#this, capabilities), constants), true)), "
         "#deref(#field(#this, p_yes)), #deref(#field(#this, p_no)))"));
-    assert(rt.symbols.name(b_true.as_pod<SymbolId>()) == "yes_branch");
+    assert(rt.symbols.name(rt.as<SymbolId>(b_true)) == "yes_branch");
 
     // Multi-level #parent(#parent(#this)) + null on root frame and non-open-frame pointers
     uint64_t inner2_p = rt.prototypes.create_ast(fe.parse(
@@ -115,31 +115,31 @@ static void test_block_flatten_break_and_branch() {
                 BuiltinKind::Block,
                 std::vector<ExprPtr>{
                     make_expr<ValueExpr>(reify_ast_value(rt, rt.make_proto(inner2_p))),
-                    make_expr<ValueExpr>(reify_ast_value(rt, Value::from_pod<uint8_t>(rt.shapes.raw1_shape, 0))),
+                    make_expr<ValueExpr>(reify_ast_value(rt, rt.push<uint8_t>(rt.shapes.raw1_shape, 0))),
                 })})}));
     rt.current_frame()->bind(
         rt.symbols.intern("outer_tag"),
-        rt.current_frame()->allocate_val(rt.make_symbol(rt.symbols.intern("grandparent_ok")), false)->pointer());
+        rt.allocate_val(rt.make_symbol(rt.symbols.intern("grandparent_ok")), false)->pointer());
     rt.current_frame()->bind(
         rt.symbols.intern("mid_p"),
-        rt.current_frame()->allocate_val(rt.make_proto(mid_p), false)->pointer());
+        rt.allocate_val(rt.make_proto(mid_p), false)->pointer());
 
     Value gp_ptr_val = ev.run(fe.parse(
         "#block(#deref(#field(#this, mid_p)), #deref(#field(#field(#field(#this, capabilities), constants), false)))"));
     assert(gp_ptr_val.shape_addr == rt.shapes.pointer_shape);
-    Value gp_res = rt.deref(gp_ptr_val.as_pod<PointerLayout>());
+    Value gp_res = rt.deref(rt.as<PointerLayout>(gp_ptr_val));
     assert(gp_res.shape_addr == rt.shapes.symbol_shape);
-    assert(rt.symbols.name(gp_res.as_pod<SymbolId>()) == "grandparent_ok");
+    assert(rt.symbols.name(rt.as<SymbolId>(gp_res)) == "grandparent_ok");
 
     Value root_par = ev.run(fe.parse("#parent(#this)"));
-    assert(root_par.as_pod<PointerLayout>().is_null());
+    assert(rt.as<PointerLayout>(root_par).is_null());
 
     // Empty closed unit struct also has size == 0, must NOT be misidentified as an OpenFrame
     rt.current_frame()->bind(
         rt.symbols.intern("u_slot"),
-        rt.current_frame()->allocate_val(rt.make_unit(), false)->pointer());
+        rt.allocate_val(rt.make_unit(), false)->pointer());
     Value non_frame_par = ev.run(fe.parse("#parent(#field(#this, u_slot))"));
-    assert(non_frame_par.as_pod<PointerLayout>().is_null());
+    assert(rt.as<PointerLayout>(non_frame_par).is_null());
 }
 
 static void test_coroutines_unified_frame_reflection_and_destroy() {
@@ -161,7 +161,7 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
                 make_expr<WordExpr>("nested_var"),
                 make_expr<BuiltinExpr>(
                     BuiltinKind::AllocateVal,
-                    std::vector<ExprPtr>{make_expr<WordExpr>("inner_val"), make_expr<ValueExpr>(reify_ast_value(rt, Value::from_pod<uint8_t>(rt.shapes.raw1_shape, 0)))}),
+                    std::vector<ExprPtr>{make_expr<WordExpr>("inner_val"), make_expr<ValueExpr>(reify_ast_value(rt, rt.push<uint8_t>(rt.shapes.raw1_shape, 0)))}),
             }),
         fe.parse("#resume(#caller, first_reply)"),
     });
@@ -174,13 +174,13 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
                 make_expr<WordExpr>("secret"),
                 make_expr<BuiltinExpr>(
                     BuiltinKind::AllocateVal,
-                    std::vector<ExprPtr>{make_expr<WordExpr>("root_val"), make_expr<ValueExpr>(reify_ast_value(rt, Value::from_pod<uint8_t>(rt.shapes.raw1_shape, 0)))}),
+                    std::vector<ExprPtr>{make_expr<WordExpr>("root_val"), make_expr<ValueExpr>(reify_ast_value(rt, rt.push<uint8_t>(rt.shapes.raw1_shape, 0)))}),
             }),
         make_expr<BuiltinExpr>(
             BuiltinKind::Block,
             std::vector<ExprPtr>{
                 make_expr<ValueExpr>(reify_ast_value(rt, rt.make_proto(inner_proto))),
-                make_expr<ValueExpr>(reify_ast_value(rt, Value::from_pod<uint8_t>(rt.shapes.raw1_shape, 0))),
+                make_expr<ValueExpr>(reify_ast_value(rt, rt.push<uint8_t>(rt.shapes.raw1_shape, 0))),
             }),
         fe.parse("#break(#deref(#in))"),
     });
@@ -188,7 +188,7 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
     uint64_t worker_proto = rt.prototypes.create_ast(worker_ast);
     rt.current_frame()->bind(
         rt.symbols.intern("worker_p"),
-        rt.current_frame()->allocate_val(rt.make_proto(worker_proto), false)->pointer());
+        rt.allocate_val(rt.make_proto(worker_proto), false)->pointer());
 
     // Resume #1: worker suspends INSIDE nested #block!
     // Verify #coro_root_frame(coro) exposes unified ShapeLayout containing:
@@ -201,7 +201,7 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
         #coro_root_frame(#deref(#field(#this, coro)))
     )"));
 
-    PointerLayout root_fp = root_ptr_val.as_pod<PointerLayout>();
+    PointerLayout root_fp = rt.as<PointerLayout>(root_ptr_val);
     assert(!root_fp.is_null() && root_fp.shape_ptr != 0);
     const auto* root_shape = reinterpret_cast<const ShapeLayout*>(root_fp.shape_ptr);
     assert(root_shape->size == 0); // open frame
@@ -209,7 +209,7 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
 
     // Access `secret` directly via unified #field on #coro_root_frame!
     PointerLayout p_secret = rt.field(root_fp, rt.symbols.intern("secret"));
-    assert(rt.symbols.name(rt.deref(p_secret).as_pod<SymbolId>()) == "root_val");
+    assert(rt.symbols.name(rt.as<SymbolId>(rt.deref(p_secret))) == "root_val");
 
     // Descend into active child frame (slot 1: sym == 0, Live, sub_shape->size == 0) -> compute top_frame!
     FieldEntry child_fe = FieldMapArena::at(root_shape->fields, 1);
@@ -218,14 +218,14 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
     const auto* child_shape = reinterpret_cast<const ShapeLayout*>(child_fp.shape_ptr);
     assert(child_shape->size == 0 && child_shape->fields.count == 1);
     PointerLayout p_nested = rt.field(child_fp, rt.symbols.intern("nested_var"));
-    assert(rt.symbols.name(rt.deref(p_nested).as_pod<SymbolId>()) == "inner_val");
+    assert(rt.symbols.name(rt.as<SymbolId>(rt.deref(p_nested))) == "inner_val");
 
     // Resume #2 -> worker finishes via root #break(#deref(#in)) and is automatically reclaimed!
     Value final_val = ev.run(fe.parse(R"(
         #resume(#deref(#field(#this, coro)), second_in) ;
         #deref(#in)
     )"));
-    assert(rt.symbols.name(final_val.as_pod<SymbolId>()) == "second_in");
+    assert(rt.symbols.name(rt.as<SymbolId>(final_val)) == "second_in");
     assert(rt.coroutines.live_count() == 1);
 
     // Core #destroy(coro) on an abandoned suspended coroutine
@@ -233,7 +233,7 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
         #bind(abandoned, #allocate_val(#new(#deref(#field(#this, worker_p))), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
         #destroy(#deref(#field(#this, abandoned)))
     )"));
-    assert(destroyed.as_pod<uint8_t>() == 1);
+    assert(rt.as<uint8_t>(destroyed) == 1);
     assert(rt.coroutines.live_count() == 1);
 }
 
@@ -248,7 +248,7 @@ static void test_zero_caret_layer0_bootstrap_of_caret_syntax() {
         "#deref(#field(#field(#field(#this, capabilities), constants), false)))";
     rt.current_frame()->bind(
         rt.symbols.intern("target_src"),
-        rt.current_frame()->allocate_val(rt.make_raw_bytes(target_src.data(), target_src.size()), false)->pointer());
+        rt.allocate_val(rt.make_raw_bytes(target_src.data(), target_src.size()), false)->pointer());
 
     const char* bootstrap_src = R"(
         #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
@@ -475,14 +475,14 @@ static void test_zero_caret_layer0_bootstrap_of_caret_syntax() {
 
     Value result_ptr_val = ev.run(fe.parse(bootstrap_src));
     assert(result_ptr_val.shape_addr == rt.shapes.pointer_shape);
-    PointerLayout r_ptr = result_ptr_val.as_pod<PointerLayout>();
+    PointerLayout r_ptr = rt.as<PointerLayout>(result_ptr_val);
     const ShapeLayout* s = reinterpret_cast<const ShapeLayout*>(r_ptr.shape_ptr);
     assert(s->fields.count == 1);
     assert(s->fields.entries_begin()[0].sym == rt.symbols.intern("x"));
 
     PointerLayout px = rt.field(r_ptr, rt.symbols.intern("x"));
     Value x_val = rt.deref(px);
-    assert(rt.symbols.name(x_val.as_pod<SymbolId>()) == "hello");
+    assert(rt.symbols.name(rt.as<SymbolId>(x_val)) == "hello");
 }
 
 
