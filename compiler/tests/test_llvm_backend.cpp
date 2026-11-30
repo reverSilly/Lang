@@ -88,6 +88,19 @@ static void test_capabilities_llvm_emit() {
 
     assert(!llvm_ptr.is_null());
 
+    // Register two small Layer 0 option-builder prototypes into root frame
+    uint64_t p_opts_ir = rt.prototypes.create_ast(fe.parse(R"(
+        #bind(kind, #allocate_val(ir, #deref(#field(#parent(#this), F)))) ;
+        #bind(opt_level, #allocate_val(O2, #deref(#field(#parent(#this), F))))
+    )"));
+    uint64_t p_opts_obj = rt.prototypes.create_ast(fe.parse(R"(
+        #bind(kind, #allocate_val(object, #deref(#field(#parent(#this), F))))
+    )"));
+
+    Runtime::ConstructingFrame* rf = rt.current_frame();
+    rf->bind(rt.symbols.intern("p_opts_ir"), rf->allocate_val(rt.make_proto(p_opts_ir), false)->pointer());
+    rf->bind(rt.symbols.intern("p_opts_obj"), rf->allocate_val(rt.make_proto(p_opts_obj), false)->pointer());
+
     // Invoke capabilities.backends.llvm.emit({ ast, options: { kind: ir, opt_level: O2 } }) and { kind: object }
     Runtime::Value res = ev.run(fe.parse(R"(
         #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
@@ -96,16 +109,11 @@ static void test_capabilities_llvm_emit() {
         #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), word))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, sym)) ;
 
-        #bind(options, #block(^(
-            #bind(kind, #allocate_val(ir, #deref(#field(#parent(#this), F)))) ;
-            #bind(opt_level, #allocate_val(O2, #deref(#field(#parent(#this), F))))
-        ), #deref(#field(#this, F)))) ;
+        #bind(options, #block(#deref(#field(#this, p_opts_ir)), #deref(#field(#this, F)))) ;
         #bind(art_ir, #allocate_val(#evaluate(#deref(#field(#field(#field(#field(#this, capabilities), backends), llvm), emit))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, options)) ;
 
-        #bind(options, #block(^(
-            #bind(kind, #allocate_val(object, #deref(#field(#parent(#this), F))))
-        ), #deref(#field(#this, F)))) ;
+        #bind(options, #block(#deref(#field(#this, p_opts_obj)), #deref(#field(#this, F)))) ;
         #bind(art_obj, #allocate_val(#evaluate(#deref(#field(#field(#field(#field(#this, capabilities), backends), llvm), emit))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, options)) ;
 
