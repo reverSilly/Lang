@@ -1,4 +1,5 @@
 #include "Capabilities.h"
+#include "../backend/LlvmBackend.h"
 #include "../runtime/Profiler.h"
 #include <chrono>
 
@@ -248,6 +249,7 @@ Runtime::Value build_syntax_module(Runtime::RuntimeContext& rt) {
                     vf->bind(ev_ptr->rt.symbols.intern("node"), node_slot->pointer());
                     Runtime::FrameSlot* arena_slot = vf->allocate_val(ev_ptr->rt.make_handle(arena_h), false);
                     vf->bind(ev_ptr->rt.symbols.intern("arena"), arena_slot->pointer());
+
                     Runtime::SymbolId caps_sym = ev_ptr->rt.symbols.intern("capabilities");
                     Runtime::PointerLayout root_caps = ev_ptr->rt.active_coro->root_frame()->field(caps_sym);
                     if (!root_caps.is_null()) {
@@ -434,9 +436,67 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
             });
         })},
     });
-    return build_struct(rt, {
-        {"interpreter", std::move(interpreter_mod)},
-    });
+
+    std::vector<std::pair<std::string_view, Runtime::Value>> backend_fields;
+    backend_fields.emplace_back("interpreter", std::move(interpreter_mod));
+
+    if (Backend::llvm_backend_available()) {
+        Runtime::Value llvm_mod = build_struct(rt, {
+            {"emit", native_proto(rt, "capabilities.backends.llvm.emit", [](Evaluator& ev) {
+                auto args = frame_view(ev, "capabilities.backends.llvm.emit");
+                Ast::ExprPtr expr = load_ast_node(args.u64("ast"));
+
+                Backend::LlvmEmitOptions emit_opts;
+                if (auto opts = args.try_struct("options")) {
+                    if (auto kind = opts->try_symbol_name("kind")) {
+                        if (*kind == "ir") {
+                            emit_opts.kind = Backend::LlvmEmitKind::Ir;
+                        } else if (*kind == "object") {
+                            emit_opts.kind = Backend::LlvmEmitKind::Object;
+                        } else {
+                            throw std::runtime_error(
+                                "capabilities.backends.llvm.emit: unsupported options.kind '" +
+                                std::string(*kind) + "' (expected 'object' or 'ir')");
+                        }
+                    }
+                    if (auto opt_sym = opts->try_symbol_name("opt_level")) {
+                        if (*opt_sym == "O0")      emit_opts.opt_level = 0;
+                        else if (*opt_sym == "O1") emit_opts.opt_level = 1;
+                        else if (*opt_sym == "O2") emit_opts.opt_level = 2;
+                        else if (*opt_sym == "O3") emit_opts.opt_level = 3;
+                        else {
+                            throw std::runtime_error(
+                                "capabilities.backends.llvm.emit: unsupported options.opt_level '" +
+                                std::string(*opt_sym) + "' (expected O0, O1, O2, or O3)");
+                        }
+                    }
+                    if (opts->try_field_ptr("triple")) {
+                        emit_opts.target_triple = opts->string_bytes("triple");
+                    }
+                }
+
+                Backend::LlvmEmitResult res = Backend::emit_llvm(expr, emit_opts);
+                std::string_view kind_name = (res.kind == Backend::LlvmEmitKind::Ir) ? "ir" : "object";
+                return build_struct(ev.rt, {
+                    {"kind",   make_sym(ev.rt, kind_name)},
+                    {"format", make_sym(ev.rt, res.format)},
+                    {"target", build_struct(ev.rt, {
+                        {"arch", make_sym(ev.rt, res.arch)},
+                        {"os",   make_sym(ev.rt, res.os)},
+                        {"abi",  make_sym(ev.rt, res.abi)},
+                    })},
+                    {"meta",   build_struct(ev.rt, {
+                        {"entry",     make_sym(ev.rt, "lang_user_main")},
+                        {"link_libs", ev.rt.make_unit()},
+                    })},
+                    {"bytes",  ev.rt.make_raw_bytes(res.bytes.data(), res.bytes.size())},
+                });
+            })},
+        });
+        backend_fields.emplace_back("llvm", std::move(llvm_mod));
+    }
+
+    return build_struct(rt, backend_fields);
 }
 
 Runtime::Value build_io_module(Runtime::RuntimeContext& rt) {
