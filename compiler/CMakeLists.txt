@@ -145,6 +145,11 @@ target_include_directories(lang_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(lang_runtime PUBLIC PkgConfig::LIBFFI ${CMAKE_DL_LIBS})
 target_link_libraries(lang_runtime PRIVATE cereal::cereal boost_pfr)
 target_compile_options(lang_runtime PRIVATE -Wall -Wextra)
+# GCC disables tail-call optimization for C++20 coroutine symmetric transfer at -O0/-O1
+# unless -foptimize-sibling-calls is enabled, which causes stack overflow during Layer 1 bootstrap.
+set_source_files_properties(eval/Evaluator.cpp PROPERTIES
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-foptimize-sibling-calls>"
+)
 
 # Process-unique C entry shell for standalone AOT executables (links with app.o + lang_runtime)
 add_library(lang_aot_entry STATIC aot_entry.cpp)
