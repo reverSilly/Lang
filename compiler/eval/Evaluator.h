@@ -15,14 +15,15 @@ namespace reverSilly::Lang::Eval {
 Ast::AstValue reify_ast_value(const Runtime::RuntimeContext& rt, const Runtime::Value& val);
 Runtime::Value intern_ast_value(Runtime::RuntimeContext& rt, const Ast::AstValue& av);
 
-struct BreakSignal {
-    Runtime::Value value;
+struct EvalOutcome {
+    Runtime::Value value{};
+    bool is_break = false;
 };
 
 struct EvalTask {
     struct promise_type {
         std::coroutine_handle<> continuation = std::noop_coroutine();
-        Runtime::Value result{};
+        EvalOutcome result{};
         std::exception_ptr exception = nullptr;
 
         EvalTask get_return_object() noexcept {
@@ -39,7 +40,7 @@ struct EvalTask {
         };
 
         FinalAwaiter final_suspend() noexcept { return {}; }
-        void return_value(Runtime::Value v) noexcept { result = std::move(v); }
+        void return_value(EvalOutcome v) noexcept { result = std::move(v); }
         void unhandled_exception() noexcept { exception = std::current_exception(); }
     };
 
@@ -62,7 +63,7 @@ struct EvalTask {
             child.promise().continuation = caller;
             return child;
         }
-        Runtime::Value await_resume() {
+        EvalOutcome await_resume() {
             if (child.promise().exception) {
                 std::rethrow_exception(child.promise().exception);
             }
@@ -120,10 +121,13 @@ public:
     explicit Evaluator(Runtime::RuntimeContext& runtime) : rt(runtime) {}
 
     Runtime::Value run(const Ast::ExprPtr& expr);
-    Runtime::Value eval_proto_sync(uint64_t proto_addr);
+    Runtime::Value eval_proto_sync(uint64_t proto_addr, bool* out_is_break = nullptr);
+    Runtime::Value eval_block_sync(uint64_t proto_addr, bool is_mut);
+    void mark_native_break() noexcept { pending_break_ = true; }
 
 private:
     std::exception_ptr child_exception_ = nullptr;
+    bool pending_break_ = false;
 
     struct ResumeAwaiter {
         Evaluator& ev;
@@ -136,7 +140,8 @@ private:
     };
 
     CoroEntry run_main_entry(Ast::ExprPtr expr);
-    CoroEntry run_proto_entry(uint64_t proto_addr);
+    CoroEntry run_proto_entry(uint64_t proto_addr, bool* out_is_break);
+    CoroEntry run_block_entry(uint64_t proto_addr, bool is_mut);
     CoroEntry run_child_coro(Runtime::Coroutine* self, uint64_t proto_addr);
     EvalTask eval_proto(uint64_t proto_addr);
     Runtime::Value eval_intrinsic(const Runtime::IntrinsicSpec& spec);

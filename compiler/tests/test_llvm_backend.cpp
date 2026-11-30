@@ -1,7 +1,6 @@
 #include "../backend/LlvmBackend.h"
 #include "../eval/Capabilities.h"
 #include "../eval/Evaluator.h"
-#include "../parser/Layer0.h"
 #include "../runtime/Runtime.h"
 
 #include <cassert>
@@ -12,6 +11,21 @@
 #include <string_view>
 
 using namespace reverSilly::Lang;
+
+static Ast::ExprPtr make_raw1_expr(uint8_t v) {
+    Ast::RawBytes rb;
+    rb.align = 1;
+    rb.bytes = {v};
+    return Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(std::move(rb)));
+}
+
+static Ast::ExprPtr make_raw8_expr(uint64_t v) {
+    Ast::RawBytes rb;
+    rb.align = 8;
+    rb.bytes.resize(8);
+    std::memcpy(rb.bytes.data(), &v, 8);
+    return Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(std::move(rb)));
+}
 
 static void test_cpp_api() {
     if (!Backend::llvm_backend_available()) {
@@ -29,38 +43,76 @@ static void test_cpp_api() {
 
     assert(!Backend::llvm_backend_version().empty());
 
-    // Build AST: `ignored ; raw8(42)`
-    Ast::RawBytes r42;
-    r42.align = 8;
-    r42.bytes.resize(8);
-    uint64_t v42 = 42;
-    std::memcpy(r42.bytes.data(), &v42, 8);
-
-    auto ast = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+    // 1. Sequence + literals (mark/reset across dropped statements)
+    auto seq_ast = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
         Ast::make_expr<Ast::WordExpr>("ignored"),
-        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(std::move(r42))),
+        make_raw8_expr(42),
     });
 
-    // 1. Emit verified LLVM IR text
     Backend::LlvmEmitOptions ir_opts;
     ir_opts.kind = Backend::LlvmEmitKind::Ir;
     ir_opts.opt_level = 0;
-    Backend::LlvmEmitResult ir_res = Backend::emit_llvm(ast, ir_opts);
+    Backend::LlvmEmitResult ir_res = Backend::emit_llvm(seq_ast, ir_opts);
     assert(ir_res.kind == Backend::LlvmEmitKind::Ir);
     assert(ir_res.format == "llvm_ir");
     std::string ir_str(reinterpret_cast<const char*>(ir_res.bytes.data()), ir_res.bytes.size());
     assert(ir_str.find("@lang_user_main") != std::string::npos);
-    assert(ir_str.find("@lang_rt_make_sym") != std::string::npos);
-    assert(ir_str.find("@lang_rt_val_free") != std::string::npos);
-    assert(ir_str.find("@lang_rt_make_raw8") != std::string::npos);
+    assert(ir_str.find("@lang_rt_scratch_mark") != std::string::npos);
+    assert(ir_str.find("@lang_rt_scratch_reset") != std::string::npos);
+    assert(ir_str.find("@lang_rt_scratch_commit") != std::string::npos);
     assert(ir_str.find("i64 42") != std::string::npos);
 
-    // 2. Emit relocatable object file (.o) at O0 and O2
+    // 2. Native IntrinsicVal (add/icmp) + FfiExternVal (libffi registration) + #branch + #block + #break
+    Ast::AstShape raw8_sh{8, 8, {}};
+    Ast::AstShape unit_sh{0, 1, {}};
+    Ast::AstShape args_1_u64{8, 8, {{"0", 0, raw8_sh, 0}}};
+
+    auto add_intrinsic = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "lhs", "rhs"}}));
+    auto slt_intrinsic = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::SLt, 8, "lhs", "rhs"}}));
+    auto ffi_malloc = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::FfiExternVal{"", "malloc", args_1_u64, raw8_sh, "c"}));
+    auto ffi_free = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::FfiExternVal{"", "free", args_1_u64, unit_sh, "c"}));
+
+    auto then_body = Ast::make_expr<Ast::BuiltinExpr>(
+        Ast::BuiltinKind::Break, std::vector<Ast::ExprPtr>{make_raw8_expr(77)});
+    auto else_body = make_raw8_expr(99);
+    auto branch_expr = Ast::make_expr<Ast::BuiltinExpr>(
+        Ast::BuiltinKind::Branch,
+        std::vector<Ast::ExprPtr>{
+            make_raw1_expr(1),
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{then_body})),
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{else_body})),
+        });
+    auto block_proto = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{branch_expr}));
+    auto block_expr = Ast::make_expr<Ast::BuiltinExpr>(
+        Ast::BuiltinKind::Block,
+        std::vector<Ast::ExprPtr>{block_proto, make_raw1_expr(0)});
+    auto full_ast = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        add_intrinsic,
+        slt_intrinsic,
+        ffi_malloc,
+        ffi_free,
+        Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::Deref, std::vector<Ast::ExprPtr>{block_expr}),
+    });
+
+    Backend::LlvmEmitResult hybrid_ir = Backend::emit_llvm(full_ast, ir_opts);
+    std::string hybrid_str(reinterpret_cast<const char*>(hybrid_ir.bytes.data()), hybrid_ir.bytes.size());
+    assert(hybrid_str.find("add i64") != std::string::npos);
+    assert(hybrid_str.find("icmp slt i64") != std::string::npos);
+    assert(hybrid_str.find("@lang_rt_make_ffi_extern") != std::string::npos);
+    assert(hybrid_str.find("br i1") != std::string::npos);
+    assert(hybrid_str.find("@lang_rt_block") != std::string::npos);
+    assert(hybrid_str.find("@lang_rt_eval_proto") != std::string::npos);
+
+    // 3. Emit relocatable object file (.o) at O0 and O2
     for (uint8_t lvl : {uint8_t{0}, uint8_t{2}}) {
         Backend::LlvmEmitOptions obj_opts;
         obj_opts.kind = Backend::LlvmEmitKind::Object;
         obj_opts.opt_level = lvl;
-        Backend::LlvmEmitResult obj_res = Backend::emit_llvm(ast, obj_opts);
+        Backend::LlvmEmitResult obj_res = Backend::emit_llvm(full_ast, obj_opts);
         assert(obj_res.kind == Backend::LlvmEmitKind::Object);
         assert(!obj_res.bytes.empty());
         if (obj_res.format == "elf") {
@@ -75,7 +127,6 @@ static void test_capabilities_llvm_emit() {
     Runtime::RuntimeContext rt;
     Eval::install_all_capabilities(rt);
     Eval::Evaluator ev(rt);
-    Parser::Frontend fe;
 
     Runtime::PointerLayout caps_ptr = rt.current_frame()->field(rt.symbols.intern("capabilities"));
     Runtime::PointerLayout backends_ptr = rt.field(caps_ptr, rt.symbols.intern("backends"));
@@ -88,45 +139,47 @@ static void test_capabilities_llvm_emit() {
 
     assert(!llvm_ptr.is_null());
 
-    // Register two small Layer 0 option-builder prototypes into root frame
-    uint64_t p_opts_ir = rt.prototypes.create_ast(fe.parse(R"(
-        #bind(kind, #allocate_val(ir, #deref(#field(#parent(#this), F)))) ;
-        #bind(opt_level, #allocate_val(O2, #deref(#field(#parent(#this), F))))
-    )"));
-    uint64_t p_opts_obj = rt.prototypes.create_ast(fe.parse(R"(
-        #bind(kind, #allocate_val(object, #deref(#field(#parent(#this), F))))
-    )"));
+    Runtime::PointerLayout ast_mod = rt.field(caps_ptr, rt.symbols.intern("ast"));
+    uint64_t new_arena_p = rt.deref(rt.field(ast_mod, rt.symbols.intern("new_arena"))).as_pod<uint64_t>();
+    uint64_t word_p = rt.deref(rt.field(ast_mod, rt.symbols.intern("word"))).as_pod<uint64_t>();
+    uint64_t destroy_arena_p = rt.deref(rt.field(ast_mod, rt.symbols.intern("destroy_arena"))).as_pod<uint64_t>();
+    uint64_t emit_p = rt.deref(rt.field(llvm_ptr, rt.symbols.intern("emit"))).as_pod<uint64_t>();
 
     Runtime::ConstructingFrame* rf = rt.current_frame();
-    rf->bind(rt.symbols.intern("p_opts_ir"), rf->allocate_val(rt.make_proto(p_opts_ir), false)->pointer());
-    rf->bind(rt.symbols.intern("p_opts_obj"), rf->allocate_val(rt.make_proto(p_opts_obj), false)->pointer());
+    Runtime::Value arena_val = ev.eval_proto_sync(new_arena_p);
+    rf->bind(rt.symbols.intern("arena"), rf->allocate_val(arena_val, false)->pointer());
+    rf->bind(
+        rt.symbols.intern("sym"),
+        rf->allocate_val(rt.make_symbol(rt.symbols.intern("hello_llvm")), false)->pointer());
+    Runtime::Value ast_handle = ev.eval_proto_sync(word_p);
+    rf->bind(rt.symbols.intern("ast"), rf->allocate_val(ast_handle, false)->pointer());
 
-    // Invoke capabilities.backends.llvm.emit({ ast, options: { kind: ir, opt_level: O2 } }) and { kind: object }
-    Runtime::Value res = ev.run(fe.parse(R"(
-        #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
-        #bind(arena, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), new_arena))), #deref(#field(#this, F)))) ;
-        #bind(sym, #allocate_val(hello_llvm, #deref(#field(#this, F)))) ;
-        #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), word))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, sym)) ;
+    auto make_opts_struct = [&](std::string_view kind, std::string_view opt_lvl) {
+        rt.active_coro->push_frame();
+        Runtime::ConstructingFrame* f = rt.current_frame();
+        f->bind(rt.symbols.intern("kind"), f->allocate_val(rt.make_symbol(rt.symbols.intern(kind)), false)->pointer());
+        if (!opt_lvl.empty()) {
+            f->bind(
+                rt.symbols.intern("opt_level"),
+                f->allocate_val(rt.make_symbol(rt.symbols.intern(opt_lvl)), false)->pointer());
+        }
+        Runtime::Value st = f->close_and_flatten(rt.shapes);
+        rt.active_coro->pop_frame();
+        return st;
+    };
 
-        #bind(options, #block(#deref(#field(#this, p_opts_ir)), #deref(#field(#this, F)))) ;
-        #bind(art_ir, #allocate_val(#evaluate(#deref(#field(#field(#field(#field(#this, capabilities), backends), llvm), emit))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, options)) ;
+    // 1. kind = ir, opt_level = O2
+    Runtime::FrameSlot* opt_slot = rf->allocate_val(make_opts_struct("ir", "O2"), false);
+    rf->bind(rt.symbols.intern("options"), opt_slot->pointer());
+    Runtime::Value art_ir = ev.eval_proto_sync(emit_p);
+    rf->drop_in_chain(opt_slot->pointer());
 
-        #bind(options, #block(#deref(#field(#this, p_opts_obj)), #deref(#field(#this, F)))) ;
-        #bind(art_obj, #allocate_val(#evaluate(#deref(#field(#field(#field(#field(#this, capabilities), backends), llvm), emit))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, options)) ;
-
-        #evaluate(#deref(#field(#field(#field(#this, capabilities), ast), destroy_arena))) ;
-        #deref(#field(#this, art_ir))
-    )"));
-
-    Runtime::PointerLayout res_ptr = rt.current_frame()->allocate_val(res, false)->pointer();
-    Runtime::Value ir_kind = rt.deref(rt.field(res_ptr, rt.symbols.intern("kind")));
-    Runtime::Value ir_fmt = rt.deref(rt.field(res_ptr, rt.symbols.intern("format")));
-    Runtime::PointerLayout meta_ptr = rt.field(res_ptr, rt.symbols.intern("meta"));
+    Runtime::PointerLayout ir_ptr = rf->allocate_val(art_ir, false)->pointer();
+    Runtime::Value ir_kind = rt.deref(rt.field(ir_ptr, rt.symbols.intern("kind")));
+    Runtime::Value ir_fmt = rt.deref(rt.field(ir_ptr, rt.symbols.intern("format")));
+    Runtime::PointerLayout meta_ptr = rt.field(ir_ptr, rt.symbols.intern("meta"));
     Runtime::Value entry = rt.deref(rt.field(meta_ptr, rt.symbols.intern("entry")));
-    Runtime::Value ir_bytes = rt.deref(rt.field(res_ptr, rt.symbols.intern("bytes")));
+    Runtime::Value ir_bytes = rt.deref(rt.field(ir_ptr, rt.symbols.intern("bytes")));
 
     assert(rt.symbols.name(ir_kind.as_pod<Runtime::SymbolId>()) == "ir");
     assert(rt.symbols.name(ir_fmt.as_pod<Runtime::SymbolId>()) == "llvm_ir");
@@ -135,12 +188,19 @@ static void test_capabilities_llvm_emit() {
     assert(ir_sv.find("@lang_user_main") != std::string_view::npos);
     assert(ir_sv.find("hello_llvm") != std::string_view::npos);
 
-    // Also verify art_obj from root frame
-    Runtime::PointerLayout art_obj_ptr = rt.current_frame()->field(rt.symbols.intern("art_obj"));
-    Runtime::Value obj_kind = rt.deref(rt.field(art_obj_ptr, rt.symbols.intern("kind")));
-    Runtime::Value obj_bytes = rt.deref(rt.field(art_obj_ptr, rt.symbols.intern("bytes")));
+    // 2. kind = object
+    Runtime::FrameSlot* opt_obj_slot = rf->allocate_val(make_opts_struct("object", ""), false);
+    rf->bind(rt.symbols.intern("options"), opt_obj_slot->pointer());
+    Runtime::Value art_obj = ev.eval_proto_sync(emit_p);
+    rf->drop_in_chain(opt_obj_slot->pointer());
+
+    Runtime::PointerLayout obj_ptr = rf->allocate_val(art_obj, false)->pointer();
+    Runtime::Value obj_kind = rt.deref(rt.field(obj_ptr, rt.symbols.intern("kind")));
+    Runtime::Value obj_bytes = rt.deref(rt.field(obj_ptr, rt.symbols.intern("bytes")));
     assert(rt.symbols.name(obj_kind.as_pod<Runtime::SymbolId>()) == "object");
     assert(!obj_bytes.bytes.empty());
+
+    (void)ev.eval_proto_sync(destroy_arena_p);
 }
 
 int main() {
