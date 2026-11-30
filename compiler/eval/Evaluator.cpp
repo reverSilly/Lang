@@ -356,8 +356,22 @@ Runtime::Value Evaluator::run(const Ast::ExprPtr& expr) {
     return std::move(entry.handle.promise().result);
 }
 
-Runtime::Value Evaluator::eval_proto_sync(uint64_t proto_addr) {
-    auto entry = run_proto_entry(proto_addr);
+Runtime::Value Evaluator::eval_proto_sync(uint64_t proto_addr, bool* out_is_break) {
+    if (out_is_break) *out_is_break = false;
+    auto entry = run_proto_entry(proto_addr, out_is_break);
+    std::coroutine_handle<> prev_handle = rt.active_coro->resume_handle;
+    rt.active_coro->resume_handle = entry.handle;
+    entry.handle.resume();
+    rt.active_coro->resume_handle = prev_handle;
+    rt.flush_pending_reclaim();
+    if (entry.handle.promise().exception) {
+        std::rethrow_exception(entry.handle.promise().exception);
+    }
+    return std::move(entry.handle.promise().result);
+}
+
+Runtime::Value Evaluator::eval_block_sync(uint64_t proto_addr, bool is_mut) {
+    auto entry = run_block_entry(proto_addr, is_mut);
     std::coroutine_handle<> prev_handle = rt.active_coro->resume_handle;
     rt.active_coro->resume_handle = entry.handle;
     entry.handle.resume();
@@ -370,19 +384,33 @@ Runtime::Value Evaluator::eval_proto_sync(uint64_t proto_addr) {
 }
 
 CoroEntry Evaluator::run_main_entry(Ast::ExprPtr expr) {
-    try {
-        co_return co_await eval_expr(expr);
-    } catch (BreakSignal& sig) {
-        co_return std::move(sig.value);
-    }
+    EvalOutcome out = co_await eval_expr(expr);
+    co_return std::move(out.value);
 }
 
-CoroEntry Evaluator::run_proto_entry(uint64_t proto_addr) {
+CoroEntry Evaluator::run_proto_entry(uint64_t proto_addr, bool* out_is_break) {
+    EvalOutcome out = co_await eval_proto(proto_addr);
+    if (out_is_break) *out_is_break = out.is_break;
+    co_return std::move(out.value);
+}
+
+CoroEntry Evaluator::run_block_entry(uint64_t proto_addr, bool is_mut) {
+    rt.active_coro->push_frame();
+    Runtime::Value result_val;
     try {
-        co_return co_await eval_proto(proto_addr);
-    } catch (BreakSignal& sig) {
-        co_return std::move(sig.value);
+        EvalOutcome out = co_await eval_proto(proto_addr);
+        if (out.is_break) {
+            result_val = std::move(out.value);
+        } else {
+            result_val = rt.active_coro->current_frame()->close_and_flatten(rt.shapes);
+        }
+    } catch (...) {
+        rt.active_coro->pop_frame();
+        throw;
     }
+    rt.active_coro->pop_frame();
+    Runtime::FrameSlot* slot = rt.active_coro->current_frame()->allocate_val(result_val, is_mut);
+    co_return rt.make_pointer(slot->pointer());
 }
 
 CoroEntry Evaluator::run_child_coro(Runtime::Coroutine* self, uint64_t proto_addr) {
@@ -399,9 +427,8 @@ CoroEntry Evaluator::run_child_coro(Runtime::Coroutine* self, uint64_t proto_add
     Runtime::Value final_val = rt.make_unit();
     std::exception_ptr uncaught = nullptr;
     try {
-        final_val = co_await eval_proto(proto_addr);
-    } catch (BreakSignal& sig) {
-        final_val = std::move(sig.value);
+        EvalOutcome out = co_await eval_proto(proto_addr);
+        final_val = std::move(out.value);
     } catch (...) {
         uncaught = std::current_exception();
     }
@@ -842,16 +869,20 @@ EvalTask Evaluator::eval_proto(uint64_t proto_addr) {
     if (const auto* ast_p = std::get_if<Runtime::AstProto>(&obj->payload)) {
         co_return co_await eval_expr(ast_p->ast);
     }
-    // Exhaustive std::visit across all PrototypeObject variants (compile-time checked).
-    co_return std::visit(Overloaded{
+    if (const auto* np = std::get_if<Runtime::NativeProto>(&obj->payload)) {
+        if (!np->fn) {
+            throw std::runtime_error("#evaluate: unbound native prototype '" + np->extern_name + "'");
+        }
+        Runtime::Value out = np->fn(*this);
+        bool brk = std::exchange(pending_break_, false);
+        co_return EvalOutcome{std::move(out), brk};
+    }
+    Runtime::Value val = std::visit(Overloaded{
         [](const Runtime::AstProto&) -> Runtime::Value {
             throw std::logic_error("Evaluator::eval_proto: AstProto handled above");
         },
-        [&](const Runtime::NativeProto& p) -> Runtime::Value {
-            if (!p.fn) {
-                throw std::runtime_error("#evaluate: unbound native prototype '" + p.extern_name + "'");
-            }
-            return p.fn(*this);
+        [](const Runtime::NativeProto&) -> Runtime::Value {
+            throw std::logic_error("Evaluator::eval_proto: NativeProto handled above");
         },
         [&](const Runtime::FfiProto& p) -> Runtime::Value {
             return rt.ffi_cache.call_extern(rt, p.binding);
@@ -872,6 +903,7 @@ EvalTask Evaluator::eval_proto(uint64_t proto_addr) {
             return eval_intrinsic(p.spec);
         },
     }, obj->payload);
+    co_return EvalOutcome{std::move(val), false};
 }
 
 EvalTask Evaluator::eval_expr(const Ast::ExprPtr& expr) {
@@ -879,18 +911,21 @@ EvalTask Evaluator::eval_expr(const Ast::ExprPtr& expr) {
         throw std::runtime_error("Evaluator::eval_expr: null AST expression");
     }
     if (const auto* w = std::get_if<Ast::WordExpr>(&expr->node)) {
-        co_return rt.make_symbol(rt.symbols.intern(w->text));
+        co_return EvalOutcome{rt.make_symbol(rt.symbols.intern(w->text)), false};
     }
     if (const auto* v = std::get_if<Ast::ValueExpr>(&expr->node)) {
-        co_return intern_ast_value(rt, v->value);
+        co_return EvalOutcome{intern_ast_value(rt, v->value), false};
     }
     if (const auto* s = std::get_if<Ast::SequenceExpr>(&expr->node)) {
         if (s->items.empty()) {
             throw std::runtime_error("Evaluator::eval_expr: empty SequenceExpr is forbidden");
         }
-        Runtime::Value last = rt.make_unit();
+        EvalOutcome last{rt.make_unit(), false};
         for (const auto& item : s->items) {
             last = co_await eval_expr(item);
+            if (last.is_break) {
+                co_return last;
+            }
         }
         co_return last;
     }
@@ -911,24 +946,29 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
     std::vector<Runtime::Value> args;
     args.reserve(b.args.size());
     for (const auto& arg_expr : b.args) {
-        args.push_back(co_await eval_expr(arg_expr));
+        EvalOutcome arg_out = co_await eval_expr(arg_expr);
+        if (arg_out.is_break) {
+            co_return arg_out;
+        }
+        args.push_back(std::move(arg_out.value));
     }
 
     Runtime::ConstructingFrame* frame = rt.current_frame();
 
     switch (b.kind) {
         case K::This:
-            co_return rt.make_pointer(frame ? frame->frame_pointer() : Runtime::PointerLayout{});
+            co_return EvalOutcome{rt.make_pointer(frame ? frame->frame_pointer() : Runtime::PointerLayout{}), false};
         case K::Parent: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#parent: argument must be a Pointer");
             Runtime::ConstructingFrame* target = rt.find_open_frame(args[0].as_pod<Runtime::PointerLayout>());
-            co_return rt.make_pointer(
-                (target && target->parent) ? target->parent->frame_pointer() : Runtime::PointerLayout{});
+            co_return EvalOutcome{
+                rt.make_pointer((target && target->parent) ? target->parent->frame_pointer() : Runtime::PointerLayout{}),
+                false};
         }
         case K::Caller:
-            co_return rt.make_handle(rt.active_coro->caller_handle);
+            co_return EvalOutcome{rt.make_handle(rt.active_coro->caller_handle), false};
         case K::In:
-            co_return rt.make_pointer(rt.active_coro->in_pointer());
+            co_return EvalOutcome{rt.make_pointer(rt.active_coro->in_pointer()), false};
 
         case K::Evaluate: {
             expect_shape(args[0], rt.shapes.prototype_shape, "#evaluate: argument must be a Prototype");
@@ -942,17 +982,19 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
             rt.active_coro->push_frame();
             Runtime::Value result_val;
             try {
-                (void)co_await eval_proto(proto_addr);
-                result_val = rt.active_coro->current_frame()->close_and_flatten(rt.shapes);
-            } catch (BreakSignal& sig) {
-                result_val = std::move(sig.value);
+                EvalOutcome out = co_await eval_proto(proto_addr);
+                if (out.is_break) {
+                    result_val = std::move(out.value);
+                } else {
+                    result_val = rt.active_coro->current_frame()->close_and_flatten(rt.shapes);
+                }
             } catch (...) {
                 rt.active_coro->pop_frame();
                 throw;
             }
             rt.active_coro->pop_frame();
             Runtime::FrameSlot* slot = rt.active_coro->current_frame()->allocate_val(result_val, is_mut);
-            co_return rt.make_pointer(slot->pointer());
+            co_return EvalOutcome{rt.make_pointer(slot->pointer()), false};
         }
         case K::New: {
             expect_shape(args[0], rt.shapes.prototype_shape, "#new: argument must be a Prototype");
@@ -966,20 +1008,22 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
             auto h = entry.release();
             child->root_handle = h;
             child->resume_handle = h;
-            co_return rt.make_handle(child->self_handle);
+            co_return EvalOutcome{rt.make_handle(child->self_handle), false};
         }
         case K::Destroy: {
             expect_shape(args[0], rt.shapes.handle_shape, "#destroy: argument must be a Handle");
-            co_return Runtime::Value::from_pod<uint8_t>(
-                rt.shapes.raw1_shape, rt.coroutines.destroy(args[0].as_pod<uint64_t>()) ? 1 : 0);
+            co_return EvalOutcome{
+                Runtime::Value::from_pod<uint8_t>(
+                    rt.shapes.raw1_shape, rt.coroutines.destroy(args[0].as_pod<uint64_t>()) ? 1 : 0),
+                false};
         }
         case K::CoroRootFrame: {
             expect_shape(args[0], rt.shapes.handle_shape, "#coro_root_frame: argument must be a Handle");
             Runtime::Coroutine* target = rt.coroutines.resolve(args[0].as_pod<uint64_t>());
             if (!target || !target->root_frame()) {
-                co_return rt.make_pointer(Runtime::PointerLayout{});
+                co_return EvalOutcome{rt.make_pointer(Runtime::PointerLayout{}), false};
             }
-            co_return rt.make_pointer(target->root_frame()->frame_pointer());
+            co_return EvalOutcome{rt.make_pointer(target->root_frame()->frame_pointer()), false};
         }
 
         case K::Allocate: {
@@ -991,30 +1035,30 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
             }
             bool is_mut = args[1].as_pod<uint8_t>() != 0;
             Runtime::FrameSlot* slot = frame->allocate(sp.addr, is_mut);
-            co_return rt.make_pointer(slot->pointer());
+            co_return EvalOutcome{rt.make_pointer(slot->pointer()), false};
         }
         case K::AllocateVal: {
             expect_shape(args[1], rt.shapes.raw1_shape, "#allocate_val: arg 1 must be bytes(1, 1)");
             bool is_mut = args[1].as_pod<uint8_t>() != 0;
             Runtime::FrameSlot* slot = frame->allocate_val(args[0], is_mut);
-            co_return rt.make_pointer(slot->pointer());
+            co_return EvalOutcome{rt.make_pointer(slot->pointer()), false};
         }
         case K::Touch: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#touch: argument must be a Pointer");
             frame->touch(args[0].as_pod<Runtime::PointerLayout>());
-            co_return rt.make_unit();
+            co_return EvalOutcome{rt.make_unit(), false};
         }
         case K::Bind: {
             expect_shape(args[0], rt.shapes.symbol_shape, "#bind: arg 0 must be a Symbol");
             expect_shape(args[1], rt.shapes.pointer_shape, "#bind: arg 1 must be a Pointer");
             bool ok = frame->bind(
                 args[0].as_pod<Runtime::SymbolId>(), args[1].as_pod<Runtime::PointerLayout>());
-            co_return Runtime::Value::from_pod<uint8_t>(rt.shapes.raw1_shape, ok ? 1 : 0);
+            co_return EvalOutcome{Runtime::Value::from_pod<uint8_t>(rt.shapes.raw1_shape, ok ? 1 : 0), false};
         }
         case K::Drop: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#drop: argument must be a Pointer");
             frame->drop_in_chain(args[0].as_pod<Runtime::PointerLayout>());
-            co_return rt.make_unit();
+            co_return EvalOutcome{rt.make_unit(), false};
         }
 
         case K::Deref: {
@@ -1037,7 +1081,7 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
                     throw std::runtime_error("#deref: null or untyped pointer (" + extra + ")");
                 }
             }
-            co_return rt.deref(ptr);
+            co_return EvalOutcome{rt.deref(ptr), false};
         }
         case K::Write: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#write: arg 0 must be a Pointer");
@@ -1048,19 +1092,23 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
                     + ", got " + rt.describe_shape(args[1].shape_addr) + ")");
             }
             rt.write(dst, args[1]);
-            co_return rt.make_unit();
+            co_return EvalOutcome{rt.make_unit(), false};
         }
 
         case K::Field: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#field: arg 0 must be a Pointer");
             expect_shape(args[1], rt.shapes.symbol_shape, "#field: arg 1 must be a Symbol");
-            co_return rt.make_pointer(
-                rt.field(args[0].as_pod<Runtime::PointerLayout>(), args[1].as_pod<Runtime::SymbolId>()));
+            co_return EvalOutcome{
+                rt.make_pointer(
+                    rt.field(args[0].as_pod<Runtime::PointerLayout>(), args[1].as_pod<Runtime::SymbolId>())),
+                false};
         }
         case K::Shape: {
             const Runtime::ShapeLayout* s = args[0].shape();
             if (!s) throw std::runtime_error("#shape: value has null shape");
-            co_return rt.make_pointer(Runtime::PointerLayout{args[0].shape_addr, rt.shapes.shape_meta, 0});
+            co_return EvalOutcome{
+                rt.make_pointer(Runtime::PointerLayout{args[0].shape_addr, rt.shapes.shape_meta, 0}),
+                false};
         }
 
         case K::Branch: {
@@ -1072,12 +1120,12 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
             co_return co_await eval_proto(chosen);
         }
         case K::Break: {
-            throw BreakSignal{std::move(args[0])};
+            co_return EvalOutcome{std::move(args[0]), true};
         }
         case K::Resume: {
             expect_shape(args[0], rt.shapes.handle_shape, "#resume: arg 0 must be a Handle");
             Runtime::Coroutine* target = rt.coroutines.resolve(args[0].as_pod<uint64_t>());
-            co_return co_await ResumeAwaiter{*this, target, &args[1]};
+            co_return EvalOutcome{co_await ResumeAwaiter{*this, target, &args[1]}, false};
         }
     }
     throw std::runtime_error("Evaluator::eval_builtin: unknown BuiltinKind");
