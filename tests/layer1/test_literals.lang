@@ -27,4 +27,4 @@ esc_b := "a\"b\\c" ;
 esc_sh := #shape($.esc_b) ;
 cond := $(($.esc_sh).size) == $.R5 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
-literals_tests_passed
+literals_tests_passed ; {}

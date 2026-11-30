@@ -198,4 +198,4 @@ cond := $.log == 56 ; #evaluate($.assert_true) ; #drop(.cond) ;
 ), $.F) ;
 cond := $.log == 81 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
-raii_mem_tests_passed
+raii_mem_tests_passed ; {}

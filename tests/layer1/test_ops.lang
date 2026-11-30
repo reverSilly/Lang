@@ -42,4 +42,4 @@ cond := $.r3 == 5 ; #evaluate($.assert_true) ; #drop(.cond) ;
 cond := foo == foo ; #evaluate($.assert_true) ; #drop(.cond) ;
 cond := #shape(42) == #shape(0) ; #evaluate($.assert_true) ; #drop(.cond) ;
 
-ops_tests_passed
+ops_tests_passed ; {}

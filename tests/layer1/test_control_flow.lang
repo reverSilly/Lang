@@ -36,4 +36,4 @@ $.worker @ 5 ;
 out2 := $#in ;
 cond := $.out2 == 105 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
-control_flow_tests_passed
+control_flow_tests_passed ; {}

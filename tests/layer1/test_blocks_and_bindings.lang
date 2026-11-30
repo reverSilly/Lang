@@ -75,4 +75,4 @@ m_slot := #block(^( #break(10) ), $.T_raw) ;
 .m_slot = 42 ;
 cond := $.m_slot == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
-blocks_and_bindings_tests_passed
+blocks_and_bindings_tests_passed ; {}
