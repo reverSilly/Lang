@@ -119,6 +119,11 @@ void lang_rt_ctx_destroy(LangRtCtx* ctx) {
 int lang_rt_extract_exit_code(LangRtCtx* ctx, LangVal val) {
     if (!ctx || val.shape_addr == 0) return 0;
     RuntimeContext& rt = ctx->rt;
+    if (val.shape_addr == rt.shapes.symbol_shape ||
+        val.shape_addr == rt.shapes.prototype_shape ||
+        val.shape_addr == rt.shapes.handle_shape) {
+        return 0;
+    }
     const ShapeLayout* sl = shape_of(val);
     if (!sl) return 0;
     const uint8_t* data = cur_scratch(ctx).base + val.offset;

@@ -90,6 +90,11 @@ reverSilly::Lang::Ast::ExprPtr load_packed_ast(const std::filesystem::path& exe_
 int extract_exit_code(
     reverSilly::Lang::Runtime::RuntimeContext& rt,
     const reverSilly::Lang::Runtime::Value& val) {
+    if (val.shape_addr == rt.shapes.symbol_shape ||
+        val.shape_addr == rt.shapes.prototype_shape ||
+        val.shape_addr == rt.shapes.handle_shape) {
+        return 0;
+    }
     auto low_byte = [&](uint64_t shape_addr, size_t offset) -> int {
         if (shape_addr == rt.shapes.raw1_shape && offset + 1 <= val.bytes.size()) {
             uint8_t v = 0; std::memcpy(&v, val.bytes.data() + offset, 1);

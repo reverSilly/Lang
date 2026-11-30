@@ -115,6 +115,8 @@ static void test_aot_proto_block_break_and_exit_code() {
     LangVal eval_res = lang_rt_eval_proto(ctx, p_struct, &is_brk);
     assert(is_brk == 0);
     assert(lang_rt_extract_exit_code(ctx, eval_res) == 0); // unit -> 0
+    assert(lang_rt_extract_exit_code(ctx, push_sym(ctx, "literals_tests_passed", 21)) == 0); // Symbol -> 0
+    assert(lang_rt_extract_exit_code(ctx, p_struct) == 0); // Prototype -> 0
 
     // 4. ScratchStack commit compacts return value and reclaims garbage
     uint64_t m = lang_rt_scratch_mark(ctx);
@@ -122,9 +124,10 @@ static void test_aot_proto_block_break_and_exit_code() {
     (void)push_raw8(ctx, 222);
     LangVal keep = push_raw8(ctx, 333);
     LangVal compacted = lang_rt_scratch_commit(ctx, m, keep);
-    assert(compacted.offset == m);
+    const uint64_t expected_off = (m + 7ULL) & ~7ULL;
+    assert(compacted.offset == expected_off);
     assert(read_u64(ctx, compacted) == 333);
-    assert(lang_rt_scratch_mark(ctx) == m + 8);
+    assert(lang_rt_scratch_mark(ctx) == expected_off + 8);
 
     lang_rt_ctx_destroy(ctx);
 }
