@@ -43,3 +43,28 @@ jobs:
           set -e
           echo "test_pack_exe exit code: $rc"
           test "$rc" -eq 42
+  build-and-test-llvm:
+    name: Linux (GCC / C++23 + LLVM 18)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14 libffi-dev pkg-config llvm-18-dev
+
+      - name: Configure CMake (LLVM ON)
+        run: >
+          cmake -S compiler -B build
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_CXX_COMPILER=g++-14
+          -DLANG_ENABLE_LLVM=ON
+
+      - name: Build compiler and tests
+        run: cmake --build build -j
+
+      - name: Run C++ unit tests and Layer 1 regression suite
+        run: ctest --test-dir build --output-on-failure
