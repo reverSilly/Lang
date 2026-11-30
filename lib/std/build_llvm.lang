@@ -7,7 +7,6 @@
 !   3. Lifts `libc` and `mem` into target Ast                                  !
 !   4. Emits relocatable `.o` Artifact via `capabilities.backends.llvm.emit`   !
 !   5. Writes `.o` bytes to `args.2`                                           !
-! Link output with: g++ <out.o> liblang_aot_entry.a liblang_runtime.a -lffi -ldl
 ! ============================================================================ !
 
 ! 1. Stage lib/std/libc.lang at compile time -> pure stageable `libc` value !
