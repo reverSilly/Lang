@@ -60,7 +60,8 @@ static void test_cpp_api() {
     assert(ir_str.find("@lang_rt_scratch_mark") != std::string::npos);
     assert(ir_str.find("@lang_rt_scratch_reset") != std::string::npos);
     assert(ir_str.find("@lang_rt_scratch_commit") != std::string::npos);
-    assert(ir_str.find("i64 42") != std::string::npos);
+    assert(ir_str.find("@lang_rt_scratch_push") != std::string::npos);
+    assert(ir_str.find("@lang_rt_shape_raw8") != std::string::npos);
 
     // 2. Native IntrinsicVal (add/icmp) + FfiExternVal (libffi registration) + #branch + #block + #break
     Ast::AstShape raw8_sh{8, 8, {}};
