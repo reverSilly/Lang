@@ -7,7 +7,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(FetchContent)
 
-# Optional LLVM AOT backend (minimum baseline LLVM 18; compatible with LLVM 18–23)
+# Optional LLVM AOT backend (minimum baseline LLVM 18; compatible with LLVM 18–23).
+# Note: LLVM's LLVMConfigVersion.cmake requires exact major.minor matching (and LLVM 18+
+# uses X.1.Z for releases), so we discover LLVM without a version arg and check major >= 18.
 set(LANG_ENABLE_LLVM "AUTO" CACHE STRING "Enable LLVM AOT backend: AUTO, ON, or OFF")
 set_property(CACHE LANG_ENABLE_LLVM PROPERTY STRINGS AUTO ON OFF)
 string(TOUPPER "${LANG_ENABLE_LLVM}" _LANG_ENABLE_LLVM_UPPER)
@@ -16,13 +18,30 @@ if(NOT _LANG_ENABLE_LLVM_UPPER MATCHES "^(AUTO|ON|OFF)$")
 endif()
 
 set(LANG_USE_LLVM FALSE)
-if(_LANG_ENABLE_LLVM_UPPER STREQUAL "ON")
-    find_package(LLVM 18 CONFIG REQUIRED)
-    set(LANG_USE_LLVM TRUE)
-elseif(_LANG_ENABLE_LLVM_UPPER STREQUAL "AUTO")
-    find_package(LLVM 18 CONFIG QUIET)
-    if(LLVM_FOUND)
+if(NOT _LANG_ENABLE_LLVM_UPPER STREQUAL "OFF")
+    set(_LANG_LLVM_HINTS
+        /usr/lib/llvm-23/cmake
+        /usr/lib/llvm-22/cmake
+        /usr/lib/llvm-21/cmake
+        /usr/lib/llvm-20/cmake
+        /usr/lib/llvm-19/cmake
+        /usr/lib/llvm-18/cmake
+        /opt/homebrew/opt/llvm/lib/cmake/llvm
+        /usr/local/opt/llvm/lib/cmake/llvm
+    )
+    find_package(LLVM CONFIG QUIET HINTS ${_LANG_LLVM_HINTS})
+    if(LLVM_FOUND AND LLVM_VERSION_MAJOR GREATER_EQUAL 18)
         set(LANG_USE_LLVM TRUE)
+    elseif(_LANG_ENABLE_LLVM_UPPER STREQUAL "ON")
+        if(LLVM_FOUND)
+            message(FATAL_ERROR
+                "LLVM >= 18 is required, but found LLVM ${LLVM_PACKAGE_VERSION} at ${LLVM_DIR}. "
+                "Install llvm-18-dev (or newer) or pass -DLLVM_DIR=<path-to-llvm-cmake>.")
+        else()
+            message(FATAL_ERROR
+                "LLVM >= 18 not found (LANG_ENABLE_LLVM=ON). "
+                "Install llvm-18-dev (or newer) or pass -DLLVM_DIR=<path-to-llvm-cmake>.")
+        endif()
     endif()
 endif()
 
