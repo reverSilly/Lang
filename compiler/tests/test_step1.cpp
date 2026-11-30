@@ -111,17 +111,17 @@ static void test_unified_open_frame_shape_and_flatten() {
     assert(deref_uninit_threw);
 
     uint32_t v42 = 42;
-    rt.write(px_uninit, Value::from_pod(rt.shapes.raw4_shape, v42));
+    rt.write(px_uninit, rt.push(rt.shapes.raw4_shape, v42));
     PointerLayout px = rt.field(frame->frame_pointer(), sym_x);
-    assert(!px.is_null() && rt.deref(px).as_pod<uint32_t>() == 42);
+    assert(!px.is_null() && rt.as<uint32_t>(rt.deref(px)) == 42);
 
     bool threw = false;
-    try { rt.write(px, Value::from_pod(rt.shapes.raw4_shape, v42)); } catch (...) { threw = true; }
+    try { rt.write(px, rt.push(rt.shapes.raw4_shape, v42)); } catch (...) { threw = true; }
     assert(threw);
 
     // Unbound anonymous slot appears in frame->live_shape.fields with sym == 0 && state == Live
     uint64_t v99 = 99;
-    FrameSlot* slot_tmp = frame->allocate_val(Value::from_pod(rt.shapes.raw8_shape, v99), false);
+    FrameSlot* slot_tmp = rt.allocate_val(rt.push(rt.shapes.raw8_shape, v99), false);
     const FieldEntry& last_fe = FieldMapArena::at(frame->live_shape.fields, frame->live_shape.fields.count - 1);
     assert(last_fe.sym == 0 && last_fe.slot_state() == SlotState::Live);
     assert(frame->frame_addr() + last_fe.offset() == slot_tmp->data_addr());
@@ -138,28 +138,26 @@ static void test_unified_open_frame_shape_and_flatten() {
     (void)ok_uninit;
 
     uint64_t v777 = 777;
-    FrameSlot* slot_y = frame->allocate_val(Value::from_pod(rt.shapes.raw8_shape, v777), true);
+    FrameSlot* slot_y = rt.allocate_val(rt.push(rt.shapes.raw8_shape, v777), true);
     bool ok_y = frame->bind(sym_y, slot_y->pointer());
     assert(ok_y);
     (void)ok_y;
 
-    Value closed = frame->close_and_flatten(rt.shapes);
-    const auto* cs = closed.shape();
+    FrameSlot* closed_slot = frame->close_into(*frame, rt.shapes, true);
+    const auto* cs = reinterpret_cast<const ShapeLayout*>(closed_slot->shape_addr);
     assert(cs->size == 16 && cs->align == 8 && cs->fields.count == 2);
-
-    FrameSlot* closed_slot = frame->allocate_val(closed, true);
     PointerLayout p_closed = closed_slot->pointer();
     PointerLayout p_x = rt.field(p_closed, sym_x);
     PointerLayout p_y = rt.field(p_closed, sym_y);
-    assert(rt.deref(p_x).as_pod<uint32_t>() == 42);
-    assert(rt.deref(p_y).as_pod<uint64_t>() == 777);
+    assert(rt.as<uint32_t>(rt.deref(p_x)) == 42);
+    assert(rt.as<uint64_t>(rt.deref(p_y)) == 777);
 
     uint64_t v888 = 888;
-    rt.write(p_y, Value::from_pod(rt.shapes.raw8_shape, v888));
-    assert(rt.deref(p_y).as_pod<uint64_t>() == 888);
+    rt.write(p_y, rt.push(rt.shapes.raw8_shape, v888));
+    assert(rt.as<uint64_t>(rt.deref(p_y)) == 888);
 
     threw = false;
-    try { rt.write(p_x, Value::from_pod(rt.shapes.raw4_shape, v42)); } catch (...) { threw = true; }
+    try { rt.write(p_x, rt.push(rt.shapes.raw4_shape, v42)); } catch (...) { threw = true; }
     assert(threw);
 }
 

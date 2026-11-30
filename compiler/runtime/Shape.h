@@ -8,6 +8,7 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -27,34 +28,20 @@ struct alignas(8) ShapeLayout {
 static_assert(sizeof(ShapeLayout) == 40, "ShapeLayout must be 40 bytes");
 static_assert(alignof(ShapeLayout) == 8, "ShapeLayout must be 8-byte aligned");
 
-// Runtime boxed value: shape pointer + exact raw bytes matching shape->size.
+// Transparent 16-byte runtime value shared by C++ Evaluator and LLVM AOT (ADR-0002).
+// `offset` is a byte offset relative to `RuntimeContext::active_coro->scratch.base`.
 struct Value {
     uint64_t shape_addr = 0;
-    std::vector<uint8_t> bytes;
+    uint64_t offset = 0;
 
     const ShapeLayout* shape() const noexcept {
         return reinterpret_cast<const ShapeLayout*>(shape_addr);
     }
-
-    template <typename T>
-    static Value from_pod(uint64_t s_addr, const T& v) {
-        Value out;
-        out.shape_addr = s_addr;
-        out.bytes.resize(sizeof(T));
-        std::memcpy(out.bytes.data(), &v, sizeof(T));
-        return out;
-    }
-
-    template <typename T>
-    T as_pod() const {
-        if (bytes.size() != sizeof(T)) {
-            throw std::runtime_error("Value::as_pod: byte size mismatch");
-        }
-        T out{};
-        std::memcpy(&out, bytes.data(), sizeof(T));
-        return out;
-    }
 };
+
+static_assert(sizeof(Value) == 16, "Runtime::Value must be 16 bytes");
+static_assert(std::is_trivially_copyable_v<Value>, "Runtime::Value must be trivially copyable");
+static_assert(std::is_standard_layout_v<Value>, "Runtime::Value must be standard layout");
 
 struct ShapeKey {
     uint64_t size = 0;

@@ -43,31 +43,32 @@ static void test_ffi_extern_symbol_named_and_positional() {
 
     auto make_abi = [&](uint64_t args_s, uint64_t ret_s) {
         ConstructingFrame tmp;
-        auto* s_args = tmp.allocate_val(
-            rt.make_pointer(PointerLayout{args_s, rt.shapes.shape_meta, 0}), false);
+        auto v_args = rt.make_pointer(PointerLayout{args_s, rt.shapes.shape_meta, 0});
+        auto* s_args = tmp.allocate_val(v_args.shape_addr, rt.bytes(v_args), false);
         tmp.bind(rt.symbols.intern("args"), s_args->pointer());
-        auto* s_ret = tmp.allocate_val(
-            rt.make_pointer(PointerLayout{ret_s, rt.shapes.shape_meta, 0}), false);
+        auto v_ret = rt.make_pointer(PointerLayout{ret_s, rt.shapes.shape_meta, 0});
+        auto* s_ret = tmp.allocate_val(v_ret.shape_addr, rt.bytes(v_ret), false);
         tmp.bind(rt.symbols.intern("ret"), s_ret->pointer());
-        auto* s_cc = tmp.allocate_val(rt.make_symbol(rt.symbols.intern("c")), false);
+        auto v_cc = rt.make_symbol(rt.symbols.intern("c"));
+        auto* s_cc = tmp.allocate_val(v_cc.shape_addr, rt.bytes(v_cc), false);
         tmp.bind(rt.symbols.intern("cc"), s_cc->pointer());
-        return tmp.close_and_flatten(rt.shapes);
+        return rt.deref(tmp.close_into(*rt.current_frame(), rt.shapes, false)->pointer());
     };
 
     root->bind(rt.symbols.intern("empty_lib"),
-               root->allocate_val(rt.make_raw_bytes(empty_lib), false)->pointer());
+               rt.allocate_val(rt.make_raw_bytes(empty_lib), false)->pointer());
     root->bind(rt.symbols.intern("sym_strlen"),
-               root->allocate_val(rt.make_raw_bytes(sym_strlen), false)->pointer());
+               rt.allocate_val(rt.make_raw_bytes(sym_strlen), false)->pointer());
     root->bind(rt.symbols.intern("sym_abs"),
-               root->allocate_val(rt.make_raw_bytes(sym_abs), false)->pointer());
+               rt.allocate_val(rt.make_raw_bytes(sym_abs), false)->pointer());
     root->bind(rt.symbols.intern("abi_strlen"),
-               root->allocate_val(make_abi(strlen_args, rt.shapes.raw8_shape), false)->pointer());
+               rt.allocate_val(make_abi(strlen_args, rt.shapes.raw8_shape), false)->pointer());
     root->bind(rt.symbols.intern("abi_abs"),
-               root->allocate_val(make_abi(abs_args, rt.shapes.raw4_shape), false)->pointer());
+               rt.allocate_val(make_abi(abs_args, rt.shapes.raw4_shape), false)->pointer());
     root->bind(rt.symbols.intern("hello_bytes"),
-               root->allocate_val(rt.make_raw_bytes(hello_cstr), false)->pointer());
+               rt.allocate_val(rt.make_raw_bytes(hello_cstr), false)->pointer());
     root->bind(rt.symbols.intern("neg42"),
-               root->allocate_val(Value::from_pod<int32_t>(rt.shapes.raw4_shape, -42), false)->pointer());
+               rt.allocate_val(rt.push<int32_t>(rt.shapes.raw4_shape, -42), false)->pointer());
 
     // 1. Named argument call: strlen(s = .hello_bytes.addr) -> 9
     Value len_val = ev.run(fe.parse(R"(
@@ -83,11 +84,11 @@ static void test_ffi_extern_symbol_named_and_positional() {
         #evaluate(#deref(#field(#this, c_strlen)))
     )"));
     assert(len_val.shape_addr == rt.shapes.raw8_shape);
-    assert(len_val.as_pod<uint64_t>() == 9);
+    assert(rt.as<uint64_t>(len_val) == 9);
 
     // Verify pure-data FfiProto variant & stageability via reify_ast_value
     Value proto_v = rt.deref(root->field(rt.symbols.intern("c_strlen")));
-    const PrototypeObject* pobj = rt.prototypes.get(proto_v.as_pod<uint64_t>());
+    const PrototypeObject* pobj = rt.prototypes.get(rt.as<uint64_t>(proto_v));
     const auto* fp = std::get_if<FfiProto>(&pobj->payload);
     assert(fp != nullptr);
     assert(fp->binding.lib_name.empty());
@@ -108,7 +109,7 @@ static void test_ffi_extern_symbol_named_and_positional() {
         #evaluate(#deref(#field(#this, c_abs)))
     )"));
     assert(abs_val.shape_addr == rt.shapes.raw4_shape);
-    assert(abs_val.as_pod<int32_t>() == 42);
+    assert(rt.as<int32_t>(abs_val) == 42);
 }
 
 static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
@@ -146,15 +147,16 @@ static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
 
     auto make_abi = [&](uint64_t args_s, uint64_t ret_s) {
         ConstructingFrame tmp;
-        auto* s_args = tmp.allocate_val(
-            rt.make_pointer(PointerLayout{args_s, rt.shapes.shape_meta, 0}), false);
+        auto v_args = rt.make_pointer(PointerLayout{args_s, rt.shapes.shape_meta, 0});
+        auto* s_args = tmp.allocate_val(v_args.shape_addr, rt.bytes(v_args), false);
         tmp.bind(rt.symbols.intern("args"), s_args->pointer());
-        auto* s_ret = tmp.allocate_val(
-            rt.make_pointer(PointerLayout{ret_s, rt.shapes.shape_meta, 0}), false);
+        auto v_ret = rt.make_pointer(PointerLayout{ret_s, rt.shapes.shape_meta, 0});
+        auto* s_ret = tmp.allocate_val(v_ret.shape_addr, rt.bytes(v_ret), false);
         tmp.bind(rt.symbols.intern("ret"), s_ret->pointer());
-        auto* s_cc = tmp.allocate_val(rt.make_symbol(rt.symbols.intern("c")), false);
+        auto v_cc = rt.make_symbol(rt.symbols.intern("c"));
+        auto* s_cc = tmp.allocate_val(v_cc.shape_addr, rt.bytes(v_cc), false);
         tmp.bind(rt.symbols.intern("cc"), s_cc->pointer());
-        return tmp.close_and_flatten(rt.shapes);
+        return rt.deref(tmp.close_into(*rt.current_frame(), rt.shapes, false)->pointer());
     };
 
     const std::string empty_lib = "";
@@ -164,23 +166,23 @@ static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
 
     ConstructingFrame* root = rt.current_frame();
     root->bind(rt.symbols.intern("empty_lib"),
-               root->allocate_val(rt.make_raw_bytes(empty_lib), false)->pointer());
+               rt.allocate_val(rt.make_raw_bytes(empty_lib), false)->pointer());
     root->bind(rt.symbols.intern("sym_strtod"),
-               root->allocate_val(rt.make_raw_bytes(sym_strtod), false)->pointer());
+               rt.allocate_val(rt.make_raw_bytes(sym_strtod), false)->pointer());
     root->bind(rt.symbols.intern("sym_div"),
-               root->allocate_val(rt.make_raw_bytes(sym_div), false)->pointer());
+               rt.allocate_val(rt.make_raw_bytes(sym_div), false)->pointer());
     root->bind(rt.symbols.intern("abi_strtod"),
-               root->allocate_val(make_abi(strtod_args, f64_shape), false)->pointer());
+               rt.allocate_val(make_abi(strtod_args, f64_shape), false)->pointer());
     root->bind(rt.symbols.intern("abi_div"),
-               root->allocate_val(make_abi(div_args, div_t_shape), false)->pointer());
+               rt.allocate_val(make_abi(div_args, div_t_shape), false)->pointer());
     root->bind(rt.symbols.intern("abi_bad_packed"),
-               root->allocate_val(make_abi(div_args, bad_packed_shape), false)->pointer());
+               rt.allocate_val(make_abi(div_args, bad_packed_shape), false)->pointer());
     root->bind(rt.symbols.intern("pi_bytes"),
-               root->allocate_val(rt.make_raw_bytes(pi_cstr), false)->pointer());
+               rt.allocate_val(rt.make_raw_bytes(pi_cstr), false)->pointer());
     root->bind(rt.symbols.intern("v17"),
-               root->allocate_val(Value::from_pod<int32_t>(rt.shapes.raw4_shape, 17), false)->pointer());
+               rt.allocate_val(rt.push<int32_t>(rt.shapes.raw4_shape, 17), false)->pointer());
     root->bind(rt.symbols.intern("v5"),
-               root->allocate_val(Value::from_pod<int32_t>(rt.shapes.raw4_shape, 5), false)->pointer());
+               rt.allocate_val(rt.push<int32_t>(rt.shapes.raw4_shape, 5), false)->pointer());
 
     // 1. Float return via __f64_tag: strtod("3.14159", NULL) -> 3.14159
     Value pi_val = ev.run(fe.parse(R"(
@@ -199,7 +201,7 @@ static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
         #evaluate(#deref(#field(#this, c_strtod)))
     )"));
     assert(pi_val.shape_addr == f64_shape);
-    assert(std::fabs(pi_val.as_pod<double>() - 3.14159) < 1e-9);
+    assert(std::fabs(rt.as<double>(pi_val) - 3.14159) < 1e-9);
 
     // 2. Composite C struct return by value: div(17, 5) -> { quot = 3, rem = 2 }
     Value div_val = ev.run(fe.parse(R"(
@@ -213,9 +215,9 @@ static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
         #evaluate(#deref(#field(#this, c_div)))
     )"));
     assert(div_val.shape_addr == div_t_shape);
-    auto* d_slot = root->allocate_val(div_val, false);
-    int32_t quot = rt.deref(rt.field(d_slot->pointer(), rt.symbols.intern("quot"))).as_pod<int32_t>();
-    int32_t rem = rt.deref(rt.field(d_slot->pointer(), rt.symbols.intern("rem"))).as_pod<int32_t>();
+    auto* d_slot = rt.allocate_val(div_val, false);
+    int32_t quot = rt.as<int32_t>(rt.deref(rt.field(d_slot->pointer(), rt.symbols.intern("quot"))));
+    int32_t rem = rt.as<int32_t>(rt.deref(rt.field(d_slot->pointer(), rt.symbols.intern("rem"))));
     assert(quot == 3 && rem == 2);
 
     // 3. Shape mismatch on argument must throw with readable expected vs actual Shape
@@ -277,25 +279,26 @@ static void test_ffi_bind_ptr_two_stage_indirect_call() {
         {rt.symbols.intern("1"), rt.shapes.raw4_shape, 0},
     });
     ConstructingFrame tmp;
-    auto* s_args = tmp.allocate_val(
-        rt.make_pointer(PointerLayout{add_args, rt.shapes.shape_meta, 0}), false);
+    auto v_args = rt.make_pointer(PointerLayout{add_args, rt.shapes.shape_meta, 0});
+    auto* s_args = tmp.allocate_val(v_args.shape_addr, rt.bytes(v_args), false);
     tmp.bind(rt.symbols.intern("args"), s_args->pointer());
-    auto* s_ret = tmp.allocate_val(
-        rt.make_pointer(PointerLayout{rt.shapes.raw4_shape, rt.shapes.shape_meta, 0}), false);
+    auto v_ret = rt.make_pointer(PointerLayout{rt.shapes.raw4_shape, rt.shapes.shape_meta, 0});
+    auto* s_ret = tmp.allocate_val(v_ret.shape_addr, rt.bytes(v_ret), false);
     tmp.bind(rt.symbols.intern("ret"), s_ret->pointer());
-    auto* s_cc = tmp.allocate_val(rt.make_symbol(rt.symbols.intern("c")), false);
+    auto v_cc = rt.make_symbol(rt.symbols.intern("c"));
+    auto* s_cc = tmp.allocate_val(v_cc.shape_addr, rt.bytes(v_cc), false);
     tmp.bind(rt.symbols.intern("cc"), s_cc->pointer());
-    Value abi_add = tmp.close_and_flatten(rt.shapes);
+    Value abi_add = rt.deref(tmp.close_into(*rt.current_frame(), rt.shapes, false)->pointer());
 
     ConstructingFrame* root = rt.current_frame();
-    root->bind(rt.symbols.intern("abi_add"), root->allocate_val(abi_add, false)->pointer());
+    root->bind(rt.symbols.intern("abi_add"), rt.allocate_val(abi_add, false)->pointer());
     root->bind(rt.symbols.intern("raw_fn_ptr"),
-               root->allocate_val(Value::from_pod<uint64_t>(
+               rt.allocate_val(rt.push<uint64_t>(
                    rt.shapes.raw8_shape, reinterpret_cast<uint64_t>(&sample_add_i32)), false)->pointer());
     root->bind(rt.symbols.intern("v19"),
-               root->allocate_val(Value::from_pod<int32_t>(rt.shapes.raw4_shape, 19), false)->pointer());
+               rt.allocate_val(rt.push<int32_t>(rt.shapes.raw4_shape, 19), false)->pointer());
     root->bind(rt.symbols.intern("v23"),
-               root->allocate_val(Value::from_pod<int32_t>(rt.shapes.raw4_shape, 23), false)->pointer());
+               rt.allocate_val(rt.push<int32_t>(rt.shapes.raw4_shape, 23), false)->pointer());
 
     // Stage 1 (compile-time): bind_ptr({ fn := target_fn, abi }) -> FfiBindPtrProto (stageable)
     // Stage 2 (runtime): #evaluate(binder) reading `target_fn` -> BoundFfiProto (non-stageable)
@@ -316,7 +319,7 @@ static void test_ffi_bind_ptr_two_stage_indirect_call() {
         #evaluate(#deref(#field(#this, bound_fn)))
     )"));
     assert(res.shape_addr == rt.shapes.raw4_shape);
-    assert(res.as_pod<int32_t>() == 42);
+    assert(rt.as<int32_t>(res) == 42);
 
     // Stage 1 binder IS stageable into AstValue; Stage 2 bound_fn MUST be rejected!
     Value binder_v = rt.deref(root->field(rt.symbols.intern("binder")));

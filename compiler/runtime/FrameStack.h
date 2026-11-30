@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -15,7 +16,7 @@ namespace reverSilly::Lang::Runtime {
 
 struct ConstructingFrame;
 
-// Linear temporary value stack owned by Coroutine and backed by std::vector<uint8_t>.
+// Pure byte-level linear temporary value stack owned by Coroutine and backed by std::vector<uint8_t>.
 // Values reference bytes via relative byte offset from `base`, remaining valid across reallocations.
 struct ScratchStack {
     uint8_t* base = nullptr;   // Offset 0: mirrors buf.data() for direct native addressing.
@@ -47,21 +48,23 @@ struct ScratchStack {
         return off;
     }
 
-    std::pair<uint64_t, uint64_t> commit(uint64_t m, uint64_t shape_addr, uint64_t offset) {
+    uint64_t commit(uint64_t m, uint64_t offset, uint64_t size, uint64_t align) {
+        if (size == 0) {
+            reset(m);
+            return 0;
+        }
         if (offset < m) {
             reset(m);
-            return {shape_addr, offset};
+            return offset;
         }
-        const auto* sl = reinterpret_cast<const ShapeLayout*>(shape_addr);
-        const size_t sz = sl ? static_cast<size_t>(sl->size) : 0;
-        const size_t al = (sl && sl->align > 0) ? static_cast<size_t>(sl->align) : 1;
-        const size_t dst = (static_cast<size_t>(m) + al - 1) & ~(al - 1);
-        if (sz > 0 && dst != static_cast<size_t>(offset)) {
-            std::memmove(base + dst, base + offset, sz);
+        const size_t a = (align == 0) ? 1 : static_cast<size_t>(align);
+        const size_t dst = (static_cast<size_t>(m) + a - 1) & ~(a - 1);
+        if (dst != static_cast<size_t>(offset)) {
+            std::memmove(base + dst, base + offset, static_cast<size_t>(size));
         }
-        buf.resize(dst + sz);
+        buf.resize(dst + static_cast<size_t>(size));
         base = buf.data();
-        return {shape_addr, static_cast<uint64_t>(dst)};
+        return static_cast<uint64_t>(dst);
     }
 
     void clear() noexcept {
@@ -102,13 +105,13 @@ struct ConstructingFrame {
 
     void sync_live_shape();
     FrameSlot* allocate(uint64_t shape_addr, bool is_mut);
-    FrameSlot* allocate_val(const Value& val, bool is_mut);
+    FrameSlot* allocate_val(uint64_t shape_addr, std::span<const uint8_t> bytes, bool is_mut);
     bool bind(SymbolId sym, const PointerLayout& ptr);
     PointerLayout field(SymbolId sym) const noexcept;
     FrameSlot* find_direct_slot(uint64_t addr) const noexcept;
     void touch(const PointerLayout& ptr);
     void drop_in_chain(const PointerLayout& ptr);
-    Value close_and_flatten(ShapeArena& shapes) const;
+    FrameSlot* close_into(ConstructingFrame& dst_frame, ShapeArena& shapes, bool is_mut) const;
 };
 
 enum class CoroutineState : uint8_t {
@@ -135,7 +138,7 @@ struct Coroutine {
     ConstructingFrame* current_frame() noexcept;
     ConstructingFrame* push_frame();
     void pop_frame();
-    void set_in_value(const Value& val);
+    void set_in_value(uint64_t shape_addr, std::span<const uint8_t> bytes);
     PointerLayout in_pointer() const noexcept;
 };
 

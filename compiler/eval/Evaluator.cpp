@@ -36,10 +36,11 @@ Runtime::Value read_slot_bytes(Runtime::RuntimeContext& rt, Runtime::SymbolId sy
         throw std::runtime_error("intrinsic: missing slot '" + std::string(rt.symbols.name(sym)) + "' in #this");
     }
     Runtime::Value v = rt.deref(p);
-    if (v.bytes.size() != expected_width) {
+    const auto sz = rt.bytes(v).size();
+    if (sz != expected_width) {
         throw std::runtime_error(
             "intrinsic: slot '" + std::string(rt.symbols.name(sym)) + "' byte width mismatch (got " +
-            std::to_string(v.bytes.size()) + ", expected " + std::to_string(expected_width) + ")");
+            std::to_string(sz) + ", expected " + std::to_string(expected_width) + ")");
     }
     return v;
 }
@@ -192,7 +193,7 @@ Runtime::IntrinsicSpec intern_intrinsic(
 
 Ast::AstValue reify_ast_value(const Runtime::RuntimeContext& rt, const Runtime::Value& val) {
     if (val.shape_addr == rt.shapes.symbol_shape) {
-        auto id = val.as_pod<Runtime::SymbolId>();
+        auto id = rt.as<Runtime::SymbolId>(val);
         return Ast::AstValue{Ast::SymbolVal{std::string(rt.symbols.name(id))}};
     }
     if (val.shape_addr == rt.shapes.shape_meta) {
@@ -200,7 +201,7 @@ Ast::AstValue reify_ast_value(const Runtime::RuntimeContext& rt, const Runtime::
             "ast.value: dereferenced ShapeLayout cannot be embedded; pass Pointer(Shape) instead");
     }
     if (val.shape_addr == rt.shapes.pointer_shape) {
-        auto p = val.as_pod<Runtime::PointerLayout>();
+        auto p = rt.as<Runtime::PointerLayout>(val);
         if (p.shape_ptr == rt.shapes.shape_meta && p.mutability == 0 && p.addr != 0 && rt.shapes.owns(p.addr)) {
             const auto* sl = reinterpret_cast<const Runtime::ShapeLayout*>(p.addr);
             return Ast::AstValue{Ast::ShapeVal{reify_shape(rt, sl)}};
@@ -213,7 +214,7 @@ Ast::AstValue reify_ast_value(const Runtime::RuntimeContext& rt, const Runtime::
             "ast.value: Handle is runtime-bound and cannot be embedded in standalone Ast");
     }
     if (val.shape_addr == rt.shapes.prototype_shape) {
-        const Runtime::PrototypeObject* obj = rt.prototypes.get(val.as_pod<uint64_t>());
+        const Runtime::PrototypeObject* obj = rt.prototypes.get(rt.as<uint64_t>(val));
         return std::visit(Overloaded{
             [&](const Runtime::AstProto& p) -> Ast::AstValue {
                 return Ast::AstValue{Ast::AstProtoVal{p.ast}};
@@ -259,7 +260,8 @@ Ast::AstValue reify_ast_value(const Runtime::RuntimeContext& rt, const Runtime::
         throw std::runtime_error("ast.value: value has null Shape");
     }
     if (sl->is_leaf()) {
-        return Ast::AstValue{Ast::RawBytes{sl->align, val.bytes}};
+        auto raw = rt.bytes(val);
+        return Ast::AstValue{Ast::RawBytes{sl->align, std::vector<uint8_t>(raw.begin(), raw.end())}};
     }
 
     Ast::StructVal st;
@@ -269,13 +271,7 @@ Ast::AstValue reify_ast_value(const Runtime::RuntimeContext& rt, const Runtime::
     st.fields.reserve(sl->fields.count);
     for (uint32_t i = 0; i < sl->fields.count; ++i) {
         const auto* sub = reinterpret_cast<const Runtime::ShapeLayout*>(arr[i].sub_shape_addr());
-        Runtime::Value fv;
-        fv.shape_addr = arr[i].sub_shape_addr();
-        if (sub && sub->size > 0) {
-            fv.bytes.assign(
-                val.bytes.begin() + static_cast<std::ptrdiff_t>(arr[i].offset()),
-                val.bytes.begin() + static_cast<std::ptrdiff_t>(arr[i].offset() + sub->size));
-        }
+        Runtime::Value fv{arr[i].sub_shape_addr(), (sub && sub->size > 0) ? (val.offset + arr[i].offset()) : 0};
         st.fields.push_back(Ast::AstStructField{
             std::string(rt.symbols.name(arr[i].sym)),
             arr[i].offset(),
@@ -290,7 +286,7 @@ Runtime::Value intern_ast_value(Runtime::RuntimeContext& rt, const Ast::AstValue
     return std::visit(Overloaded{
         [&](const Ast::RawBytes& rb) -> Runtime::Value {
             uint64_t sh = rt.shapes.intern_leaf(rb.bytes.size(), rb.align);
-            return Runtime::Value{sh, rb.bytes};
+            return rt.push(sh, rb.bytes);
         },
         [&](const Ast::SymbolVal& sv) -> Runtime::Value {
             return rt.make_symbol(rt.symbols.intern(sv.name));
@@ -325,22 +321,25 @@ Runtime::Value intern_ast_value(Runtime::RuntimeContext& rt, const Ast::AstValue
             return rt.make_proto(rt.prototypes.create_ffi_bind_ptr(spec));
         },
         [&](const Ast::StructVal& st) -> Runtime::Value {
+            const uint64_t m = rt.mark();
             std::vector<uint8_t> buf(st.size, 0);
             std::vector<Runtime::FieldEntry> entries;
             entries.reserve(st.fields.size());
             for (const auto& f : st.fields) {
                 Runtime::Value fv = intern_ast_value(rt, f.value);
-                if (!fv.bytes.empty()) {
-                    std::memcpy(buf.data() + f.offset, fv.bytes.data(), fv.bytes.size());
+                auto fb = rt.bytes(fv);
+                if (!fb.empty()) {
+                    std::memcpy(buf.data() + f.offset, fb.data(), fb.size());
                 }
                 Runtime::FieldEntry fe{};
                 fe.sym = rt.symbols.intern(f.name);
                 fe.state = static_cast<uint8_t>(Runtime::SlotState::Live);
                 fe.rel_ptr = Runtime::PointerLayout{f.offset, fv.shape_addr, f.mutability};
                 entries.push_back(fe);
+                rt.reset(m);
             }
             uint64_t sh = rt.shapes.intern_struct(entries, st.size, st.align);
-            return Runtime::Value{sh, std::move(buf)};
+            return rt.push(sh, buf);
         },
     }, av.data);
 }
@@ -395,21 +394,25 @@ CoroEntry Evaluator::run_proto_entry(uint64_t proto_addr, bool* out_is_break) {
 }
 
 CoroEntry Evaluator::run_block_entry(uint64_t proto_addr, bool is_mut) {
-    rt.active_coro->push_frame();
-    Runtime::Value result_val;
+    const uint64_t m = rt.mark();
+    Runtime::ConstructingFrame* parent_frame = rt.current_frame();
+    Runtime::ConstructingFrame* child_frame = rt.active_coro->push_frame();
+    Runtime::FrameSlot* slot = nullptr;
     try {
         EvalOutcome out = co_await eval_proto(proto_addr);
         if (out.is_break) {
-            result_val = std::move(out.value);
+            rt.active_coro->pop_frame();
+            slot = rt.allocate_val(out.value, is_mut);
         } else {
-            result_val = rt.active_coro->current_frame()->close_and_flatten(rt.shapes);
+            slot = child_frame->close_into(*parent_frame, rt.shapes, is_mut);
+            rt.active_coro->pop_frame();
         }
     } catch (...) {
         rt.active_coro->pop_frame();
+        rt.reset(m);
         throw;
     }
-    rt.active_coro->pop_frame();
-    Runtime::FrameSlot* slot = rt.active_coro->current_frame()->allocate_val(result_val, is_mut);
+    rt.reset(m);
     co_return rt.make_pointer(slot->pointer());
 }
 
@@ -445,7 +448,7 @@ CoroEntry Evaluator::run_child_coro(Runtime::Coroutine* self, uint64_t proto_add
     if (uncaught) {
         child_exception_ = uncaught;
     } else {
-        caller->set_in_value(final_val);
+        caller->set_in_value(final_val.shape_addr, rt.bytes(final_val));
     }
     caller->state = Runtime::CoroutineState::Running;
     rt.active_coro = caller;
@@ -465,7 +468,7 @@ std::coroutine_handle<> Evaluator::ResumeAwaiter::await_suspend(std::coroutine_h
     current->resume_handle = current_h;
     current->state = Runtime::CoroutineState::Suspended;
 
-    target->set_in_value(*payload);
+    target->set_in_value(payload->shape_addr, ev.rt.bytes(*payload));
     target->caller_handle = current->self_handle;
     target->state = Runtime::CoroutineState::Running;
     ev.rt.active_coro = target;
@@ -483,10 +486,10 @@ Runtime::Value Evaluator::ResumeAwaiter::await_resume() {
 
 Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
     auto raw_out = [&](uint8_t w, const auto& val) {
-        return Runtime::Value::from_pod(raw_shape_for_width(rt.shapes, w), val);
+        return rt.push(raw_shape_for_width(rt.shapes, w), val);
     };
     auto flag_out = [&](bool b) {
-        return Runtime::Value::from_pod<uint8_t>(rt.shapes.raw1_shape, b ? 1 : 0);
+        return rt.push<uint8_t>(rt.shapes.raw1_shape, b ? 1 : 0);
     };
 
     return std::visit(Overloaded{
@@ -497,19 +500,19 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
             switch (op.op) {
                 case K::Add:
                     return dispatch_uint(op.width, [&]<typename U>() {
-                        return raw_out(op.width, static_cast<U>(a_val.as_pod<U>() + b_val.as_pod<U>()));
+                        return raw_out(op.width, static_cast<U>(rt.as<U>(a_val) + rt.as<U>(b_val)));
                     });
                 case K::Sub:
                     return dispatch_uint(op.width, [&]<typename U>() {
-                        return raw_out(op.width, static_cast<U>(a_val.as_pod<U>() - b_val.as_pod<U>()));
+                        return raw_out(op.width, static_cast<U>(rt.as<U>(a_val) - rt.as<U>(b_val)));
                     });
                 case K::Mul:
                     return dispatch_uint(op.width, [&]<typename U>() {
-                        return raw_out(op.width, static_cast<U>(a_val.as_pod<U>() * b_val.as_pod<U>()));
+                        return raw_out(op.width, static_cast<U>(rt.as<U>(a_val) * rt.as<U>(b_val)));
                     });
                 case K::SDiv:
                     return dispatch_sint(op.width, [&]<typename S>() {
-                        S a = a_val.as_pod<S>(), b = b_val.as_pod<S>();
+                        S a = rt.as<S>(a_val), b = rt.as<S>(b_val);
                         if (b == 0) throw std::runtime_error("intrinsic sdiv: division by zero");
                         if (a == std::numeric_limits<S>::min() && b == static_cast<S>(-1)) {
                             throw std::runtime_error("intrinsic sdiv: signed overflow");
@@ -518,13 +521,13 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                     });
                 case K::UDiv:
                     return dispatch_uint(op.width, [&]<typename U>() {
-                        U a = a_val.as_pod<U>(), b = b_val.as_pod<U>();
+                        U a = rt.as<U>(a_val), b = rt.as<U>(b_val);
                         if (b == 0) throw std::runtime_error("intrinsic udiv: division by zero");
                         return raw_out(op.width, static_cast<U>(a / b));
                     });
                 case K::SRem:
                     return dispatch_sint(op.width, [&]<typename S>() {
-                        S a = a_val.as_pod<S>(), b = b_val.as_pod<S>();
+                        S a = rt.as<S>(a_val), b = rt.as<S>(b_val);
                         if (b == 0) throw std::runtime_error("intrinsic srem: division by zero");
                         if (a == std::numeric_limits<S>::min() && b == static_cast<S>(-1)) {
                             return raw_out(op.width, static_cast<S>(0));
@@ -533,39 +536,39 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                     });
                 case K::URem:
                     return dispatch_uint(op.width, [&]<typename U>() {
-                        U a = a_val.as_pod<U>(), b = b_val.as_pod<U>();
+                        U a = rt.as<U>(a_val), b = rt.as<U>(b_val);
                         if (b == 0) throw std::runtime_error("intrinsic urem: division by zero");
                         return raw_out(op.width, static_cast<U>(a % b));
                     });
                 case K::BitAnd:
                     return dispatch_uint(op.width, [&]<typename U>() {
-                        return raw_out(op.width, static_cast<U>(a_val.as_pod<U>() & b_val.as_pod<U>()));
+                        return raw_out(op.width, static_cast<U>(rt.as<U>(a_val) & rt.as<U>(b_val)));
                     });
                 case K::BitOr:
                     return dispatch_uint(op.width, [&]<typename U>() {
-                        return raw_out(op.width, static_cast<U>(a_val.as_pod<U>() | b_val.as_pod<U>()));
+                        return raw_out(op.width, static_cast<U>(rt.as<U>(a_val) | rt.as<U>(b_val)));
                     });
                 case K::BitXor:
                     return dispatch_uint(op.width, [&]<typename U>() {
-                        return raw_out(op.width, static_cast<U>(a_val.as_pod<U>() ^ b_val.as_pod<U>()));
+                        return raw_out(op.width, static_cast<U>(rt.as<U>(a_val) ^ rt.as<U>(b_val)));
                     });
                 case K::Shl:
                     return dispatch_uint(op.width, [&]<typename U>() {
-                        U a = a_val.as_pod<U>(), b = b_val.as_pod<U>();
+                        U a = rt.as<U>(a_val), b = rt.as<U>(b_val);
                         if (b >= sizeof(U) * 8) throw std::runtime_error("intrinsic shl: shift amount out of range");
                         return raw_out(op.width, static_cast<U>(a << b));
                     });
                 case K::AShr:
                     return dispatch_sint(op.width, [&]<typename S>() {
                         using U = std::make_unsigned_t<S>;
-                        S a = a_val.as_pod<S>();
-                        U b = b_val.as_pod<U>();
+                        S a = rt.as<S>(a_val);
+                        U b = rt.as<U>(b_val);
                         if (b >= sizeof(S) * 8) throw std::runtime_error("intrinsic ashr: shift amount out of range");
                         return raw_out(op.width, static_cast<S>(a >> b));
                     });
                 case K::LShr:
                     return dispatch_uint(op.width, [&]<typename U>() {
-                        U a = a_val.as_pod<U>(), b = b_val.as_pod<U>();
+                        U a = rt.as<U>(a_val), b = rt.as<U>(b_val);
                         if (b >= sizeof(U) * 8) throw std::runtime_error("intrinsic lshr: shift amount out of range");
                         return raw_out(op.width, static_cast<U>(a >> b));
                     });
@@ -578,7 +581,7 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
             switch (op.op) {
                 case Runtime::IntUnaryKind::BitNot:
                     return dispatch_uint(op.width, [&]<typename U>() {
-                        return raw_out(op.width, static_cast<U>(~src_val.as_pod<U>()));
+                        return raw_out(op.width, static_cast<U>(~rt.as<U>(src_val)));
                     });
             }
             throw std::runtime_error("Evaluator::eval_intrinsic: unknown IntUnaryKind");
@@ -589,7 +592,7 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
             auto a_val = read_slot_bytes(rt, op.lhs, op.width);
             auto b_val = read_slot_bytes(rt, op.rhs, op.width);
             return dispatch_float(op.width, [&]<typename F>() {
-                F a = a_val.as_pod<F>(), b = b_val.as_pod<F>();
+                F a = rt.as<F>(a_val), b = rt.as<F>(b_val);
                 switch (op.op) {
                     case K::Add: return raw_out(op.width, a + b);
                     case K::Sub: return raw_out(op.width, a - b);
@@ -606,53 +609,53 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
             switch (op.op) {
                 case K::SExt:
                     return dispatch_sint(op.from_width, [&]<typename Src>() {
-                        Src v = src_val.as_pod<Src>();
+                        Src v = rt.as<Src>(src_val);
                         return dispatch_sint(op.to_width, [&]<typename Dst>() {
                             return raw_out(op.to_width, static_cast<Dst>(v));
                         });
                     });
                 case K::ZExt:
                     return dispatch_uint(op.from_width, [&]<typename Src>() {
-                        Src v = src_val.as_pod<Src>();
+                        Src v = rt.as<Src>(src_val);
                         return dispatch_uint(op.to_width, [&]<typename Dst>() {
                             return raw_out(op.to_width, static_cast<Dst>(v));
                         });
                     });
                 case K::Trunc:
                     return dispatch_uint(op.from_width, [&]<typename Src>() {
-                        Src v = src_val.as_pod<Src>();
+                        Src v = rt.as<Src>(src_val);
                         return dispatch_uint(op.to_width, [&]<typename Dst>() {
                             return raw_out(op.to_width, static_cast<Dst>(v));
                         });
                     });
                 case K::FPExt:
-                    return raw_out(8, static_cast<double>(src_val.as_pod<float>()));
+                    return raw_out(8, static_cast<double>(rt.as<float>(src_val)));
                 case K::FPTrunc:
-                    return raw_out(4, static_cast<float>(src_val.as_pod<double>()));
+                    return raw_out(4, static_cast<float>(rt.as<double>(src_val)));
                 case K::SIToFP:
                     return dispatch_sint(op.from_width, [&]<typename I>() {
-                        I v = src_val.as_pod<I>();
+                        I v = rt.as<I>(src_val);
                         return dispatch_float(op.to_width, [&]<typename F>() {
                             return raw_out(op.to_width, static_cast<F>(v));
                         });
                     });
                 case K::UIToFP:
                     return dispatch_uint(op.from_width, [&]<typename I>() {
-                        I v = src_val.as_pod<I>();
+                        I v = rt.as<I>(src_val);
                         return dispatch_float(op.to_width, [&]<typename F>() {
                             return raw_out(op.to_width, static_cast<F>(v));
                         });
                     });
                 case K::FPToSI:
                     return dispatch_float(op.from_width, [&]<typename F>() {
-                        F v = src_val.as_pod<F>();
+                        F v = rt.as<F>(src_val);
                         return dispatch_sint(op.to_width, [&]<typename I>() {
                             return raw_out(op.to_width, static_cast<I>(v));
                         });
                     });
                 case K::FPToUI:
                     return dispatch_float(op.from_width, [&]<typename F>() {
-                        F v = src_val.as_pod<F>();
+                        F v = rt.as<F>(src_val);
                         return dispatch_uint(op.to_width, [&]<typename I>() {
                             return raw_out(op.to_width, static_cast<I>(v));
                         });
@@ -667,34 +670,34 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
             auto b_val = read_slot_bytes(rt, op.rhs, op.width);
             switch (op.op) {
                 case K::EqBytes:
-                    return flag_out(std::memcmp(a_val.bytes.data(), b_val.bytes.data(), op.width) == 0);
+                    return flag_out(std::memcmp(rt.bytes(a_val).data(), rt.bytes(b_val).data(), op.width) == 0);
                 case K::SLt:
                     return dispatch_sint(op.width, [&]<typename S>() {
-                        return flag_out(a_val.as_pod<S>() < b_val.as_pod<S>());
+                        return flag_out(rt.as<S>(a_val) < rt.as<S>(b_val));
                     });
                 case K::ULt:
                     return dispatch_uint(op.width, [&]<typename U>() {
-                        return flag_out(a_val.as_pod<U>() < b_val.as_pod<U>());
+                        return flag_out(rt.as<U>(a_val) < rt.as<U>(b_val));
                     });
                 case K::SLe:
                     return dispatch_sint(op.width, [&]<typename S>() {
-                        return flag_out(a_val.as_pod<S>() <= b_val.as_pod<S>());
+                        return flag_out(rt.as<S>(a_val) <= rt.as<S>(b_val));
                     });
                 case K::ULe:
                     return dispatch_uint(op.width, [&]<typename U>() {
-                        return flag_out(a_val.as_pod<U>() <= b_val.as_pod<U>());
+                        return flag_out(rt.as<U>(a_val) <= rt.as<U>(b_val));
                     });
                 case K::FEq:
                     return dispatch_float(op.width, [&]<typename F>() {
-                        return flag_out(a_val.as_pod<F>() == b_val.as_pod<F>());
+                        return flag_out(rt.as<F>(a_val) == rt.as<F>(b_val));
                     });
                 case K::FLt:
                     return dispatch_float(op.width, [&]<typename F>() {
-                        return flag_out(a_val.as_pod<F>() < b_val.as_pod<F>());
+                        return flag_out(rt.as<F>(a_val) < rt.as<F>(b_val));
                     });
                 case K::FLe:
                     return dispatch_float(op.width, [&]<typename F>() {
-                        return flag_out(a_val.as_pod<F>() <= b_val.as_pod<F>());
+                        return flag_out(rt.as<F>(a_val) <= rt.as<F>(b_val));
                     });
             }
             throw std::runtime_error("Evaluator::eval_intrinsic: unknown CmpKind");
@@ -705,52 +708,42 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
             using K = Runtime::RuntimeIntrinsicKind;
             switch (op.op) {
                 case K::FieldMapEmpty:
-                    return Runtime::Value::from_pod(rt.shapes.field_map_shape, Runtime::FieldMapArena::empty());
+                    return rt.push(rt.shapes.field_map_shape, Runtime::FieldMapArena::empty());
                 case K::FieldMapIsEmpty: {
-                    auto fm = read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap")
-                                  .as_pod<Runtime::FieldMapInline>();
+                    auto fm = rt.as<Runtime::FieldMapInline>(read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap"));
                     return flag_out(Runtime::FieldMapArena::is_empty(fm));
                 }
                 case K::FieldMapCount: {
-                    auto fm = read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap")
-                                  .as_pod<Runtime::FieldMapInline>();
-                    return Runtime::Value::from_pod<uint64_t>(rt.shapes.raw8_shape, Runtime::FieldMapArena::count(fm));
+                    auto fm = rt.as<Runtime::FieldMapInline>(read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap"));
+                    return rt.push<uint64_t>(rt.shapes.raw8_shape, Runtime::FieldMapArena::count(fm));
                 }
                 case K::FieldMapGet: {
-                    auto fm = read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap")
-                                  .as_pod<Runtime::FieldMapInline>();
-                    auto sym = read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol")
-                                   .as_pod<Runtime::SymbolId>();
+                    auto fm = rt.as<Runtime::FieldMapInline>(read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap"));
+                    auto sym = rt.as<Runtime::SymbolId>(read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol"));
                     return rt.make_pointer(Runtime::FieldMapArena::get(fm, sym));
                 }
                 case K::FieldMapAt: {
-                    auto fm = read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap")
-                                  .as_pod<Runtime::FieldMapInline>();
+                    auto fm = rt.as<Runtime::FieldMapInline>(read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap"));
                     auto idx = static_cast<uint32_t>(
-                        read_typed_slot(rt, "index", rt.shapes.raw8_shape, "raw8").as_pod<uint64_t>());
-                    return Runtime::Value::from_pod(rt.shapes.field_entry_shape, Runtime::FieldMapArena::at(fm, idx));
+                        rt.as<uint64_t>(read_typed_slot(rt, "index", rt.shapes.raw8_shape, "raw8")));
+                    return rt.push(rt.shapes.field_entry_shape, Runtime::FieldMapArena::at(fm, idx));
                 }
                 case K::FieldMapInsert: {
-                    auto fm = read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap")
-                                  .as_pod<Runtime::FieldMapInline>();
-                    auto sym = read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol")
-                                   .as_pod<Runtime::SymbolId>();
-                    auto ptr = read_typed_slot(rt, "ptr", rt.shapes.pointer_shape, "Pointer")
-                                   .as_pod<Runtime::PointerLayout>();
+                    auto fm = rt.as<Runtime::FieldMapInline>(read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap"));
+                    auto sym = rt.as<Runtime::SymbolId>(read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol"));
+                    auto ptr = rt.as<Runtime::PointerLayout>(read_typed_slot(rt, "ptr", rt.shapes.pointer_shape, "Pointer"));
                     auto next = rt.shapes.field_maps.insert(fm, sym, ptr);
-                    return Runtime::Value::from_pod(rt.shapes.field_map_shape, next);
+                    return rt.push(rt.shapes.field_map_shape, next);
                 }
                 case K::FieldMapPtrShape: {
-                    auto p = read_typed_slot(rt, "ptr", rt.shapes.pointer_shape, "Pointer")
-                                 .as_pod<Runtime::PointerLayout>();
+                    auto p = rt.as<Runtime::PointerLayout>(read_typed_slot(rt, "ptr", rt.shapes.pointer_shape, "Pointer"));
                     if (p.shape_ptr == 0) {
                         throw std::runtime_error("field_map.ptr_shape: null shape_ptr");
                     }
                     return rt.make_pointer(Runtime::PointerLayout{p.shape_ptr, rt.shapes.shape_meta, 0});
                 }
                 case K::InternShape: {
-                    auto sl = read_typed_slot(rt, "shape", rt.shapes.shape_meta, "Shape")
-                                  .as_pod<Runtime::ShapeLayout>();
+                    auto sl = rt.as<Runtime::ShapeLayout>(read_typed_slot(rt, "shape", rt.shapes.shape_meta, "Shape"));
                     if (sl.align == 0 || (sl.align & (sl.align - 1)) != 0) {
                         throw std::runtime_error(
                             "shapes.intern_shape: align must be a positive power of two");
@@ -787,21 +780,18 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                     return rt.make_pointer(Runtime::PointerLayout{addr, rt.shapes.shape_meta, 0});
                 }
                 case K::SymbolByteLen: {
-                    auto sym = read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol")
-                                   .as_pod<Runtime::SymbolId>();
-                    return Runtime::Value::from_pod<uint64_t>(rt.shapes.raw8_shape, rt.symbols.name(sym).size());
+                    auto sym = rt.as<Runtime::SymbolId>(read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol"));
+                    return rt.push<uint64_t>(rt.shapes.raw8_shape, rt.symbols.name(sym).size());
                 }
                 case K::SymbolByteAt: {
-                    auto sym = read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol")
-                                   .as_pod<Runtime::SymbolId>();
-                    auto idx = read_typed_slot(rt, "index", rt.shapes.raw8_shape, "raw8").as_pod<uint64_t>();
+                    auto sym = rt.as<Runtime::SymbolId>(read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol"));
+                    auto idx = rt.as<uint64_t>(read_typed_slot(rt, "index", rt.shapes.raw8_shape, "raw8"));
                     std::string_view sv = rt.symbols.name(sym);
                     if (idx >= sv.size()) throw std::out_of_range("symbols.byte_at: out of range");
-                    return Runtime::Value::from_pod<uint8_t>(rt.shapes.raw1_shape, static_cast<uint8_t>(sv[idx]));
+                    return rt.push<uint8_t>(rt.shapes.raw1_shape, static_cast<uint8_t>(sv[idx]));
                 }
                 case K::SymbolToBytes: {
-                    auto sym = read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol")
-                                   .as_pod<Runtime::SymbolId>();
+                    auto sym = rt.as<Runtime::SymbolId>(read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol"));
                     return rt.make_raw_bytes(rt.symbols.name(sym));
                 }
                 case K::SymbolInternBytes: {
@@ -812,8 +802,9 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                             "symbols.intern_bytes: field 'bytes' must be a RawBytes leaf value (align = 1, got " +
                             rt.describe_shape(v.shape_addr) + ")");
                     }
+                    auto raw = rt.bytes(v);
                     return rt.make_symbol(rt.symbols.intern(
-                        std::string_view(reinterpret_cast<const char*>(v.bytes.data()), v.bytes.size())));
+                        std::string_view(reinterpret_cast<const char*>(raw.data()), raw.size())));
                 }
                 case K::BytesAt: {
                     Runtime::Value v = read_named_slot(rt, "bytes");
@@ -823,9 +814,11 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                             "intrinsics.bytes_at: field 'bytes' must be a RawBytes leaf value (align = 1, got " +
                             rt.describe_shape(v.shape_addr) + ")");
                     }
-                    auto idx = read_typed_slot(rt, "index", rt.shapes.raw8_shape, "raw8").as_pod<uint64_t>();
-                    if (idx >= v.bytes.size()) throw std::out_of_range("intrinsics.bytes_at: out of range");
-                    return Runtime::Value::from_pod<uint8_t>(rt.shapes.raw1_shape, v.bytes[idx]);
+                    auto idx = rt.as<uint64_t>(read_typed_slot(rt, "index", rt.shapes.raw8_shape, "raw8"));
+                    auto raw = rt.bytes(v);
+                    if (idx >= raw.size()) throw std::out_of_range("intrinsics.bytes_at: out of range");
+                    uint8_t ch = raw[idx];
+                    return rt.push<uint8_t>(rt.shapes.raw1_shape, ch);
                 }
                 case K::BytesSlice: {
                     Runtime::Value v = read_named_slot(rt, "bytes");
@@ -835,12 +828,17 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                             "intrinsics.bytes_slice: field 'bytes' must be a RawBytes leaf value (align = 1, got " +
                             rt.describe_shape(v.shape_addr) + ")");
                     }
-                    auto start = read_typed_slot(rt, "start", rt.shapes.raw8_shape, "raw8").as_pod<uint64_t>();
-                    auto len = read_typed_slot(rt, "len", rt.shapes.raw8_shape, "raw8").as_pod<uint64_t>();
-                    if (start > v.bytes.size() || len > v.bytes.size() - start) {
+                    auto start = rt.as<uint64_t>(read_typed_slot(rt, "start", rt.shapes.raw8_shape, "raw8"));
+                    auto len = rt.as<uint64_t>(read_typed_slot(rt, "len", rt.shapes.raw8_shape, "raw8"));
+                    const uint64_t total_sz = sl->size;
+                    if (start > total_sz || len > total_sz - start) {
                         throw std::out_of_range("intrinsics.bytes_slice: out of range");
                     }
-                    return rt.make_raw_bytes(v.bytes.data() + start, len);
+                    uint64_t leaf = rt.shapes.intern_leaf(len, 1);
+                    if (len == 0) return Runtime::Value{leaf, 0};
+                    uint64_t dst_off = rt.scratch().alloc(len, 1);
+                    std::memcpy(rt.scratch().base + dst_off, rt.scratch().base + v.offset + start, len);
+                    return Runtime::Value{leaf, dst_off};
                 }
                 case K::BytesConcat: {
                     Runtime::Value lhs = read_named_slot(rt, "lhs");
@@ -853,9 +851,16 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                             "intrinsics.bytes_concat: fields 'lhs' and 'rhs' must be RawBytes leaf values (align = 1, got lhs=" +
                             rt.describe_shape(lhs.shape_addr) + ", rhs=" + rt.describe_shape(rhs.shape_addr) + ")");
                     }
-                    std::vector<uint8_t> out = std::move(lhs.bytes);
-                    out.insert(out.end(), rhs.bytes.begin(), rhs.bytes.end());
-                    return rt.make_raw_bytes(out.data(), out.size());
+                    const uint64_t lsz = sl_l->size;
+                    const uint64_t rsz = sl_r->size;
+                    const uint64_t total = lsz + rsz;
+                    uint64_t leaf = rt.shapes.intern_leaf(total, 1);
+                    if (total == 0) return Runtime::Value{leaf, 0};
+                    uint64_t dst_off = rt.scratch().alloc(total, 1);
+                    uint8_t* base = rt.scratch().base;
+                    if (lsz > 0) std::memcpy(base + dst_off, base + lhs.offset, lsz);
+                    if (rsz > 0) std::memcpy(base + dst_off + lsz, base + rhs.offset, rsz);
+                    return Runtime::Value{leaf, dst_off};
                 }
             }
             throw std::runtime_error("Evaluator::eval_intrinsic: unknown RuntimeIntrinsicKind");
@@ -865,9 +870,12 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
 
 EvalTask Evaluator::eval_proto(uint64_t proto_addr) {
     Runtime::Profiler::record_eval_proto();
+    const uint64_t m = rt.mark();
     const Runtime::PrototypeObject* obj = rt.prototypes.get(proto_addr);
     if (const auto* ast_p = std::get_if<Runtime::AstProto>(&obj->payload)) {
-        co_return co_await eval_expr(ast_p->ast);
+        EvalOutcome out = co_await eval_expr(ast_p->ast);
+        out.value = rt.commit(m, out.value);
+        co_return out;
     }
     if (const auto* np = std::get_if<Runtime::NativeProto>(&obj->payload)) {
         if (!np->fn) {
@@ -875,7 +883,7 @@ EvalTask Evaluator::eval_proto(uint64_t proto_addr) {
         }
         Runtime::Value out = np->fn(*this);
         bool brk = std::exchange(pending_break_, false);
-        co_return EvalOutcome{std::move(out), brk};
+        co_return EvalOutcome{rt.commit(m, out), brk};
     }
     Runtime::Value val = std::visit(Overloaded{
         [](const Runtime::AstProto&) -> Runtime::Value {
@@ -889,7 +897,7 @@ EvalTask Evaluator::eval_proto(uint64_t proto_addr) {
         },
         [&](const Runtime::FfiBindPtrProto& p) -> Runtime::Value {
             Runtime::Value fn_val = read_slot_bytes(rt, p.spec.fn_slot, 8);
-            void* fn_ptr = reinterpret_cast<void*>(fn_val.as_pod<uint64_t>());
+            void* fn_ptr = reinterpret_cast<void*>(rt.as<uint64_t>(fn_val));
             if (!fn_ptr) {
                 throw std::runtime_error("#evaluate: ffi.bind_ptr received null function pointer");
             }
@@ -903,7 +911,7 @@ EvalTask Evaluator::eval_proto(uint64_t proto_addr) {
             return eval_intrinsic(p.spec);
         },
     }, obj->payload);
-    co_return EvalOutcome{std::move(val), false};
+    co_return EvalOutcome{rt.commit(m, val), false};
 }
 
 EvalTask Evaluator::eval_expr(const Ast::ExprPtr& expr) {
@@ -921,10 +929,14 @@ EvalTask Evaluator::eval_expr(const Ast::ExprPtr& expr) {
             throw std::runtime_error("Evaluator::eval_expr: empty SequenceExpr is forbidden");
         }
         EvalOutcome last{rt.make_unit(), false};
-        for (const auto& item : s->items) {
-            last = co_await eval_expr(item);
+        for (size_t i = 0; i < s->items.size(); ++i) {
+            const uint64_t m_stmt = rt.mark();
+            last = co_await eval_expr(s->items[i]);
             if (last.is_break) {
                 co_return last;
+            }
+            if (i + 1 < s->items.size()) {
+                rt.reset(m_stmt);
             }
         }
         co_return last;
@@ -943,14 +955,16 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
         }
     };
 
+    const uint64_t m = rt.mark();
     std::vector<Runtime::Value> args;
     args.reserve(b.args.size());
     for (const auto& arg_expr : b.args) {
         EvalOutcome arg_out = co_await eval_expr(arg_expr);
         if (arg_out.is_break) {
+            arg_out.value = rt.commit(m, arg_out.value);
             co_return arg_out;
         }
-        args.push_back(std::move(arg_out.value));
+        args.push_back(arg_out.value);
     }
 
     Runtime::ConstructingFrame* frame = rt.current_frame();
@@ -960,7 +974,7 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
             co_return EvalOutcome{rt.make_pointer(frame ? frame->frame_pointer() : Runtime::PointerLayout{}), false};
         case K::Parent: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#parent: argument must be a Pointer");
-            Runtime::ConstructingFrame* target = rt.find_open_frame(args[0].as_pod<Runtime::PointerLayout>());
+            Runtime::ConstructingFrame* target = rt.find_open_frame(rt.as<Runtime::PointerLayout>(args[0]));
             co_return EvalOutcome{
                 rt.make_pointer((target && target->parent) ? target->parent->frame_pointer() : Runtime::PointerLayout{}),
                 false};
@@ -972,33 +986,38 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
 
         case K::Evaluate: {
             expect_shape(args[0], rt.shapes.prototype_shape, "#evaluate: argument must be a Prototype");
-            co_return co_await eval_proto(args[0].as_pod<uint64_t>());
+            EvalOutcome out = co_await eval_proto(rt.as<uint64_t>(args[0]));
+            out.value = rt.commit(m, out.value);
+            co_return out;
         }
         case K::Block: {
             expect_shape(args[0], rt.shapes.prototype_shape, "#block: first argument must be a Prototype");
             expect_shape(args[1], rt.shapes.raw1_shape, "#block: second argument (is_mut) must be raw1 (bytes(1, 1))");
-            uint64_t proto_addr = args[0].as_pod<uint64_t>();
-            bool is_mut = args[1].as_pod<uint8_t>() != 0;
-            rt.active_coro->push_frame();
-            Runtime::Value result_val;
+            uint64_t proto_addr = rt.as<uint64_t>(args[0]);
+            bool is_mut = rt.as<uint8_t>(args[1]) != 0;
+            Runtime::ConstructingFrame* parent_frame = rt.current_frame();
+            Runtime::ConstructingFrame* child_frame = rt.active_coro->push_frame();
+            Runtime::FrameSlot* slot = nullptr;
             try {
                 EvalOutcome out = co_await eval_proto(proto_addr);
                 if (out.is_break) {
-                    result_val = std::move(out.value);
+                    rt.active_coro->pop_frame();
+                    slot = rt.allocate_val(out.value, is_mut);
                 } else {
-                    result_val = rt.active_coro->current_frame()->close_and_flatten(rt.shapes);
+                    slot = child_frame->close_into(*parent_frame, rt.shapes, is_mut);
+                    rt.active_coro->pop_frame();
                 }
             } catch (...) {
                 rt.active_coro->pop_frame();
+                rt.reset(m);
                 throw;
             }
-            rt.active_coro->pop_frame();
-            Runtime::FrameSlot* slot = rt.active_coro->current_frame()->allocate_val(result_val, is_mut);
+            rt.reset(m);
             co_return EvalOutcome{rt.make_pointer(slot->pointer()), false};
         }
         case K::New: {
             expect_shape(args[0], rt.shapes.prototype_shape, "#new: argument must be a Prototype");
-            uint64_t proto_addr = args[0].as_pod<uint64_t>();
+            uint64_t proto_addr = rt.as<uint64_t>(args[0]);
             Runtime::Coroutine* child = rt.coroutines.create();
             child->state = Runtime::CoroutineState::Suspended;
             child->proto_addr = proto_addr;
@@ -1013,13 +1032,13 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
         case K::Destroy: {
             expect_shape(args[0], rt.shapes.handle_shape, "#destroy: argument must be a Handle");
             co_return EvalOutcome{
-                Runtime::Value::from_pod<uint8_t>(
-                    rt.shapes.raw1_shape, rt.coroutines.destroy(args[0].as_pod<uint64_t>()) ? 1 : 0),
+                rt.push<uint8_t>(
+                    rt.shapes.raw1_shape, rt.coroutines.destroy(rt.as<uint64_t>(args[0])) ? 1 : 0),
                 false};
         }
         case K::CoroRootFrame: {
             expect_shape(args[0], rt.shapes.handle_shape, "#coro_root_frame: argument must be a Handle");
-            Runtime::Coroutine* target = rt.coroutines.resolve(args[0].as_pod<uint64_t>());
+            Runtime::Coroutine* target = rt.coroutines.resolve(rt.as<uint64_t>(args[0]));
             if (!target || !target->root_frame()) {
                 co_return EvalOutcome{rt.make_pointer(Runtime::PointerLayout{}), false};
             }
@@ -1029,41 +1048,45 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
         case K::Allocate: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#allocate: arg 0 must be Pointer(Shape)");
             expect_shape(args[1], rt.shapes.raw1_shape, "#allocate: arg 1 must be bytes(1, 1)");
-            auto sp = args[0].as_pod<Runtime::PointerLayout>();
+            auto sp = rt.as<Runtime::PointerLayout>(args[0]);
             if (sp.shape_ptr != rt.shapes.shape_meta || sp.addr == 0 || !rt.shapes.owns(sp.addr)) {
                 throw std::runtime_error("#allocate: arg 0 must be a valid Pointer(Shape) in ShapeArena");
             }
-            bool is_mut = args[1].as_pod<uint8_t>() != 0;
+            bool is_mut = rt.as<uint8_t>(args[1]) != 0;
             Runtime::FrameSlot* slot = frame->allocate(sp.addr, is_mut);
             co_return EvalOutcome{rt.make_pointer(slot->pointer()), false};
         }
         case K::AllocateVal: {
             expect_shape(args[1], rt.shapes.raw1_shape, "#allocate_val: arg 1 must be bytes(1, 1)");
-            bool is_mut = args[1].as_pod<uint8_t>() != 0;
-            Runtime::FrameSlot* slot = frame->allocate_val(args[0], is_mut);
+            bool is_mut = rt.as<uint8_t>(args[1]) != 0;
+            Runtime::FrameSlot* slot = rt.allocate_val(args[0], is_mut);
+            rt.reset(m);
             co_return EvalOutcome{rt.make_pointer(slot->pointer()), false};
         }
         case K::Touch: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#touch: argument must be a Pointer");
-            frame->touch(args[0].as_pod<Runtime::PointerLayout>());
+            frame->touch(rt.as<Runtime::PointerLayout>(args[0]));
+            rt.reset(m);
             co_return EvalOutcome{rt.make_unit(), false};
         }
         case K::Bind: {
             expect_shape(args[0], rt.shapes.symbol_shape, "#bind: arg 0 must be a Symbol");
             expect_shape(args[1], rt.shapes.pointer_shape, "#bind: arg 1 must be a Pointer");
             bool ok = frame->bind(
-                args[0].as_pod<Runtime::SymbolId>(), args[1].as_pod<Runtime::PointerLayout>());
-            co_return EvalOutcome{Runtime::Value::from_pod<uint8_t>(rt.shapes.raw1_shape, ok ? 1 : 0), false};
+                rt.as<Runtime::SymbolId>(args[0]), rt.as<Runtime::PointerLayout>(args[1]));
+            rt.reset(m);
+            co_return EvalOutcome{rt.push<uint8_t>(rt.shapes.raw1_shape, ok ? 1 : 0), false};
         }
         case K::Drop: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#drop: argument must be a Pointer");
-            frame->drop_in_chain(args[0].as_pod<Runtime::PointerLayout>());
+            frame->drop_in_chain(rt.as<Runtime::PointerLayout>(args[0]));
+            rt.reset(m);
             co_return EvalOutcome{rt.make_unit(), false};
         }
 
         case K::Deref: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#deref: argument must be a Pointer");
-            const auto ptr = args[0].as_pod<Runtime::PointerLayout>();
+            const auto ptr = rt.as<Runtime::PointerLayout>(args[0]);
             if (ptr.is_null() || ptr.shape_ptr == 0) {
                 std::string extra;
                 if (const auto* fb = std::get_if<Ast::BuiltinExpr>(&b.args[0]->node);
@@ -1081,51 +1104,54 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
                     throw std::runtime_error("#deref: null or untyped pointer (" + extra + ")");
                 }
             }
-            co_return EvalOutcome{rt.deref(ptr), false};
+            co_return EvalOutcome{rt.commit(m, rt.deref(ptr)), false};
         }
         case K::Write: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#write: arg 0 must be a Pointer");
-            const auto dst = args[0].as_pod<Runtime::PointerLayout>();
+            const auto dst = rt.as<Runtime::PointerLayout>(args[0]);
             if (!dst.is_null() && dst.shape_ptr != 0 && dst.shape_ptr != args[1].shape_addr) {
                 throw std::runtime_error(
                     "#write: shape mismatch (destination expects " + rt.describe_shape(dst.shape_ptr)
                     + ", got " + rt.describe_shape(args[1].shape_addr) + ")");
             }
             rt.write(dst, args[1]);
+            rt.reset(m);
             co_return EvalOutcome{rt.make_unit(), false};
         }
 
         case K::Field: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#field: arg 0 must be a Pointer");
             expect_shape(args[1], rt.shapes.symbol_shape, "#field: arg 1 must be a Symbol");
-            co_return EvalOutcome{
-                rt.make_pointer(
-                    rt.field(args[0].as_pod<Runtime::PointerLayout>(), args[1].as_pod<Runtime::SymbolId>())),
-                false};
+            auto fptr = rt.field(rt.as<Runtime::PointerLayout>(args[0]), rt.as<Runtime::SymbolId>(args[1]));
+            rt.reset(m);
+            co_return EvalOutcome{rt.make_pointer(fptr), false};
         }
         case K::Shape: {
             const Runtime::ShapeLayout* s = args[0].shape();
             if (!s) throw std::runtime_error("#shape: value has null shape");
-            co_return EvalOutcome{
-                rt.make_pointer(Runtime::PointerLayout{args[0].shape_addr, rt.shapes.shape_meta, 0}),
-                false};
+            uint64_t sh_a = args[0].shape_addr;
+            rt.reset(m);
+            co_return EvalOutcome{rt.make_pointer(Runtime::PointerLayout{sh_a, rt.shapes.shape_meta, 0}), false};
         }
 
         case K::Branch: {
             expect_shape(args[0], rt.shapes.raw1_shape, "#branch: arg 0 must be bytes(1, 1)");
             expect_shape(args[1], rt.shapes.prototype_shape, "#branch: arg 1 must be a Prototype");
             expect_shape(args[2], rt.shapes.prototype_shape, "#branch: arg 2 must be a Prototype");
-            bool cond = args[0].as_pod<uint8_t>() != 0;
-            uint64_t chosen = (cond ? args[1] : args[2]).as_pod<uint64_t>();
-            co_return co_await eval_proto(chosen);
+            bool cond = rt.as<uint8_t>(args[0]) != 0;
+            uint64_t chosen = rt.as<uint64_t>(cond ? args[1] : args[2]);
+            EvalOutcome out = co_await eval_proto(chosen);
+            out.value = rt.commit(m, out.value);
+            co_return out;
         }
         case K::Break: {
-            co_return EvalOutcome{std::move(args[0]), true};
+            co_return EvalOutcome{rt.commit(m, args[0]), true};
         }
         case K::Resume: {
             expect_shape(args[0], rt.shapes.handle_shape, "#resume: arg 0 must be a Handle");
-            Runtime::Coroutine* target = rt.coroutines.resolve(args[0].as_pod<uint64_t>());
-            co_return EvalOutcome{co_await ResumeAwaiter{*this, target, &args[1]}, false};
+            Runtime::Coroutine* target = rt.coroutines.resolve(rt.as<uint64_t>(args[0]));
+            Runtime::Value r = co_await ResumeAwaiter{*this, target, &args[1]};
+            co_return EvalOutcome{rt.commit(m, r), false};
         }
     }
     throw std::runtime_error("Evaluator::eval_builtin: unknown BuiltinKind");

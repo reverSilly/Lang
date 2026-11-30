@@ -26,9 +26,9 @@ static void test_io_read_write_and_symbols_intern() {
 
     auto* rf = rt.current_frame();
     rf->bind(rt.symbols.intern("p_path"),
-             rf->allocate_val(rt.make_raw_bytes(tmp_path.data(), tmp_path.size()), false)->pointer());
+             rt.allocate_val(rt.make_raw_bytes(tmp_path.data(), tmp_path.size()), false)->pointer());
     rf->bind(rt.symbols.intern("p_data"),
-             rf->allocate_val(rt.make_raw_bytes(payload.data(), payload.size()), false)->pointer());
+             rt.allocate_val(rt.make_raw_bytes(payload.data(), payload.size()), false)->pointer());
 
     // Write file, read it back, intern its bytes to a Symbol, and verify
     Value sym_val = ev.run(fe.parse(R"(
@@ -44,7 +44,7 @@ static void test_io_read_write_and_symbols_intern() {
     std::remove(tmp_path.c_str());
 
     assert(sym_val.shape_addr == rt.shapes.symbol_shape);
-    assert(rt.symbols.name(sym_val.as_pod<SymbolId>()) == payload);
+    assert(rt.symbols.name(rt.as<SymbolId>(sym_val)) == payload);
 }
 
 static void test_intrinsics_bytes_u8_and_eq_shape() {
@@ -56,9 +56,9 @@ static void test_intrinsics_bytes_u8_and_eq_shape() {
     const std::string text = "\"42\"";
     auto* rf = rt.current_frame();
     rf->bind(rt.symbols.intern("raw_str"),
-             rf->allocate_val(rt.make_raw_bytes(text.data(), text.size()), false)->pointer());
-    rf->bind(rt.symbols.intern("v1"), rf->allocate_val(Value::from_pod<uint64_t>(rt.shapes.raw8_shape, 1), false)->pointer());
-    rf->bind(rt.symbols.intern("v2"), rf->allocate_val(Value::from_pod<uint64_t>(rt.shapes.raw8_shape, 2), false)->pointer());
+             rt.allocate_val(rt.make_raw_bytes(text.data(), text.size()), false)->pointer());
+    rf->bind(rt.symbols.intern("v1"), rt.allocate_val(rt.push<uint64_t>(rt.shapes.raw8_shape, 1), false)->pointer());
+    rf->bind(rt.symbols.intern("v2"), rt.allocate_val(rt.push<uint64_t>(rt.shapes.raw8_shape, 2), false)->pointer());
 
     // Slice "42" -> 42, read byte at index 1 ('2' == 50), convert u8 -> i64
     Value ch_i64 = ev.run(fe.parse(R"(
@@ -79,7 +79,7 @@ static void test_intrinsics_bytes_u8_and_eq_shape() {
         #evaluate(#deref(#field(#this, zext_1_8)))
     )"));
     assert(ch_i64.shape_addr == rt.shapes.raw8_shape);
-    assert(ch_i64.as_pod<int64_t>() == 50); // ASCII '2'
+    assert(rt.as<int64_t>(ch_i64) == 50); // ASCII '2'
 
     // Pointer(Shape) O(1) comparison via .addr == .addr (eq_bytes(8))
     Value eq_true = ev.run(fe.parse(R"(
@@ -96,7 +96,7 @@ static void test_intrinsics_bytes_u8_and_eq_shape() {
         #evaluate(#deref(#field(#this, p_eq8)))
     )"));
     assert(eq_true.shape_addr == rt.shapes.raw1_shape);
-    assert(eq_true.as_pod<uint8_t>() == 1);
+    assert(rt.as<uint8_t>(eq_true) == 1);
 
     Value eq_false = ev.run(fe.parse(R"(
         #drop(#field(#this, b)) ;
@@ -105,7 +105,7 @@ static void test_intrinsics_bytes_u8_and_eq_shape() {
         #evaluate(#deref(#field(#this, p_eq8)))
     )"));
     assert(eq_false.shape_addr == rt.shapes.raw1_shape);
-    assert(eq_false.as_pod<uint8_t>() == 0);
+    assert(rt.as<uint8_t>(eq_false) == 0);
 }
 
 static void test_syntax_cst_view_bytes_and_child_view_sym() {
@@ -119,7 +119,7 @@ static void test_syntax_cst_view_bytes_and_child_view_sym() {
     const std::string sample = "foo:bar";
     auto* rf = rt.current_frame();
     rf->bind(rt.symbols.intern("sample_src"),
-             rf->allocate_val(rt.make_raw_bytes(sample.data(), sample.size()), false)->pointer());
+             rt.allocate_val(rt.make_raw_bytes(sample.data(), sample.size()), false)->pointer());
 
     // Build handler in C++ AST for concise unit testing of cst_view_bytes & cst_child_view_sym
     // Handler returns ast.value(cst_view_bytes(node))
@@ -128,7 +128,7 @@ static void test_syntax_cst_view_bytes_and_child_view_sym() {
         #bind(val, #allocate_val(#evaluate(#deref(#field(#field(#field(#parent(#this), capabilities), syntax), cst_view_bytes))), #deref(#field(#this, F)))) ;
         #evaluate(#deref(#field(#field(#field(#parent(#this), capabilities), ast), value)))
     )"));
-    rf->bind(rt.symbols.intern("h_bytes"), rf->allocate_val(rt.make_proto(handler_bytes), false)->pointer());
+    rf->bind(rt.symbols.intern("h_bytes"), rt.allocate_val(rt.make_proto(handler_bytes), false)->pointer());
 
     uint64_t handler_child1 = rt.prototypes.create_ast(fe.parse(R"(
         #bind(F, #allocate_val(#deref(#field(#field(#field(#parent(#this), capabilities), constants), false)), #deref(#field(#field(#field(#parent(#this), capabilities), constants), false)))) ;
@@ -136,7 +136,7 @@ static void test_syntax_cst_view_bytes_and_child_view_sym() {
         #bind(val, #allocate_val(#evaluate(#deref(#field(#field(#field(#parent(#this), capabilities), syntax), cst_child_view_sym))), #deref(#field(#this, F)))) ;
         #evaluate(#deref(#field(#field(#field(#parent(#this), capabilities), ast), value)))
     )"));
-    rf->bind(rt.symbols.intern("h_child1"), rf->allocate_val(rt.make_proto(handler_child1), false)->pointer());
+    rf->bind(rt.symbols.intern("h_child1"), rt.allocate_val(rt.make_proto(handler_child1), false)->pointer());
 
     Value bytes_res = ev.run(fe.parse(R"(
         #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
@@ -208,7 +208,8 @@ static void test_syntax_cst_view_bytes_and_child_view_sym() {
 
     const auto* bsh = bytes_res.shape();
     assert(bsh && bsh->is_leaf() && bsh->align == 1 && bsh->size == 7);
-    assert(std::string_view(reinterpret_cast<const char*>(bytes_res.bytes.data()), bytes_res.bytes.size()) == "foo:bar");
+    auto rb = rt.bytes(bytes_res);
+    assert(std::string_view(reinterpret_cast<const char*>(rb.data()), rb.size()) == "foo:bar");
 
     // Rebind Pair handler to h_child1 and verify cst_child_view_sym(1) == "bar"
     Value child_sym = ev.run(fe.parse(R"(
@@ -227,7 +228,7 @@ static void test_syntax_cst_view_bytes_and_child_view_sym() {
         #evaluate(#deref(#field(#this, p2)))
     )"));
     assert(child_sym.shape_addr == rt.shapes.symbol_shape);
-    assert(rt.symbols.name(child_sym.as_pod<SymbolId>()) == "bar");
+    assert(rt.symbols.name(rt.as<SymbolId>(child_sym)) == "bar");
 }
 
 void test_install_runtime_isolation() {
@@ -260,17 +261,17 @@ static void test_prototype_factory_intrinsics() {
 
     auto* rf = rt.current_frame();
     auto bind_val = [&](const char* name, const Value& v) {
-        rf->bind(rt.symbols.intern(name), rf->allocate_val(v, false)->pointer());
+        rf->bind(rt.symbols.intern(name), rt.allocate_val(v, false)->pointer());
     };
 
     // Integer arithmetic, signed vs unsigned div/rem, shifts, bitwise, sext/zext/trunc
-    bind_val("i32_neg10", Value::from_pod<int32_t>(rt.shapes.raw4_shape, -10));
-    bind_val("i32_3", Value::from_pod<int32_t>(rt.shapes.raw4_shape, 3));
-    bind_val("i8_neg5", Value::from_pod<int8_t>(rt.shapes.raw1_shape, -5));
-    bind_val("i64_big", Value::from_pod<uint64_t>(rt.shapes.raw8_shape, 0x123456789ABCDEF0ULL));
-    bind_val("f64_a", Value::from_pod<double>(rt.shapes.raw8_shape, 7.5));
-    bind_val("f64_b", Value::from_pod<double>(rt.shapes.raw8_shape, 2.5));
-    bind_val("f32_a", Value::from_pod<float>(rt.shapes.raw4_shape, 1.5f));
+    bind_val("i32_neg10", rt.push<int32_t>(rt.shapes.raw4_shape, -10));
+    bind_val("i32_3", rt.push<int32_t>(rt.shapes.raw4_shape, 3));
+    bind_val("i8_neg5", rt.push<int8_t>(rt.shapes.raw1_shape, -5));
+    bind_val("i64_big", rt.push<uint64_t>(rt.shapes.raw8_shape, 0x123456789ABCDEF0ULL));
+    bind_val("f64_a", rt.push<double>(rt.shapes.raw8_shape, 7.5));
+    bind_val("f64_b", rt.push<double>(rt.shapes.raw8_shape, 2.5));
+    bind_val("f32_a", rt.push<float>(rt.shapes.raw4_shape, 1.5f));
 
     // 1. sdiv(-10, 3) == -3, srem(-10, 3) == -1 (4B signed) + verify IntrinsicProto variant
     Value sdiv_res = ev.run(fe.parse(R"(
@@ -288,10 +289,10 @@ static void test_prototype_factory_intrinsics() {
         #evaluate(#deref(#field(#this, p_sdiv)))
     )"));
     assert(sdiv_res.shape_addr == rt.shapes.raw4_shape);
-    assert(sdiv_res.as_pod<int32_t>() == -3);
+    assert(rt.as<int32_t>(sdiv_res) == -3);
     {
         Value pv = rt.deref(rf->field(rt.symbols.intern("p_sdiv")));
-        const auto* ip = std::get_if<IntrinsicProto>(&rt.prototypes.get(pv.as_pod<uint64_t>())->payload);
+        const auto* ip = std::get_if<IntrinsicProto>(&rt.prototypes.get(rt.as<uint64_t>(pv))->payload);
         assert(ip != nullptr);
         const auto* ib = std::get_if<IntBinOp>(&ip->spec);
         assert(ib != nullptr && ib->op == IntBinKind::SDiv && ib->width == 4);
@@ -306,7 +307,7 @@ static void test_prototype_factory_intrinsics() {
         #evaluate(#deref(#field(#this, p_sext)))
     )"));
     assert(sext_res.shape_addr == rt.shapes.raw4_shape);
-    assert(sext_res.as_pod<int32_t>() == -5);
+    assert(rt.as<int32_t>(sext_res) == -5);
 
     Value trunc_res = ev.run(fe.parse(R"(
         #drop(#field(#this, from)) ; #drop(#field(#this, to)) ; #drop(#field(#this, src)) ;
@@ -317,7 +318,7 @@ static void test_prototype_factory_intrinsics() {
         #evaluate(#deref(#field(#this, p_trunc)))
     )"));
     assert(trunc_res.shape_addr == rt.shapes.raw2_shape);
-    assert(trunc_res.as_pod<uint16_t>() == 0xDEF0);
+    assert(rt.as<uint16_t>(trunc_res) == 0xDEF0);
 
     // 3. Float ops: div_float(7.5, 2.5) == 3.0, ext_float(1.5f) == 1.5, float_to_int(7.5) == 7, lt_float
     Value fdiv_res = ev.run(fe.parse(R"(
@@ -329,7 +330,7 @@ static void test_prototype_factory_intrinsics() {
         #evaluate(#deref(#field(#this, p_fdiv)))
     )"));
     assert(fdiv_res.shape_addr == rt.shapes.raw8_shape);
-    assert(fdiv_res.as_pod<double>() == 3.0);
+    assert(rt.as<double>(fdiv_res) == 3.0);
 
     Value fext_res = ev.run(fe.parse(R"(
         #drop(#field(#this, src)) ;
@@ -338,7 +339,7 @@ static void test_prototype_factory_intrinsics() {
         #evaluate(#deref(#field(#this, p_fext)))
     )"));
     assert(fext_res.shape_addr == rt.shapes.raw8_shape);
-    assert(fext_res.as_pod<double>() == 1.5);
+    assert(rt.as<double>(fext_res) == 1.5);
 
     Value f2i_res = ev.run(fe.parse(R"(
         #drop(#field(#this, from)) ; #drop(#field(#this, to)) ; #drop(#field(#this, src)) ;
@@ -349,7 +350,7 @@ static void test_prototype_factory_intrinsics() {
         #evaluate(#deref(#field(#this, p_f2i)))
     )"));
     assert(f2i_res.shape_addr == rt.shapes.raw4_shape);
-    assert(f2i_res.as_pod<int32_t>() == 7);
+    assert(rt.as<int32_t>(f2i_res) == 7);
 
     // 4. Bitwise & arithmetic shr: (-10 >> 1) == -5, bit_xor, eq_bytes
     Value ashr_res = ev.run(fe.parse(R"(
@@ -361,7 +362,7 @@ static void test_prototype_factory_intrinsics() {
         #evaluate(#deref(#field(#this, p_shr)))
     )"));
     assert(ashr_res.shape_addr == rt.shapes.raw4_shape);
-    assert(ashr_res.as_pod<int32_t>() == -2);
+    assert(rt.as<int32_t>(ashr_res) == -2);
 }
 
 static void test_stageable_runtime_intrinsics_and_intern_shape() {
@@ -387,19 +388,19 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
     auto* trf = target_rt.current_frame();
     assert(trf->field(target_rt.symbols.intern("capabilities")).is_null());
 
-    trf->bind(target_rt.symbols.intern("fm"), trf->allocate_val(intern_ast_value(target_rt, fm_mod_ast), false)->pointer());
-    trf->bind(target_rt.symbols.intern("sh"), trf->allocate_val(intern_ast_value(target_rt, sh_mod_ast), false)->pointer());
-    trf->bind(target_rt.symbols.intern("sy"), trf->allocate_val(intern_ast_value(target_rt, sy_mod_ast), false)->pointer());
-    trf->bind(target_rt.symbols.intern("p_ba"), trf->allocate_val(intern_ast_value(target_rt, ba_ast), false)->pointer());
-    trf->bind(target_rt.symbols.intern("p_bs"), trf->allocate_val(intern_ast_value(target_rt, bs_ast), false)->pointer());
-    trf->bind(target_rt.symbols.intern("p_bc"), trf->allocate_val(intern_ast_value(target_rt, bc_ast), false)->pointer());
-    trf->bind(target_rt.symbols.intern("F"), trf->allocate_val(Value::from_pod<uint8_t>(target_rt.shapes.raw1_shape, 0), false)->pointer());
-    trf->bind(target_rt.symbols.intern("T"), trf->allocate_val(Value::from_pod<uint8_t>(target_rt.shapes.raw1_shape, 1), false)->pointer());
-    trf->bind(target_rt.symbols.intern("V0"), trf->allocate_val(Value::from_pod<uint64_t>(target_rt.shapes.raw8_shape, 0), false)->pointer());
-    trf->bind(target_rt.symbols.intern("V1"), trf->allocate_val(Value::from_pod<uint64_t>(target_rt.shapes.raw8_shape, 1), false)->pointer());
-    trf->bind(target_rt.symbols.intern("V3"), trf->allocate_val(Value::from_pod<uint64_t>(target_rt.shapes.raw8_shape, 3), false)->pointer());
-    trf->bind(target_rt.symbols.intern("V8"), trf->allocate_val(Value::from_pod<uint64_t>(target_rt.shapes.raw8_shape, 8), false)->pointer());
-    trf->bind(target_rt.symbols.intern("S_RAW8"), trf->allocate_val(
+    trf->bind(target_rt.symbols.intern("fm"), target_rt.allocate_val(intern_ast_value(target_rt, fm_mod_ast), false)->pointer());
+    trf->bind(target_rt.symbols.intern("sh"), target_rt.allocate_val(intern_ast_value(target_rt, sh_mod_ast), false)->pointer());
+    trf->bind(target_rt.symbols.intern("sy"), target_rt.allocate_val(intern_ast_value(target_rt, sy_mod_ast), false)->pointer());
+    trf->bind(target_rt.symbols.intern("p_ba"), target_rt.allocate_val(intern_ast_value(target_rt, ba_ast), false)->pointer());
+    trf->bind(target_rt.symbols.intern("p_bs"), target_rt.allocate_val(intern_ast_value(target_rt, bs_ast), false)->pointer());
+    trf->bind(target_rt.symbols.intern("p_bc"), target_rt.allocate_val(intern_ast_value(target_rt, bc_ast), false)->pointer());
+    trf->bind(target_rt.symbols.intern("F"), target_rt.allocate_val(target_rt.push<uint8_t>(target_rt.shapes.raw1_shape, 0), false)->pointer());
+    trf->bind(target_rt.symbols.intern("T"), target_rt.allocate_val(target_rt.push<uint8_t>(target_rt.shapes.raw1_shape, 1), false)->pointer());
+    trf->bind(target_rt.symbols.intern("V0"), target_rt.allocate_val(target_rt.push<uint64_t>(target_rt.shapes.raw8_shape, 0), false)->pointer());
+    trf->bind(target_rt.symbols.intern("V1"), target_rt.allocate_val(target_rt.push<uint64_t>(target_rt.shapes.raw8_shape, 1), false)->pointer());
+    trf->bind(target_rt.symbols.intern("V3"), target_rt.allocate_val(target_rt.push<uint64_t>(target_rt.shapes.raw8_shape, 3), false)->pointer());
+    trf->bind(target_rt.symbols.intern("V8"), target_rt.allocate_val(target_rt.push<uint64_t>(target_rt.shapes.raw8_shape, 8), false)->pointer());
+    trf->bind(target_rt.symbols.intern("S_RAW8"), target_rt.allocate_val(
         target_rt.make_pointer(PointerLayout{target_rt.shapes.raw8_shape, target_rt.shapes.shape_meta, 0}), false)->pointer());
 
     // 1. Stageable field_map.empty + shapes.intern_shape({ shape }) + #allocate in zero-cap target runtime
@@ -410,17 +411,17 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
         #allocate(#deref(#field(#this, interned_raw8)), #deref(#field(#this, T)))
     )"));
     assert(leaf_slot_ptr.shape_addr == target_rt.shapes.pointer_shape);
-    assert(leaf_slot_ptr.as_pod<PointerLayout>().shape_ptr == target_rt.shapes.raw8_shape);
+    assert(target_rt.as<PointerLayout>(leaf_slot_ptr).shape_ptr == target_rt.shapes.raw8_shape);
     // Also verify a brand-new dynamic leaf shape (size=3, align=1) via shapes.intern_shape
     {
         ShapeLayout leaf3{3, 1, FieldMapArena::empty()};
         trf->drop_in_chain(trf->field(target_rt.symbols.intern("shape")));
         trf->bind(target_rt.symbols.intern("shape"),
-                  trf->allocate_val(Value::from_pod(target_rt.shapes.shape_meta, leaf3), false)->pointer());
+                  target_rt.allocate_val(target_rt.push(target_rt.shapes.shape_meta, leaf3), false)->pointer());
         Value p3 = ev.run(fe.parse(
             "#allocate(#evaluate(#deref(#field(#field(#this, sh), intern_shape))), #deref(#field(#this, T)))"));
         assert(p3.shape_addr == target_rt.shapes.pointer_shape);
-        const auto* s3 = reinterpret_cast<const ShapeLayout*>(p3.as_pod<PointerLayout>().shape_ptr);
+        const auto* s3 = reinterpret_cast<const ShapeLayout*>(target_rt.as<PointerLayout>(p3).shape_ptr);
         assert(s3->size == 3 && s3->align == 1 && s3->is_leaf());
     }
 
@@ -430,32 +431,34 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
         PointerLayout rel_mut{0, target_rt.shapes.raw8_shape, 1};
         FieldMapInline fm1 = target_rt.shapes.field_maps.insert(empty, target_rt.symbols.intern("m"), rel_mut);
         ShapeLayout dyn_sl{8, 8, fm1};
-        Value dyn_shape_val = Value::from_pod(target_rt.shapes.shape_meta, dyn_sl);
+        Value dyn_shape_val = target_rt.push(target_rt.shapes.shape_meta, dyn_sl);
 
         trf->drop_in_chain(trf->field(target_rt.symbols.intern("shape")));
-        trf->bind(target_rt.symbols.intern("shape"), trf->allocate_val(dyn_shape_val, false)->pointer());
+        trf->bind(target_rt.symbols.intern("shape"), target_rt.allocate_val(dyn_shape_val, false)->pointer());
 
         Value interned = ev.run(fe.parse("#evaluate(#deref(#field(#field(#this, sh), intern_shape)))"));
         assert(interned.shape_addr == target_rt.shapes.pointer_shape);
-        PointerLayout sp = interned.as_pod<PointerLayout>();
+        PointerLayout sp = target_rt.as<PointerLayout>(interned);
         assert(sp.shape_ptr == target_rt.shapes.shape_meta && target_rt.shapes.owns(sp.addr));
 
         // Round-trip through AstValue into a third RuntimeContext and verify mutability == 1 is preserved
         AstValue av_shape = reify_ast_value(target_rt, interned);
         RuntimeContext rt3;
         Value rt3_shape = intern_ast_value(rt3, av_shape);
-        const auto* sl3 = reinterpret_cast<const ShapeLayout*>(rt3_shape.as_pod<PointerLayout>().addr);
+        const auto* sl3 = reinterpret_cast<const ShapeLayout*>(rt3.as<PointerLayout>(rt3_shape).addr);
         assert(sl3->fields.count == 1);
         assert(sl3->fields.entries_begin()[0].mutability() == 1);
 
         // Also test StructVal mutability preservation
         ConstructingFrame tmp_f;
-        FrameSlot* ms = tmp_f.allocate_val(Value::from_pod<uint64_t>(target_rt.shapes.raw8_shape, 99), true);
+        Value v99 = target_rt.push<uint64_t>(target_rt.shapes.raw8_shape, 99);
+        FrameSlot* ms = tmp_f.allocate_val(v99.shape_addr, target_rt.bytes(v99), true);
         tmp_f.bind(target_rt.symbols.intern("m"), ms->pointer());
-        Value closed_mut_struct = tmp_f.close_and_flatten(target_rt.shapes);
+        FrameSlot* closed_mut_slot = tmp_f.close_into(*trf, target_rt.shapes, false);
+        Value closed_mut_struct = target_rt.deref(closed_mut_slot->pointer());
         AstValue av_struct = reify_ast_value(target_rt, closed_mut_struct);
         Value rt3_struct = intern_ast_value(rt3, av_struct);
-        assert(rt3_struct.shape_addr == rt3_shape.as_pod<PointerLayout>().addr);
+        assert(rt3_struct.shape_addr == rt3.as<PointerLayout>(rt3_shape).addr);
     }
 
     // 3. Stageable symbols.* in isolated zero-capability target runtime
@@ -469,9 +472,9 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
             #evaluate(#deref(#field(#field(#this, sy), intern_bytes)))
         )"));
         assert(sym_roundtrip.shape_addr == target_rt.shapes.symbol_shape);
-        assert(target_rt.symbols.name(sym_roundtrip.as_pod<SymbolId>()) == "hello");
-        assert(target_rt.deref(trf->field(target_rt.symbols.intern("n"))).as_pod<uint64_t>() == 5);
-        assert(target_rt.deref(trf->field(target_rt.symbols.intern("ch1"))).as_pod<uint8_t>() == 'e');
+        assert(target_rt.symbols.name(target_rt.as<SymbolId>(sym_roundtrip)) == "hello");
+        assert(target_rt.as<uint64_t>(target_rt.deref(trf->field(target_rt.symbols.intern("n")))) == 5);
+        assert(target_rt.as<uint8_t>(target_rt.deref(trf->field(target_rt.symbols.intern("ch1")))) == 'e');
 
         // Stageable bytes_slice + bytes_concat + bytes_at in zero-cap target runtime
         Value b_at = ev.run(fe.parse(R"(
@@ -484,7 +487,7 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
             #evaluate(#deref(#field(#this, p_ba)))
         )"));
         assert(b_at.shape_addr == target_rt.shapes.raw1_shape);
-        assert(b_at.as_pod<uint8_t>() == 'l'); // "ellell"[1] == 'l'
+        assert(target_rt.as<uint8_t>(b_at) == 'l'); // "ellell"[1] == 'l'
     }
 
     // 4. shapes.intern_shape rejects invalid align (0 or non-power-of-2) and out-of-bounds field
@@ -492,7 +495,7 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
         auto expect_intern_throws = [&](ShapeLayout bad_sl) {
             trf->drop_in_chain(trf->field(target_rt.symbols.intern("shape")));
             trf->bind(target_rt.symbols.intern("shape"),
-                      trf->allocate_val(Value::from_pod(target_rt.shapes.shape_meta, bad_sl), false)->pointer());
+                      target_rt.allocate_val(target_rt.push(target_rt.shapes.shape_meta, bad_sl), false)->pointer());
             bool threw = false;
             try {
                 (void)ev.run(fe.parse("#evaluate(#deref(#field(#field(#this, sh), intern_shape)))"));
@@ -529,7 +532,7 @@ static void test_backends_interpreter_run_isolation() {
         #deref(#field(#this, out))
     )"));
     assert(res.shape_addr == rt.shapes.symbol_shape);
-    assert(rt.symbols.name(res.as_pod<SymbolId>()) == "isolated_ok");
+    assert(rt.symbols.name(rt.as<SymbolId>(res)) == "isolated_ok");
 
     // 2. Verify capabilities is absent (addr == 0) inside fresh target RuntimeContext + Evaluator
     auto* rf = rt.current_frame();
@@ -613,7 +616,7 @@ static void test_backends_interpreter_run_isolation() {
         #deref(#field(#this, out_addr))
     )"));
     assert(caps_addr.shape_addr == rt.shapes.raw8_shape);
-    assert(caps_addr.as_pod<uint64_t>() == 0);
+    assert(rt.as<uint64_t>(caps_addr) == 0);
 
     // 3. Stageability negative tests: reify_ast_value strictly rejects Pointer, Handle, and NativeProto (capabilities)
     {
@@ -667,10 +670,10 @@ static void test_backends_interpreter_emit() {
     PointerLayout a_ptr = rf->field(rt.symbols.intern("art"));
     assert(!a_ptr.is_null());
 
-    auto kind_sym = rt.deref(rt.field(a_ptr, rt.symbols.intern("kind"))).as_pod<SymbolId>();
+    auto kind_sym = rt.as<SymbolId>(rt.deref(rt.field(a_ptr, rt.symbols.intern("kind"))));
     assert(rt.symbols.name(kind_sym) == "executable");
 
-    auto fmt_sym = rt.deref(rt.field(a_ptr, rt.symbols.intern("format"))).as_pod<SymbolId>();
+    auto fmt_sym = rt.as<SymbolId>(rt.deref(rt.field(a_ptr, rt.symbols.intern("format"))));
     assert(rt.symbols.name(fmt_sym) == "lang_pack");
 
     PointerLayout target_ptr = rt.field(a_ptr, rt.symbols.intern("target"));
@@ -681,13 +684,13 @@ static void test_backends_interpreter_emit() {
 
     PointerLayout meta_ptr = rt.field(a_ptr, rt.symbols.intern("meta"));
     assert(!meta_ptr.is_null());
-    auto entry_sym = rt.deref(rt.field(meta_ptr, rt.symbols.intern("entry"))).as_pod<SymbolId>();
+    auto entry_sym = rt.as<SymbolId>(rt.deref(rt.field(meta_ptr, rt.symbols.intern("entry"))));
     assert(rt.symbols.name(entry_sym) == "main");
 
     Value bytes_val = rt.deref(rt.field(a_ptr, rt.symbols.intern("bytes")));
-    assert(bytes_val.bytes.size() > 16);
+    assert(rt.bytes(bytes_val).size() > 16);
     std::string_view magic(
-        reinterpret_cast<const char*>(bytes_val.bytes.data() + bytes_val.bytes.size() - 8), 8);
+        reinterpret_cast<const char*>(rt.bytes(bytes_val).data() + rt.bytes(bytes_val).size() - 8), 8);
     assert(magic == "LANGPK01");
 
     // 2. Reject unsupported options.kind

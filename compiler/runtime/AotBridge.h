@@ -1,27 +1,20 @@
 #pragma once
 
+#include "Shape.h"
+
 #include <cstdint>
 
-#ifdef __cplusplus
 extern "C" {
-#endif
-
-// Transparent 16-byte value ABI crossing the AOT boundary (ADR-0002).
-// `offset` is a byte offset relative to `Coroutine::scratch.base`.
-typedef struct LangVal {
-    uint64_t shape_addr;
-    uint64_t offset;
-} LangVal;
 
 typedef struct LangRtCtx LangRtCtx;
 
-// Unified AOT Prototype function signature: returns LangVal by value and sets *out_is_break (0/1).
-typedef LangVal (*LangAotProtoFn)(LangRtCtx* ctx, uint8_t* out_is_break);
+// Unified AOT Prototype function signature: returns Runtime::Value by value and sets *out_is_break (0/1).
+typedef reverSilly::Lang::Runtime::Value (*LangAotProtoFn)(LangRtCtx* ctx, uint8_t* out_is_break);
 
 // --- Runtime Lifecycle & Fatal Trap ---
 LangRtCtx* lang_rt_ctx_create(int argc, const char* const* argv);
 void lang_rt_ctx_destroy(LangRtCtx* ctx);
-int lang_rt_extract_exit_code(LangRtCtx* ctx, LangVal val);
+int lang_rt_extract_exit_code(LangRtCtx* ctx, reverSilly::Lang::Runtime::Value val);
 [[noreturn]] void lang_rt_trap(const char* msg);
 
 // --- Coroutine ScratchStack (5 primitives + base pointer) ---
@@ -30,7 +23,8 @@ uint64_t lang_rt_scratch_mark(LangRtCtx* ctx);
 uint64_t lang_rt_scratch_alloc(LangRtCtx* ctx, uint64_t size, uint64_t align);
 uint64_t lang_rt_scratch_push(LangRtCtx* ctx, const void* src, uint64_t size, uint64_t align);
 void lang_rt_scratch_reset(LangRtCtx* ctx, uint64_t mark);
-LangVal lang_rt_scratch_commit(LangRtCtx* ctx, uint64_t mark, LangVal keep);
+reverSilly::Lang::Runtime::Value lang_rt_scratch_commit(
+    LangRtCtx* ctx, uint64_t mark, reverSilly::Lang::Runtime::Value keep);
 
 // --- Shape / Symbol / Prototype Constants ---
 uint64_t lang_rt_shape_unit(LangRtCtx* ctx);
@@ -78,28 +72,38 @@ uint64_t lang_rt_make_ffi_bind_ptr(
     uint64_t cc_len);
 
 // --- Core Builtins ---
-LangVal lang_rt_this(LangRtCtx* ctx);
-LangVal lang_rt_caller(LangRtCtx* ctx);
-LangVal lang_rt_in(LangRtCtx* ctx);
-LangVal lang_rt_parent(LangRtCtx* ctx, LangVal ptr_val);
-LangVal lang_rt_field(LangRtCtx* ctx, LangVal ptr_val, LangVal sym_val);
-LangVal lang_rt_shape(LangRtCtx* ctx, LangVal val);
+reverSilly::Lang::Runtime::Value lang_rt_this(LangRtCtx* ctx);
+reverSilly::Lang::Runtime::Value lang_rt_caller(LangRtCtx* ctx);
+reverSilly::Lang::Runtime::Value lang_rt_in(LangRtCtx* ctx);
+reverSilly::Lang::Runtime::Value lang_rt_parent(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val);
+reverSilly::Lang::Runtime::Value lang_rt_field(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val, reverSilly::Lang::Runtime::Value sym_val);
+reverSilly::Lang::Runtime::Value lang_rt_shape(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value val);
 
-LangVal lang_rt_alloc(LangRtCtx* ctx, LangVal shape_ptr_val, uint8_t is_mut);
-LangVal lang_rt_alloc_val(LangRtCtx* ctx, LangVal val, uint8_t is_mut);
-void lang_rt_touch(LangRtCtx* ctx, LangVal ptr_val);
-LangVal lang_rt_bind(LangRtCtx* ctx, LangVal sym_val, LangVal ptr_val);
-void lang_rt_drop(LangRtCtx* ctx, LangVal ptr_val);
+reverSilly::Lang::Runtime::Value lang_rt_alloc(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value shape_ptr_val, uint8_t is_mut);
+reverSilly::Lang::Runtime::Value lang_rt_alloc_val(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value val, uint8_t is_mut);
+void lang_rt_touch(LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val);
+reverSilly::Lang::Runtime::Value lang_rt_bind(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value sym_val, reverSilly::Lang::Runtime::Value ptr_val);
+void lang_rt_drop(LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val);
 
-LangVal lang_rt_deref(LangRtCtx* ctx, LangVal ptr_val);
-void lang_rt_write(LangRtCtx* ctx, LangVal dst_ptr_val, LangVal val);
+reverSilly::Lang::Runtime::Value lang_rt_deref(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val);
+void lang_rt_write(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value dst_ptr_val, reverSilly::Lang::Runtime::Value val);
 
-LangVal lang_rt_eval_proto(LangRtCtx* ctx, LangVal proto_val, uint8_t* out_is_break);
-LangVal lang_rt_block(LangRtCtx* ctx, LangVal proto_val, uint8_t is_mut);
+reverSilly::Lang::Runtime::Value lang_rt_eval_proto(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value proto_val, uint8_t* out_is_break);
+reverSilly::Lang::Runtime::Value lang_rt_block(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value proto_val, uint8_t is_mut);
 
-LangVal lang_rt_destroy(LangRtCtx* ctx, LangVal handle_val);
-LangVal lang_rt_coro_root_frame(LangRtCtx* ctx, LangVal handle_val);
+reverSilly::Lang::Runtime::Value lang_rt_destroy(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value handle_val);
+reverSilly::Lang::Runtime::Value lang_rt_coro_root_frame(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value handle_val);
 
-#ifdef __cplusplus
 } // extern "C"
-#endif

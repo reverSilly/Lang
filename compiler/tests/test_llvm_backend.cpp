@@ -141,65 +141,66 @@ static void test_capabilities_llvm_emit() {
     assert(!llvm_ptr.is_null());
 
     Runtime::PointerLayout ast_mod = rt.field(caps_ptr, rt.symbols.intern("ast"));
-    uint64_t new_arena_p = rt.deref(rt.field(ast_mod, rt.symbols.intern("new_arena"))).as_pod<uint64_t>();
-    uint64_t word_p = rt.deref(rt.field(ast_mod, rt.symbols.intern("word"))).as_pod<uint64_t>();
-    uint64_t destroy_arena_p = rt.deref(rt.field(ast_mod, rt.symbols.intern("destroy_arena"))).as_pod<uint64_t>();
-    uint64_t emit_p = rt.deref(rt.field(llvm_ptr, rt.symbols.intern("emit"))).as_pod<uint64_t>();
+    uint64_t new_arena_p = rt.as<uint64_t>(rt.deref(rt.field(ast_mod, rt.symbols.intern("new_arena"))));
+    uint64_t word_p = rt.as<uint64_t>(rt.deref(rt.field(ast_mod, rt.symbols.intern("word"))));
+    uint64_t destroy_arena_p = rt.as<uint64_t>(rt.deref(rt.field(ast_mod, rt.symbols.intern("destroy_arena"))));
+    uint64_t emit_p = rt.as<uint64_t>(rt.deref(rt.field(llvm_ptr, rt.symbols.intern("emit"))));
 
     Runtime::ConstructingFrame* rf = rt.current_frame();
     Runtime::Value arena_val = ev.eval_proto_sync(new_arena_p);
-    rf->bind(rt.symbols.intern("arena"), rf->allocate_val(arena_val, false)->pointer());
+    rf->bind(rt.symbols.intern("arena"), rt.allocate_val(arena_val, false)->pointer());
     rf->bind(
         rt.symbols.intern("sym"),
-        rf->allocate_val(rt.make_symbol(rt.symbols.intern("hello_llvm")), false)->pointer());
+        rt.allocate_val(rt.make_symbol(rt.symbols.intern("hello_llvm")), false)->pointer());
     Runtime::Value ast_handle = ev.eval_proto_sync(word_p);
-    rf->bind(rt.symbols.intern("ast"), rf->allocate_val(ast_handle, false)->pointer());
+    rf->bind(rt.symbols.intern("ast"), rt.allocate_val(ast_handle, false)->pointer());
 
     auto make_opts_struct = [&](std::string_view kind, std::string_view opt_lvl) {
         rt.active_coro->push_frame();
         Runtime::ConstructingFrame* f = rt.current_frame();
-        f->bind(rt.symbols.intern("kind"), f->allocate_val(rt.make_symbol(rt.symbols.intern(kind)), false)->pointer());
+        f->bind(rt.symbols.intern("kind"), rt.allocate_val(rt.make_symbol(rt.symbols.intern(kind)), false)->pointer());
         if (!opt_lvl.empty()) {
             f->bind(
                 rt.symbols.intern("opt_level"),
-                f->allocate_val(rt.make_symbol(rt.symbols.intern(opt_lvl)), false)->pointer());
+                rt.allocate_val(rt.make_symbol(rt.symbols.intern(opt_lvl)), false)->pointer());
         }
-        Runtime::Value st = f->close_and_flatten(rt.shapes);
+        Runtime::FrameSlot* slot = f->close_into(*f->parent, rt.shapes, false);
         rt.active_coro->pop_frame();
-        return st;
+        return rt.deref(slot->pointer());
     };
 
     // 1. kind = ir, opt_level = O2
-    Runtime::FrameSlot* opt_slot = rf->allocate_val(make_opts_struct("ir", "O2"), false);
+    Runtime::FrameSlot* opt_slot = rt.allocate_val(make_opts_struct("ir", "O2"), false);
     rf->bind(rt.symbols.intern("options"), opt_slot->pointer());
     Runtime::Value art_ir = ev.eval_proto_sync(emit_p);
     rf->drop_in_chain(opt_slot->pointer());
 
-    Runtime::PointerLayout ir_ptr = rf->allocate_val(art_ir, false)->pointer();
+    Runtime::PointerLayout ir_ptr = rt.allocate_val(art_ir, false)->pointer();
     Runtime::Value ir_kind = rt.deref(rt.field(ir_ptr, rt.symbols.intern("kind")));
     Runtime::Value ir_fmt = rt.deref(rt.field(ir_ptr, rt.symbols.intern("format")));
     Runtime::PointerLayout meta_ptr = rt.field(ir_ptr, rt.symbols.intern("meta"));
     Runtime::Value entry = rt.deref(rt.field(meta_ptr, rt.symbols.intern("entry")));
     Runtime::Value ir_bytes = rt.deref(rt.field(ir_ptr, rt.symbols.intern("bytes")));
 
-    assert(rt.symbols.name(ir_kind.as_pod<Runtime::SymbolId>()) == "ir");
-    assert(rt.symbols.name(ir_fmt.as_pod<Runtime::SymbolId>()) == "llvm_ir");
-    assert(rt.symbols.name(entry.as_pod<Runtime::SymbolId>()) == "lang_user_main");
-    std::string_view ir_sv(reinterpret_cast<const char*>(ir_bytes.bytes.data()), ir_bytes.bytes.size());
+    assert(rt.symbols.name(rt.as<Runtime::SymbolId>(ir_kind)) == "ir");
+    assert(rt.symbols.name(rt.as<Runtime::SymbolId>(ir_fmt)) == "llvm_ir");
+    assert(rt.symbols.name(rt.as<Runtime::SymbolId>(entry)) == "lang_user_main");
+    auto ir_span = rt.bytes(ir_bytes);
+    std::string_view ir_sv(reinterpret_cast<const char*>(ir_span.data()), ir_span.size());
     assert(ir_sv.find("@lang_user_main") != std::string_view::npos);
     assert(ir_sv.find("hello_llvm") != std::string_view::npos);
 
     // 2. kind = object
-    Runtime::FrameSlot* opt_obj_slot = rf->allocate_val(make_opts_struct("object", ""), false);
+    Runtime::FrameSlot* opt_obj_slot = rt.allocate_val(make_opts_struct("object", ""), false);
     rf->bind(rt.symbols.intern("options"), opt_obj_slot->pointer());
     Runtime::Value art_obj = ev.eval_proto_sync(emit_p);
     rf->drop_in_chain(opt_obj_slot->pointer());
 
-    Runtime::PointerLayout obj_ptr = rf->allocate_val(art_obj, false)->pointer();
+    Runtime::PointerLayout obj_ptr = rt.allocate_val(art_obj, false)->pointer();
     Runtime::Value obj_kind = rt.deref(rt.field(obj_ptr, rt.symbols.intern("kind")));
     Runtime::Value obj_bytes = rt.deref(rt.field(obj_ptr, rt.symbols.intern("bytes")));
-    assert(rt.symbols.name(obj_kind.as_pod<Runtime::SymbolId>()) == "object");
-    assert(!obj_bytes.bytes.empty());
+    assert(rt.symbols.name(rt.as<Runtime::SymbolId>(obj_kind)) == "object");
+    assert(!rt.bytes(obj_bytes).empty());
 
     (void)ev.eval_proto_sync(destroy_arena_p);
 }
