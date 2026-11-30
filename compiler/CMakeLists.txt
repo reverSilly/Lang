@@ -7,6 +7,31 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(FetchContent)
 
+# Optional LLVM AOT backend (minimum baseline LLVM 18; compatible with LLVM 18–23)
+set(LANG_ENABLE_LLVM "AUTO" CACHE STRING "Enable LLVM AOT backend: AUTO, ON, or OFF")
+set_property(CACHE LANG_ENABLE_LLVM PROPERTY STRINGS AUTO ON OFF)
+string(TOUPPER "${LANG_ENABLE_LLVM}" _LANG_ENABLE_LLVM_UPPER)
+if(NOT _LANG_ENABLE_LLVM_UPPER MATCHES "^(AUTO|ON|OFF)$")
+    message(FATAL_ERROR "LANG_ENABLE_LLVM must be AUTO, ON, or OFF (got '${LANG_ENABLE_LLVM}')")
+endif()
+
+set(LANG_USE_LLVM FALSE)
+if(_LANG_ENABLE_LLVM_UPPER STREQUAL "ON")
+    find_package(LLVM 18 CONFIG REQUIRED)
+    set(LANG_USE_LLVM TRUE)
+elseif(_LANG_ENABLE_LLVM_UPPER STREQUAL "AUTO")
+    find_package(LLVM 18 CONFIG QUIET)
+    if(LLVM_FOUND)
+        set(LANG_USE_LLVM TRUE)
+    endif()
+endif()
+
+if(LANG_USE_LLVM)
+    message(STATUS "LLVM AOT backend enabled (LLVM ${LLVM_PACKAGE_VERSION}, dir: ${LLVM_DIR})")
+else()
+    message(STATUS "LLVM AOT backend disabled (LANG_ENABLE_LLVM=${LANG_ENABLE_LLVM})")
+endif()
+
 # Locate system libffi (MIT License; see THIRD_PARTY_LICENSES.md)
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
@@ -127,7 +152,7 @@ add_custom_command(
 )
 
 # ----------------------------------------------------------------------------
-# Module 2: lang_compiler — parser + compile-time capabilities + embedded stub
+# Module 2: lang_compiler — parser + compile-time capabilities + optional LLVM backend
 # ----------------------------------------------------------------------------
 add_library(lang_compiler STATIC
     parser/Peg.cpp
@@ -136,10 +161,24 @@ add_library(lang_compiler STATIC
     eval/RuntimeCaps.cpp
     eval/FfiCaps.cpp
     eval/CompilerCaps.cpp
+    backend/LlvmBackend.cpp
     "${EMBEDDED_STUB_CPP}"
 )
 target_link_libraries(lang_compiler PUBLIC lang_runtime)
 target_compile_options(lang_compiler PRIVATE -Wall -Wextra)
+
+if(LANG_USE_LLVM)
+    target_compile_definitions(lang_compiler PUBLIC LANG_HAS_LLVM=1)
+    target_include_directories(lang_compiler SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+    separate_arguments(LANG_LLVM_DEFS NATIVE_COMMAND ${LLVM_DEFINITIONS})
+    target_compile_definitions(lang_compiler PRIVATE ${LANG_LLVM_DEFS})
+    if(LLVM_LINK_LLVM_DYLIB AND TARGET LLVM)
+        target_link_libraries(lang_compiler PRIVATE LLVM)
+    else()
+        llvm_map_components_to_libnames(LANG_LLVM_LIBS core support passes native)
+        target_link_libraries(lang_compiler PRIVATE ${LANG_LLVM_LIBS})
+    endif()
+endif()
 
 add_executable(lang main.cpp)
 target_link_libraries(lang PRIVATE lang_compiler)
@@ -157,7 +196,7 @@ target_link_libraries(test_aot_bridge PRIVATE lang_runtime)
 target_compile_options(test_aot_bridge PRIVATE -Wall -Wextra -UNDEBUG)
 add_test(NAME test_aot_bridge COMMAND test_aot_bridge)
 
-foreach(test_name IN ITEMS test_step1 test_step2 test_step3 test_capabilities test_ffi)
+foreach(test_name IN ITEMS test_step1 test_step2 test_step3 test_capabilities test_ffi test_llvm_backend)
     add_executable(${test_name} tests/${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE lang_compiler)
     target_compile_options(${test_name} PRIVATE -Wall -Wextra -UNDEBUG)
