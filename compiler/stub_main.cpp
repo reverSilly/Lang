@@ -90,21 +90,22 @@ reverSilly::Lang::Ast::ExprPtr load_packed_ast(const std::filesystem::path& exe_
 int extract_exit_code(
     reverSilly::Lang::Runtime::RuntimeContext& rt,
     const reverSilly::Lang::Runtime::Value& val) {
+    const auto bytes = rt.bytes(val);
     auto low_byte = [&](uint64_t shape_addr, size_t offset) -> int {
-        if (shape_addr == rt.shapes.raw1_shape && offset + 1 <= val.bytes.size()) {
-            uint8_t v = 0; std::memcpy(&v, val.bytes.data() + offset, 1);
+        if (shape_addr == rt.shapes.raw1_shape && offset + 1 <= bytes.size()) {
+            uint8_t v = 0; std::memcpy(&v, bytes.data() + offset, 1);
             return static_cast<int>(v);
         }
-        if (shape_addr == rt.shapes.raw2_shape && offset + 2 <= val.bytes.size()) {
-            uint16_t v = 0; std::memcpy(&v, val.bytes.data() + offset, 2);
+        if (shape_addr == rt.shapes.raw2_shape && offset + 2 <= bytes.size()) {
+            uint16_t v = 0; std::memcpy(&v, bytes.data() + offset, 2);
             return static_cast<int>(v & 0xFFu);
         }
-        if (shape_addr == rt.shapes.raw4_shape && offset + 4 <= val.bytes.size()) {
-            uint32_t v = 0; std::memcpy(&v, val.bytes.data() + offset, 4);
+        if (shape_addr == rt.shapes.raw4_shape && offset + 4 <= bytes.size()) {
+            uint32_t v = 0; std::memcpy(&v, bytes.data() + offset, 4);
             return static_cast<int>(v & 0xFFu);
         }
-        if (shape_addr == rt.shapes.raw8_shape && offset + 8 <= val.bytes.size()) {
-            uint64_t v = 0; std::memcpy(&v, val.bytes.data() + offset, 8);
+        if (shape_addr == rt.shapes.raw8_shape && offset + 8 <= bytes.size()) {
+            uint64_t v = 0; std::memcpy(&v, bytes.data() + offset, 8);
             return static_cast<int>(v & 0xFFu);
         }
         return -1;

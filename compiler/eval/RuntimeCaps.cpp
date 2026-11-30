@@ -94,11 +94,11 @@ Runtime::Value build_constants_module(Runtime::RuntimeContext& rt) {
     };
 
     return build_struct(rt, {
-        {"true", Runtime::Value::from_pod<uint8_t>(s.raw1_shape, 1)},
-        {"false", Runtime::Value::from_pod<uint8_t>(s.raw1_shape, 0)},
-        {"u64_zero", Runtime::Value::from_pod<uint64_t>(s.raw8_shape, 0ULL)},
-        {"u64_one", Runtime::Value::from_pod<uint64_t>(s.raw8_shape, 1ULL)},
-        {"u64_max", Runtime::Value::from_pod<uint64_t>(s.raw8_shape, std::numeric_limits<uint64_t>::max())},
+        {"true", rt.push<uint8_t>(s.raw1_shape, 1)},
+        {"false", rt.push<uint8_t>(s.raw1_shape, 0)},
+        {"u64_zero", rt.push<uint64_t>(s.raw8_shape, 0ULL)},
+        {"u64_one", rt.push<uint64_t>(s.raw8_shape, 1ULL)},
+        {"u64_max", rt.push<uint64_t>(s.raw8_shape, std::numeric_limits<uint64_t>::max())},
         {"unit_shape", shape_val(s.unit_shape)},
         {"raw1_shape", shape_val(s.raw1_shape)},
         {"raw2_shape", shape_val(s.raw2_shape)},

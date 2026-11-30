@@ -46,7 +46,7 @@ Runtime::SymbolId StructView::symbol(std::string_view name) const {
             std::string(ctx) + ": field '" + std::string(name) + "' must be Symbol (got " +
             rt.describe_shape(v.shape_addr) + ")");
     }
-    return v.as_pod<Runtime::SymbolId>();
+    return rt.as<Runtime::SymbolId>(v);
 }
 
 std::string_view StructView::symbol_name(std::string_view name) const {
@@ -64,7 +64,7 @@ std::optional<std::string_view> StructView::try_symbol_name(std::string_view nam
             std::string(ctx) + ": field '" + std::string(name) + "' must be Symbol (got " +
             rt.describe_shape(v.shape_addr) + ")");
     }
-    return rt.symbols.name(v.as_pod<Runtime::SymbolId>());
+    return rt.symbols.name(rt.as<Runtime::SymbolId>(v));
 }
 
 uint64_t StructView::shape_addr(std::string_view name) const {
@@ -74,7 +74,7 @@ uint64_t StructView::shape_addr(std::string_view name) const {
             std::string(ctx) + ": field '" + std::string(name) + "' must be Pointer(Shape) (got " +
             rt.describe_shape(v.shape_addr) + ")");
     }
-    auto sp = v.as_pod<Runtime::PointerLayout>();
+    auto sp = rt.as<Runtime::PointerLayout>(v);
     if (sp.shape_ptr != rt.shapes.shape_meta || sp.addr == 0 || !rt.shapes.owns(sp.addr)) {
         throw std::runtime_error(
             std::string(ctx) + ": field '" + std::string(name) +
@@ -84,11 +84,11 @@ uint64_t StructView::shape_addr(std::string_view name) const {
 }
 
 uint64_t StructView::u64(std::string_view name) const {
-    return value(name).as_pod<uint64_t>();
+    return rt.as<uint64_t>(value(name));
 }
 
 uint8_t StructView::u8(std::string_view name) const {
-    return value(name).as_pod<uint8_t>();
+    return rt.as<uint8_t>(value(name));
 }
 
 bool StructView::flag(std::string_view name) const {
@@ -104,7 +104,8 @@ std::vector<uint8_t> StructView::raw_bytes(std::string_view name) const {
             "' must be a RawBytes leaf value (align = 1, got " +
             rt.describe_shape(v.shape_addr) + ")");
     }
-    return std::move(v.bytes);
+    auto b = rt.bytes(v);
+    return std::vector<uint8_t>(b.begin(), b.end());
 }
 
 std::string StructView::string_bytes(std::string_view name) const {
@@ -144,12 +145,27 @@ std::vector<Runtime::Value> read_positional(Evaluator& ev) {
 Runtime::Value build_struct(
     Runtime::RuntimeContext& rt,
     const std::vector<std::pair<std::string_view, Runtime::Value>>& fields) {
-    Runtime::ConstructingFrame tmp;
+    std::vector<Runtime::ShapeArena::FieldSpec> specs;
+    specs.reserve(fields.size());
     for (const auto& [name, val] : fields) {
-        Runtime::FrameSlot* slot = tmp.allocate_val(val, false);
-        tmp.bind(rt.symbols.intern(name), slot->pointer());
+        specs.push_back({rt.symbols.intern(name), val.shape_addr, 0});
     }
-    return tmp.close_and_flatten(rt.shapes);
+    uint64_t sh_addr = rt.shapes.intern_struct_auto(specs);
+    const auto* sl = reinterpret_cast<const Runtime::ShapeLayout*>(sh_addr);
+    if (sl->size == 0) {
+        return Runtime::Value{sh_addr, 0};
+    }
+    uint64_t off = rt.scratch().alloc(sl->size, sl->align);
+    uint8_t* base = rt.scratch().base;
+    std::memset(base + off, 0, sl->size);
+    const Runtime::FieldEntry* entries = sl->fields.entries_begin();
+    for (size_t i = 0; i < fields.size(); ++i) {
+        const auto* fsl = fields[i].second.shape();
+        if (fsl && fsl->size > 0) {
+            std::memcpy(base + off + entries[i].offset(), base + fields[i].second.offset, fsl->size);
+        }
+    }
+    return Runtime::Value{sh_addr, off};
 }
 
 Runtime::Value native_proto(Runtime::RuntimeContext& rt, std::string name, Runtime::NativeFn fn) {
@@ -166,8 +182,9 @@ void mount_capabilities(
     const std::vector<std::pair<std::string_view, Runtime::Value>>& modules) {
     Runtime::Value capabilities_obj = CapabilitiesDetail::build_struct(rt, modules);
     Runtime::ConstructingFrame* root = rt.current_frame();
-    Runtime::FrameSlot* slot = root->allocate_val(capabilities_obj, false);
+    Runtime::FrameSlot* slot = root->allocate_val(capabilities_obj.shape_addr, rt.bytes(capabilities_obj), false);
     root->bind(rt.symbols.intern("capabilities"), slot->pointer());
+    rt.scratch().clear();
 }
 
 } // namespace
