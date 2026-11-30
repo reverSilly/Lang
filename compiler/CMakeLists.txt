@@ -82,7 +82,7 @@ else()
 endif()
 
 # ----------------------------------------------------------------------------
-# Module 1: lang_runtime — minimal target runtime (AST codec + evaluator + FFI)
+# Module 1: lang_runtime — minimal target runtime (AST codec + evaluator + FFI + AOT bridge)
 # Zero parser and zero compile-time capabilities.
 # ----------------------------------------------------------------------------
 add_library(lang_runtime STATIC
@@ -93,6 +93,7 @@ add_library(lang_runtime STATIC
     runtime/Prototype.cpp
     runtime/FfiDispatch.cpp
     runtime/Runtime.cpp
+    runtime/AotBridge.cpp
     eval/Evaluator.cpp
     eval/CliArgs.cpp
 )
@@ -100,6 +101,11 @@ target_include_directories(lang_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(lang_runtime PUBLIC PkgConfig::LIBFFI ${CMAKE_DL_LIBS})
 target_link_libraries(lang_runtime PRIVATE cereal::cereal boost_pfr)
 target_compile_options(lang_runtime PRIVATE -Wall -Wextra)
+
+# Process-unique C entry shell for standalone AOT executables (links with app.o + lang_runtime)
+add_library(lang_aot_entry STATIC aot_entry.cpp)
+target_link_libraries(lang_aot_entry PUBLIC lang_runtime)
+target_compile_options(lang_aot_entry PRIVATE -Wall -Wextra)
 
 # Minimal packed-executable stub linking ONLY lang_runtime
 add_executable(lang_stub stub_main.cpp)
@@ -145,6 +151,11 @@ add_executable(test_ast_codec tests/test_ast_codec.cpp)
 target_link_libraries(test_ast_codec PRIVATE lang_runtime)
 target_compile_options(test_ast_codec PRIVATE -Wall -Wextra -UNDEBUG)
 add_test(NAME test_ast_codec COMMAND test_ast_codec)
+
+add_executable(test_aot_bridge tests/test_aot_bridge.cpp)
+target_link_libraries(test_aot_bridge PRIVATE lang_runtime)
+target_compile_options(test_aot_bridge PRIVATE -Wall -Wextra -UNDEBUG)
+add_test(NAME test_aot_bridge COMMAND test_aot_bridge)
 
 foreach(test_name IN ITEMS test_step1 test_step2 test_step3 test_capabilities test_ffi)
     add_executable(${test_name} tests/${test_name}.cpp)
