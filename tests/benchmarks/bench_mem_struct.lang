@@ -1,0 +1,45 @@
+! ============================================================================ !
+! tests/benchmarks/bench_mem_struct.lang — Struct + RAII Memory Workload Bench !
+!                                                                              !
+! Targets: cross-frame pointer capture, escape analysis, nested struct fields, !
+! and `mem.move` / `mem.drop` RAII destruction in a loop.                      !
+! ============================================================================ !
+
+_T := true ; T_raw := $._T.__raw ;
+
+assert_true := ^(
+    ok if $.cond else #deref(#field(#this, __assertion_failed__))
+) ;
+
+acc := #allocate_val(0, $.T_raw) ;
+
+make_item := p -> {
+    weight    := $.p.\0 ;
+    __destroy := {
+        __env  := { acc_p := $.p.\1 } ;
+        __code := ^(
+            old := #deref($.acc_p) ;
+            w   := #deref(#field($.__arg, weight)) ;
+            #write($.acc_p, $.old + $.w) ;
+            {}
+        )
+    }
+} ;
+
+! Loop: construct nested non-POD structs, move into wrapper, drop explicitly !
+i := #allocate_val(1, $.T_raw) ;
+(
+    a := $.make_item ($.i, .acc) ;
+    b := $.make_item ($.i * 2, .acc) ;
+    pair := {
+        first  := $.mem.move (.a) ;
+        second := $.mem.move (.b)
+    } ;
+    $.mem.drop (.pair) ;
+    .i = $.i + 1
+) while ($.i < 11) ;
+
+! Sum_{i=1..10} (i + 2*i) = 3 * 55 = 165 !
+cond := $.acc == 165 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+bench_mem_struct_passed ; ${}

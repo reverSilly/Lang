@@ -1,0 +1,41 @@
+! ============================================================================ !
+! tests/benchmarks/bench_loop.lang — Nested `while` Prime Counting Benchmark   !
+!                                                                              !
+! Targets: StaticFrame elimination, mutable slot updates, native int/cmp ops   !
+! Counts primes in [2, 40] using only +, *, <, ==: count == 12, sum == 197.    !
+! ============================================================================ !
+
+_T := true ; T_raw := $._T.__raw ;
+
+assert_true := ^(
+    ok if $.cond else #deref(#field(#this, __assertion_failed__))
+) ;
+
+limit := 41 ;
+count := #allocate_val(0, $.T_raw) ;
+sum   := #allocate_val(0, $.T_raw) ;
+n     := #allocate_val(2, $.T_raw) ;
+
+(
+    is_prime := #allocate_val(1, $.T_raw) ;
+    d        := #allocate_val(2, $.T_raw) ;
+    (
+        m := #allocate_val($.d * $.d, $.T_raw) ;
+        (.m = $.m + $.d) while ($.m < $.n) ;
+        (.is_prime = 0) if ($.m == $.n) else ok ;
+        #drop(.m) ;
+        .d = $.d + 1
+    ) while (($.d * $.d < $.n + 1) if ($.is_prime == 1) else false) ;
+    (
+        .count = $.count + 1 ;
+        .sum   = $.sum + $.n
+    ) if ($.is_prime == 1) else ok ;
+    #drop(.is_prime) ;
+    #drop(.d) ;
+    .n = $.n + 1
+) while ($.n < $.limit) ;
+
+cond := $.count == 12 ;  #evaluate($.assert_true) ; #drop(.cond) ;
+cond := $.sum   == 197 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+bench_loop_passed ; ${}
