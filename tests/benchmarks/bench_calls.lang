@@ -1,0 +1,55 @@
+! ============================================================================ !
+! tests/benchmarks/bench_calls.lang — Multi-Function, Closure & Recursion Bench!
+!                                                                              !
+! Targets: EvalTarget devirtualization, monomorphic call chains, and 0-CFA vs  !
+! 1-CFA precision on polymorphic higher-order helper `apply_twice`.            !
+! ============================================================================ !
+
+_T := true ; T_raw := $._T.__raw ;
+
+assert_true := ^(
+    ok if $.cond else #deref(#field(#this, __assertion_failed__))
+) ;
+
+with_env := spec -> { __env := $.spec.env ; __code := $.spec.fn.__code } ;
+
+! 1. Monomorphic arithmetic & struct-passing call chain !
+square := x -> $.x * $.x ;
+norm2_bound := $.with_env {
+    env := { square := $.square } ;
+    fn  := (pt -> $($.square $.pt.x) + $($.square $.pt.y))
+} ;
+
+! 2. Polymorphic higher-order helper (tests 0-CFA vs 1-CFA call-site split) !
+inc := x -> $.x + 1 ;
+dbl := x -> $.x * 2 ;
+apply_twice := req -> $($.req.fn $($.req.fn $.req.val)) ;
+
+! 3. Self-passing recursive Fibonacci: fib(10) == 55 !
+fib_step := req -> (
+    #break($.req.n) if ($.req.n < 2) else ok ;
+    a := $($.req.self { self := $.req.self ; n := $.req.n - 1 }) ;
+    b := $($.req.self { self := $.req.self ; n := $.req.n - 2 }) ;
+    $.a + $.b
+) ;
+
+! Run workloads !
+acc := #allocate_val(0, $.T_raw) ;
+i   := #allocate_val(1, $.T_raw) ;
+(
+    v1 := $($.norm2_bound { x := $.i ; y := $.i + 1 }) ;
+    v2 := $($.apply_twice { fn := $.inc ; val := $.i }) ;
+    v3 := $($.apply_twice { fn := $.dbl ; val := $.i }) ;
+    .acc = $.acc + $.v1 + $.v2 + $.v3 ;
+    #drop(.v1) ; #drop(.v2) ; #drop(.v3) ;
+    .i = $.i + 1
+) while ($.i < 11) ;
+
+! Sum_{i=1..10} ((i^2 + (i+1)^2) + (i+2) + (4*i))
+  = (385 + 505) + 75 + 220 = 1185 !
+cond := $.acc == 1185 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+f10 := $($.fib_step { self := $.fib_step ; n := 10 }) ;
+cond := $.f10 == 55 ; #evaluate($.assert_true) ; #drop(.cond) ;
+
+bench_calls_passed ; ${}
