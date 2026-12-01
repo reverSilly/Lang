@@ -122,6 +122,45 @@ static void test_cpp_api() {
                    obj_res.bytes[2] == 'L'  && obj_res.bytes[3] == 'F');
         }
     }
+
+    // 4. DAG & structural deduplication for AstProtoVal, IntrinsicVal, and StructVal
+    auto count_substr = [](std::string_view hay, std::string_view needle) {
+        size_t cnt = 0, pos = 0;
+        while ((pos = hay.find(needle, pos)) != std::string_view::npos) {
+            ++cnt;
+            pos += needle.size();
+        }
+        return cnt;
+    };
+
+    auto shared_body = Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::This, std::vector<Ast::ExprPtr>{});
+    auto clone_body = Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::This, std::vector<Ast::ExprPtr>{});
+    auto make_dup_struct = [&]() {
+        Ast::StructVal sv;
+        sv.size = 8;
+        sv.align = 8;
+        sv.fields.push_back(Ast::AstStructField{"p", 0, Ast::AstValue(Ast::AstProtoVal{shared_body}), 0});
+        return Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(std::move(sv)));
+    };
+    auto dup_ast = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{shared_body})),
+        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{shared_body})),
+        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{clone_body})),
+        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+            Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "lhs", "rhs"}})),
+        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+            Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "lhs", "rhs"}})),
+        make_dup_struct(),
+        make_dup_struct(),
+    });
+    Backend::LlvmEmitResult dup_ir = Backend::emit_llvm(dup_ast, ir_opts);
+    std::string dup_str(reinterpret_cast<const char*>(dup_ir.bytes.data()), dup_ir.bytes.size());
+    assert(count_substr(dup_str, "define internal %LangVal @lang_proto_") == 1);
+    assert(count_substr(dup_str, "define internal %LangVal @lang_intrinsic_") == 1);
+    assert(dup_str.find("define internal void @lang_module_const_init(") != std::string::npos);
+    assert(dup_str.find("@.lang_const_shapes") != std::string::npos);
+    assert(dup_str.find("@.lang_const_data") != std::string::npos);
+    assert(dup_str.find("@.lang_const_ctx") != std::string::npos);
 }
 
 static void test_capabilities_llvm_emit() {

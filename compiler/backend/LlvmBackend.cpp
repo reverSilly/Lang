@@ -30,6 +30,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <unordered_map>
 
 #endif // defined(LANG_HAS_LLVM)
 
@@ -145,7 +146,48 @@ public:
         if (!root) {
             throw std::runtime_error("LlvmBackend: null AST root");
         }
-        (void)emit_function("lang_user_main", llvm::Function::ExternalLinkage, root);
+
+        // Create module-private constant table placeholders & init function upfront.
+        // Replaced with exact-sized [K x i64] / [TOTAL_BYTES x i8] globals after lowering.
+        const_ctx_gv_ = new llvm::GlobalVariable(
+            mod_, ptr_ty_, false, llvm::GlobalValue::InternalLinkage,
+            llvm::ConstantPointerNull::get(ptr_ty_), ".lang_const_ctx");
+        const_shapes_gv_ = new llvm::GlobalVariable(
+            mod_, i64_ty_, false, llvm::GlobalValue::InternalLinkage,
+            llvm::Constant::getNullValue(i64_ty_), ".lang_const_shapes.tmp");
+        const_data_gv_ = new llvm::GlobalVariable(
+            mod_, i8_ty_, false, llvm::GlobalValue::InternalLinkage,
+            llvm::Constant::getNullValue(i8_ty_), ".lang_const_data.tmp");
+        const_init_fn_ = llvm::Function::Create(
+            llvm::FunctionType::get(void_ty_, {ptr_ty_}, false),
+            llvm::GlobalValue::InternalLinkage, "lang_module_const_init", &mod_);
+        const_init_fn_->getArg(0)->setName("ctx");
+
+        llvm::Function* main_fn = create_proto_fn("lang_user_main", llvm::Function::ExternalLinkage);
+        {
+            FnScopeGuard guard(*this, main_fn);
+
+            // Idempotent module-level constant interning guard (safe for repeated calls & dynamic loading)
+            llvm::Value* cur_ctx = builder_.CreateLoad(ptr_ty_, const_ctx_gv_, "const.ctx");
+            llvm::Value* need_init = builder_.CreateICmpNE(cur_ctx, rt_ctx_arg_, "const.need_init");
+            auto* init_bb = llvm::BasicBlock::Create(ctx_, "const.init", main_fn);
+            auto* ready_bb = llvm::BasicBlock::Create(ctx_, "const.ready", main_fn);
+            builder_.CreateCondBr(need_init, init_bb, ready_bb);
+
+            builder_.SetInsertPoint(init_bb);
+            builder_.CreateCall(const_init_fn_, {rt_ctx_arg_});
+            builder_.CreateStore(rt_ctx_arg_, const_ctx_gv_);
+            builder_.CreateBr(ready_bb);
+
+            builder_.SetInsertPoint(ready_bb);
+
+            llvm::Value* result = lower_expr(root);
+            if (result != nullptr && !builder_.GetInsertBlock()->getTerminator()) {
+                emit_return(0, result);
+            }
+        }
+
+        finalize_const_table_and_emit_init();
     }
 
 private:
@@ -180,6 +222,44 @@ private:
         }
 
         ~FnScopeGuard() {
+            if (saved_bb) {
+                self.builder_.SetInsertPoint(saved_bb);
+            }
+            self.rt_ctx_arg_ = saved_ctx;
+            self.out_is_break_arg_ = saved_brk_out;
+            self.sub_brk_slot_ = saved_sub_brk;
+            self.entry_mark_ = saved_mark;
+            self.current_fn_ = saved_fn;
+        }
+    };
+
+    struct ConstInitScopeGuard {
+        HybridLowerer& self;
+        llvm::BasicBlock* saved_bb;
+        llvm::Value* saved_ctx;
+        llvm::Value* saved_brk_out;
+        llvm::Value* saved_sub_brk;
+        llvm::Value* saved_mark;
+        llvm::Function* saved_fn;
+
+        ConstInitScopeGuard(HybridLowerer& s, llvm::Function* fn)
+            : self(s),
+              saved_bb(s.builder_.GetInsertBlock()),
+              saved_ctx(s.rt_ctx_arg_),
+              saved_brk_out(s.out_is_break_arg_),
+              saved_sub_brk(s.sub_brk_slot_),
+              saved_mark(s.entry_mark_),
+              saved_fn(s.current_fn_) {
+            self.current_fn_ = fn;
+            self.rt_ctx_arg_ = fn->getArg(0);
+            self.out_is_break_arg_ = nullptr;
+            self.sub_brk_slot_ = nullptr;
+            self.entry_mark_ = nullptr;
+            auto* entry_bb = llvm::BasicBlock::Create(self.ctx_, "entry", fn);
+            self.builder_.SetInsertPoint(entry_bb);
+        }
+
+        ~ConstInitScopeGuard() {
             if (saved_bb) {
                 self.builder_.SetInsertPoint(saved_bb);
             }
@@ -253,24 +333,186 @@ private:
         return mod_.getOrInsertFunction(name, ft);
     }
 
+    static void append_len_str(std::string& out, std::string_view s) {
+        out += std::to_string(s.size());
+        out.push_back(':');
+        out.append(s.data(), s.size());
+        out.push_back(';');
+    }
+
+    uint64_t intern_struct_key(const std::string& key) {
+        auto [it, inserted] = intern_key_id_.emplace(key, next_struct_id_);
+        if (inserted) {
+            ++next_struct_id_;
+        }
+        return it->second;
+    }
+
+    uint64_t shape_struct_id(const Ast::AstShape& s) {
+        std::string key = "SH:";
+        key += std::to_string(s.size);
+        key.push_back(':');
+        key += std::to_string(s.align);
+        key.push_back(':');
+        key += std::to_string(s.fields.size());
+        key.push_back(':');
+        for (const auto& f : s.fields) {
+            append_len_str(key, f.name);
+            key += std::to_string(f.offset);
+            key.push_back(':');
+            key += std::to_string(f.mutability);
+            key.push_back(':');
+            key += std::to_string(shape_struct_id(f.shape));
+            key.push_back(',');
+        }
+        return intern_struct_key(key);
+    }
+
+    static std::string intrinsic_spec_key(const Ast::AstIntrinsicSpec& spec) {
+        return std::visit(
+            [](const auto& op) -> std::string {
+                using T = std::decay_t<decltype(op)>;
+                std::string k;
+                if constexpr (std::is_same_v<T, Ast::AstIntBinOp>) {
+                    k = "IB:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":";
+                    append_len_str(k, op.lhs);
+                    append_len_str(k, op.rhs);
+                } else if constexpr (std::is_same_v<T, Ast::AstIntUnaryOp>) {
+                    k = "IU:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":";
+                    append_len_str(k, op.src);
+                } else if constexpr (std::is_same_v<T, Ast::AstFloatBinOp>) {
+                    k = "FB:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":";
+                    append_len_str(k, op.lhs);
+                    append_len_str(k, op.rhs);
+                } else if constexpr (std::is_same_v<T, Ast::AstCastOp>) {
+                    k = "CA:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" +
+                        std::to_string(op.from_width) + ":" + std::to_string(op.to_width) + ":";
+                    append_len_str(k, op.src);
+                } else if constexpr (std::is_same_v<T, Ast::AstCmpOp>) {
+                    k = "CM:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":";
+                    append_len_str(k, op.lhs);
+                    append_len_str(k, op.rhs);
+                } else if constexpr (std::is_same_v<T, Ast::AstRuntimeOp>) {
+                    k = "RT:" + std::to_string(static_cast<uint8_t>(op.op));
+                }
+                return k;
+            },
+            spec);
+    }
+
+    uint64_t value_struct_id(const Ast::AstValue& av) {
+        std::string key = std::visit(
+            [&](const auto& v) -> std::string {
+                using T = std::decay_t<decltype(v)>;
+                if constexpr (std::is_same_v<T, Ast::RawBytes>) {
+                    std::string k = "RV:" + std::to_string(v.align) + ":" + std::to_string(v.bytes.size()) + ":";
+                    k.append(reinterpret_cast<const char*>(v.bytes.data()), v.bytes.size());
+                    return k;
+                } else if constexpr (std::is_same_v<T, Ast::SymbolVal>) {
+                    std::string k = "SV:";
+                    append_len_str(k, v.name);
+                    return k;
+                } else if constexpr (std::is_same_v<T, Ast::ShapeVal>) {
+                    return "SHV:" + std::to_string(shape_struct_id(v.shape));
+                } else if constexpr (std::is_same_v<T, Ast::AstProtoVal>) {
+                    return "PV:" + std::to_string(expr_struct_id(v.ast));
+                } else if constexpr (std::is_same_v<T, Ast::IntrinsicVal>) {
+                    return "IV:" + intrinsic_spec_key(v.spec);
+                } else if constexpr (std::is_same_v<T, Ast::FfiExternVal>) {
+                    std::string k = "FE:";
+                    append_len_str(k, v.lib_name);
+                    append_len_str(k, v.symbol_name);
+                    k += std::to_string(shape_struct_id(v.args)) + ":" + std::to_string(shape_struct_id(v.ret)) + ":";
+                    append_len_str(k, v.cc);
+                    return k;
+                } else if constexpr (std::is_same_v<T, Ast::FfiBindPtrVal>) {
+                    std::string k = "FB:";
+                    append_len_str(k, v.fn_slot);
+                    k += std::to_string(shape_struct_id(v.args)) + ":" + std::to_string(shape_struct_id(v.ret)) + ":";
+                    append_len_str(k, v.cc);
+                    return k;
+                } else if constexpr (std::is_same_v<T, Ast::StructVal>) {
+                    std::string k = "ST:" + std::to_string(v.size) + ":" + std::to_string(v.align) + ":" +
+                                    std::to_string(v.fields.size()) + ":";
+                    for (const auto& f : v.fields) {
+                        append_len_str(k, f.name);
+                        k += std::to_string(f.offset) + ":" + std::to_string(f.mutability) + ":" +
+                             std::to_string(value_struct_id(f.value)) + ",";
+                    }
+                    return k;
+                }
+            },
+            av.data);
+        return intern_struct_key(key);
+    }
+
+    uint64_t expr_struct_id(const Ast::ExprPtr& expr) {
+        if (!expr) {
+            return 0;
+        }
+        if (auto it = expr_ptr_id_.find(expr.get()); it != expr_ptr_id_.end()) {
+            return it->second;
+        }
+        std::string key = std::visit(
+            [&](const auto& node) -> std::string {
+                using T = std::decay_t<decltype(node)>;
+                if constexpr (std::is_same_v<T, Ast::WordExpr>) {
+                    std::string k = "EW:";
+                    append_len_str(k, node.text);
+                    return k;
+                } else if constexpr (std::is_same_v<T, Ast::ValueExpr>) {
+                    return "EV:" + std::to_string(value_struct_id(node.value));
+                } else if constexpr (std::is_same_v<T, Ast::BuiltinExpr>) {
+                    std::string k = "EB:" + std::to_string(static_cast<uint8_t>(node.kind)) + ":" +
+                                    std::to_string(node.args.size()) + ":";
+                    for (const auto& a : node.args) {
+                        k += std::to_string(expr_struct_id(a));
+                        k.push_back(',');
+                    }
+                    return k;
+                } else if constexpr (std::is_same_v<T, Ast::SequenceExpr>) {
+                    std::string k = "ES:" + std::to_string(node.items.size()) + ":";
+                    for (const auto& it : node.items) {
+                        k += std::to_string(expr_struct_id(it));
+                        k.push_back(',');
+                    }
+                    return k;
+                }
+            },
+            expr->node);
+        uint64_t id = intern_struct_key(key);
+        expr_ptr_id_.emplace(expr.get(), id);
+        return id;
+    }
+
     llvm::Value* emit_bytes_global(const uint8_t* data, size_t len, const char* prefix) {
         if (len == 0) {
             return llvm::ConstantPointerNull::get(ptr_ty_);
+        }
+        std::string key(reinterpret_cast<const char*>(data), len);
+        if (auto it = bytes_global_cache_.find(key); it != bytes_global_cache_.end()) {
+            return it->second;
         }
         llvm::ArrayRef<uint8_t> arr(data, len);
         auto* init = llvm::ConstantDataArray::get(ctx_, arr);
         auto* gv = new llvm::GlobalVariable(
             mod_, init->getType(), true, llvm::GlobalValue::PrivateLinkage, init, prefix);
         gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+        bytes_global_cache_.emplace(std::move(key), gv);
         return gv;
     }
 
     llvm::Value* emit_cstr_global(std::string_view text, const char* prefix) {
+        std::string key(text);
+        if (auto it = cstr_global_cache_.find(key); it != cstr_global_cache_.end()) {
+            return it->second;
+        }
         auto* init = llvm::ConstantDataArray::getString(
             ctx_, llvm::StringRef(text.data(), text.size()), /*AddNull=*/true);
         auto* gv = new llvm::GlobalVariable(
             mod_, init->getType(), true, llvm::GlobalValue::PrivateLinkage, init, prefix);
         gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+        cstr_global_cache_.emplace(std::move(key), gv);
         return gv;
     }
 
@@ -324,24 +566,94 @@ private:
         return builder_.CreateCall(rt_fn(fn_name, i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
     }
 
+    struct ConstRawSpec { uint64_t size = 0; uint64_t align = 1; };
+    struct ConstSymSpec { std::string name; };
+    struct ConstShapeSpec { Ast::AstShape shape; };
+    struct ConstProtoSpec { llvm::Function* fn = nullptr; };
+    struct ConstRuntimeIntrSpec { Ast::RuntimeIntrinsicKind op; };
+    struct ConstFfiExternSpec { std::string lib, sym, cc; Ast::AstShape args, ret; };
+    struct ConstFfiBindPtrSpec { std::string fn_slot, cc; Ast::AstShape args, ret; };
+    struct ConstStructFieldRef { std::string name; uint64_t offset = 0; uint8_t mutability = 0; uint32_t child_id = 0; };
+    struct ConstStructSpec { uint64_t size = 0; uint64_t align = 1; std::vector<ConstStructFieldRef> fields; };
+
+    using ConstSpec = std::variant<
+        ConstRawSpec,
+        ConstSymSpec,
+        ConstShapeSpec,
+        ConstProtoSpec,
+        ConstRuntimeIntrSpec,
+        ConstFfiExternSpec,
+        ConstFfiBindPtrSpec,
+        ConstStructSpec>;
+
+    struct ConstEntry {
+        uint32_t id = 0;
+        uint64_t size = 0;
+        uint64_t align = 1;
+        uint64_t data_off = 0;
+        bool is_rodata = false;
+        llvm::Value* rodata_ptr = nullptr;
+        ConstSpec spec;
+    };
+
+    static uint64_t align_up(uint64_t off, uint64_t align) {
+        const uint64_t a = (align == 0) ? 1 : align;
+        return (off + a - 1) & ~(a - 1);
+    }
+
+    uint32_t register_const_entry(
+        uint64_t struct_id,
+        uint64_t size,
+        uint64_t align,
+        bool is_rodata,
+        llvm::Value* rodata_ptr,
+        ConstSpec spec) {
+        const uint32_t cid = static_cast<uint32_t>(const_entries_.size());
+        const uint64_t eff_align = (align == 0) ? 1 : align;
+        uint64_t data_off = 0;
+        if (!is_rodata && size > 0) {
+            const_data_size_ = align_up(const_data_size_, eff_align);
+            data_off = const_data_size_;
+            const_data_size_ += size;
+            if (eff_align > const_data_max_align_) {
+                const_data_max_align_ = eff_align;
+            }
+        }
+        const_entries_.push_back(ConstEntry{cid, size, eff_align, data_off, is_rodata, rodata_ptr, std::move(spec)});
+        const_id_by_struct_id_.emplace(struct_id, cid);
+        return cid;
+    }
+
+    llvm::Value* emit_load_const(uint32_t cid) {
+        const ConstEntry& e = const_entries_[cid];
+        llvm::Value* sh_ptr = builder_.CreateInBoundsGEP(
+            i64_ty_, const_shapes_gv_, llvm::ConstantInt::get(i64_ty_, cid));
+        llvm::Value* sh = builder_.CreateLoad(i64_ty_, sh_ptr, "const.sh");
+        if (e.size == 0) {
+            return make_lang_val(sh, llvm::ConstantInt::get(i64_ty_, 0));
+        }
+        llvm::Value* src_ptr = e.is_rodata
+            ? e.rodata_ptr
+            : builder_.CreateInBoundsGEP(i8_ty_, const_data_gv_, llvm::ConstantInt::get(i64_ty_, e.data_off));
+        return emit_push_bytes(sh, src_ptr, e.size, e.align);
+    }
+
+    uint32_t intern_const_unit() {
+        Ast::AstValue uv(Ast::RawBytes{1, {}});
+        return intern_const_value(uv);
+    }
+
+    uint32_t intern_const_sym(std::string_view text) {
+        Ast::AstValue sv(Ast::SymbolVal{std::string(text)});
+        return intern_const_value(sv);
+    }
+
     llvm::Value* emit_make_unit() {
-        llvm::Value* sh = builder_.CreateCall(rt_fn("lang_rt_shape_unit", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
-        return make_lang_val(sh, llvm::ConstantInt::get(i64_ty_, 0));
+        return emit_load_const(intern_const_unit());
     }
 
     llvm::Value* emit_make_sym(std::string_view text) {
-        llvm::Value* str_ptr = emit_bytes_global(
-            reinterpret_cast<const uint8_t*>(text.data()), text.size(), ".sym");
-        llvm::Value* sym_id = builder_.CreateCall(
-            rt_fn("lang_rt_intern_sym", i32_ty_, {ptr_ty_, ptr_ty_, i64_ty_}),
-            {rt_ctx_arg_, str_ptr, llvm::ConstantInt::get(i64_ty_, text.size())});
-        llvm::Value* sh = builder_.CreateCall(rt_fn("lang_rt_shape_symbol", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
-        return emit_push_scalar(sh, sym_id, 4, 4);
-    }
-
-    llvm::Value* emit_make_proto(llvm::Value* proto_addr) {
-        llvm::Value* sh = builder_.CreateCall(rt_fn("lang_rt_shape_proto", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
-        return emit_push_scalar(sh, proto_addr, 8, 8);
+        return emit_load_const(intern_const_sym(text));
     }
 
     void emit_trap_if(llvm::Value* cond_i1, const char* msg) {
@@ -437,16 +749,15 @@ private:
              names_arr, lens_arr, offs_arr, muts_arr, subs_arr});
     }
 
-    llvm::Value* lower_intrinsic_val(const Ast::IntrinsicVal& iv) {
-        if (const auto* rtop = std::get_if<Ast::AstRuntimeOp>(&iv.spec)) {
-            llvm::Value* paddr = builder_.CreateCall(
-                rt_fn("lang_rt_make_runtime_intrinsic", i64_ty_, {ptr_ty_, i8_ty_}),
-                {rt_ctx_arg_, llvm::ConstantInt::get(i8_ty_, static_cast<uint8_t>(rtop->op))});
-            return emit_make_proto(paddr);
+    llvm::Function* get_or_emit_intrinsic_fn(const Ast::IntrinsicVal& iv) {
+        const std::string spec_key = intrinsic_spec_key(iv.spec);
+        if (auto it = intrinsic_fn_cache_.find(spec_key); it != intrinsic_fn_cache_.end()) {
+            return it->second;
         }
 
         std::string fn_name = "lang_intrinsic_" + std::to_string(proto_counter_++);
         llvm::Function* fn = create_proto_fn(fn_name, llvm::Function::InternalLinkage);
+        intrinsic_fn_cache_.emplace(spec_key, fn);
         {
             FnScopeGuard guard(*this, fn);
             llvm::Value* out_val = std::visit(
@@ -650,176 +961,316 @@ private:
                 iv.spec);
             emit_return(0, out_val);
         }
-        llvm::Value* name_ptr = emit_cstr_global(fn_name, ".pname");
-        llvm::Value* paddr = builder_.CreateCall(
-            rt_fn("lang_rt_register_aot_proto", i64_ty_, {ptr_ty_, ptr_ty_, ptr_ty_}),
-            {rt_ctx_arg_, name_ptr, fn});
-        return emit_make_proto(paddr);
+        return fn;
     }
 
-    llvm::Value* lower_value(const Ast::AstValue& av) {
+    uint32_t intern_const_value(const Ast::AstValue& av) {
+        const uint64_t sid = value_struct_id(av);
+        if (auto it = const_id_by_struct_id_.find(sid); it != const_id_by_struct_id_.end()) {
+            return it->second;
+        }
         return std::visit(
-            [&](const auto& v) -> llvm::Value* {
+            [&](const auto& v) -> uint32_t {
                 using T = std::decay_t<decltype(v)>;
                 if constexpr (std::is_same_v<T, Ast::RawBytes>) {
                     const size_t n = v.bytes.size();
-                    if (n == 0 && v.align == 1) {
-                        return emit_make_unit();
-                    }
-                    llvm::Value* sh = nullptr;
-                    if (n == 1 && v.align == 1) sh = emit_shape_for_raw_width(1);
-                    else if (n == 2 && v.align == 2) sh = emit_shape_for_raw_width(2);
-                    else if (n == 4 && v.align == 4) sh = emit_shape_for_raw_width(4);
-                    else if (n == 8 && v.align == 8) sh = emit_shape_for_raw_width(8);
-                    else {
-                        sh = builder_.CreateCall(
-                            rt_fn("lang_rt_shape_leaf", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
-                            {rt_ctx_arg_, llvm::ConstantInt::get(i64_ty_, n), llvm::ConstantInt::get(i64_ty_, v.align)});
-                    }
-                    llvm::Value* buf_ptr = emit_bytes_global(v.bytes.data(), n, ".raw");
-                    return emit_push_bytes(sh, buf_ptr, n, v.align);
+                    llvm::Value* ro_ptr = (n > 0) ? emit_bytes_global(v.bytes.data(), n, ".raw") : nullptr;
+                    return register_const_entry(sid, n, v.align, n > 0, ro_ptr, ConstRawSpec{n, v.align});
                 } else if constexpr (std::is_same_v<T, Ast::SymbolVal>) {
-                    return emit_make_sym(v.name);
+                    return register_const_entry(sid, 4, 4, false, nullptr, ConstSymSpec{v.name});
                 } else if constexpr (std::is_same_v<T, Ast::ShapeVal>) {
-                    llvm::Value* target_sh = lower_shape(v.shape);
-                    llvm::Value* meta_sh = builder_.CreateCall(
-                        rt_fn("lang_rt_shape_meta", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
-                    llvm::Value* ptr_sh = builder_.CreateCall(
-                        rt_fn("lang_rt_shape_pointer", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
-                    // Write 24-byte PointerLayout { addr = target_sh, shape_ptr = meta_sh, mutability = 0 }
-                    llvm::Value* off = builder_.CreateCall(
-                        rt_fn("lang_rt_scratch_alloc", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
-                        {rt_ctx_arg_, llvm::ConstantInt::get(i64_ty_, 24), llvm::ConstantInt::get(i64_ty_, 8)});
-                    llvm::Value* base = scratch_data_ptr(off);
-                    builder_.CreateStore(target_sh, base);
-                    builder_.CreateStore(meta_sh, builder_.CreateInBoundsGEP(i8_ty_, base, llvm::ConstantInt::get(i64_ty_, 8)));
-                    builder_.CreateStore(
-                        llvm::ConstantInt::get(i64_ty_, 0),
-                        builder_.CreateInBoundsGEP(i8_ty_, base, llvm::ConstantInt::get(i64_ty_, 16)));
-                    return make_lang_val(ptr_sh, off);
+                    return register_const_entry(sid, 24, 8, false, nullptr, ConstShapeSpec{v.shape});
                 } else if constexpr (std::is_same_v<T, Ast::AstProtoVal>) {
-                    std::string fn_name = "lang_proto_" + std::to_string(proto_counter_++);
-                    llvm::Function* pfn = emit_function(fn_name, llvm::Function::InternalLinkage, v.ast);
-                    llvm::Value* name_ptr = emit_cstr_global(fn_name, ".pname");
-                    llvm::Value* paddr = builder_.CreateCall(
-                        rt_fn("lang_rt_register_aot_proto", i64_ty_, {ptr_ty_, ptr_ty_, ptr_ty_}),
-                        {rt_ctx_arg_, name_ptr, pfn});
-                    return emit_make_proto(paddr);
+                    const uint64_t body_id = expr_struct_id(v.ast);
+                    llvm::Function* pfn = nullptr;
+                    if (auto it = ast_proto_fn_cache_.find(body_id); it != ast_proto_fn_cache_.end()) {
+                        pfn = it->second;
+                    } else {
+                        std::string fn_name = "lang_proto_" + std::to_string(proto_counter_++);
+                        pfn = emit_function(fn_name, llvm::Function::InternalLinkage, v.ast);
+                        ast_proto_fn_cache_.emplace(body_id, pfn);
+                    }
+                    return register_const_entry(sid, 8, 8, false, nullptr, ConstProtoSpec{pfn});
                 } else if constexpr (std::is_same_v<T, Ast::IntrinsicVal>) {
-                    return lower_intrinsic_val(v);
+                    if (const auto* rtop = std::get_if<Ast::AstRuntimeOp>(&v.spec)) {
+                        return register_const_entry(sid, 8, 8, false, nullptr, ConstRuntimeIntrSpec{rtop->op});
+                    }
+                    llvm::Function* ifn = get_or_emit_intrinsic_fn(v);
+                    return register_const_entry(sid, 8, 8, false, nullptr, ConstProtoSpec{ifn});
                 } else if constexpr (std::is_same_v<T, Ast::FfiExternVal>) {
-                    llvm::Value* lib_ptr = emit_bytes_global(
-                        reinterpret_cast<const uint8_t*>(v.lib_name.data()), v.lib_name.size(), ".flib");
-                    llvm::Value* sym_ptr = emit_bytes_global(
-                        reinterpret_cast<const uint8_t*>(v.symbol_name.data()), v.symbol_name.size(), ".fsym");
-                    llvm::Value* cc_ptr = emit_bytes_global(
-                        reinterpret_cast<const uint8_t*>(v.cc.data()), v.cc.size(), ".fcc");
-                    llvm::Value* args_sh = lower_shape(v.args);
-                    llvm::Value* ret_sh = lower_shape(v.ret);
-                    llvm::Value* paddr = builder_.CreateCall(
-                        rt_fn(
-                            "lang_rt_make_ffi_extern",
-                            i64_ty_,
-                            {ptr_ty_, ptr_ty_, i64_ty_, ptr_ty_, i64_ty_, i64_ty_, i64_ty_, ptr_ty_, i64_ty_}),
-                        {rt_ctx_arg_,
-                         lib_ptr, llvm::ConstantInt::get(i64_ty_, v.lib_name.size()),
-                         sym_ptr, llvm::ConstantInt::get(i64_ty_, v.symbol_name.size()),
-                         args_sh, ret_sh,
-                         cc_ptr, llvm::ConstantInt::get(i64_ty_, v.cc.size())});
-                    return emit_make_proto(paddr);
+                    return register_const_entry(
+                        sid, 8, 8, false, nullptr,
+                        ConstFfiExternSpec{v.lib_name, v.symbol_name, v.cc, v.args, v.ret});
                 } else if constexpr (std::is_same_v<T, Ast::FfiBindPtrVal>) {
-                    llvm::Value* slot_ptr = emit_bytes_global(
-                        reinterpret_cast<const uint8_t*>(v.fn_slot.data()), v.fn_slot.size(), ".fslot");
-                    llvm::Value* cc_ptr = emit_bytes_global(
-                        reinterpret_cast<const uint8_t*>(v.cc.data()), v.cc.size(), ".fcc");
-                    llvm::Value* args_sh = lower_shape(v.args);
-                    llvm::Value* ret_sh = lower_shape(v.ret);
-                    llvm::Value* paddr = builder_.CreateCall(
-                        rt_fn(
-                            "lang_rt_make_ffi_bind_ptr",
-                            i64_ty_,
-                            {ptr_ty_, ptr_ty_, i64_ty_, i64_ty_, i64_ty_, ptr_ty_, i64_ty_}),
-                        {rt_ctx_arg_,
-                         slot_ptr, llvm::ConstantInt::get(i64_ty_, v.fn_slot.size()),
-                         args_sh, ret_sh,
-                         cc_ptr, llvm::ConstantInt::get(i64_ty_, v.cc.size())});
-                    return emit_make_proto(paddr);
+                    return register_const_entry(
+                        sid, 8, 8, false, nullptr,
+                        ConstFfiBindPtrSpec{v.fn_slot, v.cc, v.args, v.ret});
                 } else if constexpr (std::is_same_v<T, Ast::StructVal>) {
-                    const uint64_t n = static_cast<uint64_t>(v.fields.size());
-                    llvm::Value* st_off = builder_.CreateCall(
-                        rt_fn("lang_rt_scratch_alloc", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
-                        {rt_ctx_arg_, llvm::ConstantInt::get(i64_ty_, v.size), llvm::ConstantInt::get(i64_ty_, v.align)});
-                    if (v.size > 0) {
-                        builder_.CreateMemSet(
-                            scratch_data_ptr(st_off),
-                            llvm::ConstantInt::get(i8_ty_, 0),
-                            llvm::ConstantInt::get(i64_ty_, v.size),
-                            llvm::MaybeAlign(static_cast<unsigned>(v.align ? v.align : 1)));
+                    // Intern all child fields first so topological order (child_id < parent_id) holds.
+                    ConstStructSpec spec;
+                    spec.size = v.size;
+                    spec.align = v.align;
+                    spec.fields.reserve(v.fields.size());
+                    for (const auto& f : v.fields) {
+                        uint32_t cid = intern_const_value(f.value);
+                        spec.fields.push_back(ConstStructFieldRef{f.name, f.offset, f.mutability, cid});
                     }
-
-                    if (n == 0) {
-                        llvm::Value* sh = builder_.CreateCall(
-                            rt_fn("lang_rt_shape_leaf", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
-                            {rt_ctx_arg_, llvm::ConstantInt::get(i64_ty_, v.size), llvm::ConstantInt::get(i64_ty_, v.align)});
-                        return make_lang_val(sh, st_off);
-                    }
-
-                    auto* names_ty = llvm::ArrayType::get(ptr_ty_, n);
-                    auto* u64s_ty = llvm::ArrayType::get(i64_ty_, n);
-                    auto* muts_ty = llvm::ArrayType::get(i8_ty_, n);
-
-                    llvm::AllocaInst* names_arr = create_entry_alloca(names_ty, "st.names");
-                    llvm::AllocaInst* lens_arr = create_entry_alloca(u64s_ty, "st.lens");
-                    llvm::AllocaInst* offs_arr = create_entry_alloca(u64s_ty, "st.offs");
-                    llvm::AllocaInst* muts_arr = create_entry_alloca(muts_ty, "st.muts");
-                    llvm::AllocaInst* subs_arr = create_entry_alloca(u64s_ty, "st.subs");
-
-                    llvm::Value* zero = llvm::ConstantInt::get(i64_ty_, 0);
-                    for (uint64_t i = 0; i < n; ++i) {
-                        const auto& f = v.fields[static_cast<size_t>(i)];
-                        llvm::Value* idx = llvm::ConstantInt::get(i64_ty_, i);
-                        llvm::Value* fn_ptr = emit_bytes_global(
-                            reinterpret_cast<const uint8_t*>(f.name.data()), f.name.size(), ".fname");
-                        llvm::Value* fv = lower_value(f.value);
-                        llvm::Value* f_sh = builder_.CreateExtractValue(fv, {0});
-                        llvm::Value* f_off = builder_.CreateExtractValue(fv, {1});
-
-                        // Copy field bytes inside ScratchStack (reload base after lowering field)
-                        llvm::Value* f_size = builder_.CreateLoad(
-                            i64_ty_, builder_.CreateIntToPtr(f_sh, ptr_ty_));
-                        llvm::Value* base = scratch_base_ptr();
-                        llvm::Value* dst_ptr = builder_.CreateInBoundsGEP(
-                            i8_ty_, base, builder_.CreateAdd(st_off, llvm::ConstantInt::get(i64_ty_, f.offset)));
-                        llvm::Value* src_ptr = builder_.CreateInBoundsGEP(i8_ty_, base, f_off);
-                        builder_.CreateMemCpy(dst_ptr, llvm::MaybeAlign(1), src_ptr, llvm::MaybeAlign(1), f_size);
-
-                        builder_.CreateStore(fn_ptr, builder_.CreateInBoundsGEP(names_ty, names_arr, {zero, idx}));
-                        builder_.CreateStore(
-                            llvm::ConstantInt::get(i64_ty_, f.name.size()),
-                            builder_.CreateInBoundsGEP(u64s_ty, lens_arr, {zero, idx}));
-                        builder_.CreateStore(
-                            llvm::ConstantInt::get(i64_ty_, f.offset),
-                            builder_.CreateInBoundsGEP(u64s_ty, offs_arr, {zero, idx}));
-                        builder_.CreateStore(
-                            llvm::ConstantInt::get(i8_ty_, f.mutability),
-                            builder_.CreateInBoundsGEP(muts_ty, muts_arr, {zero, idx}));
-                        builder_.CreateStore(f_sh, builder_.CreateInBoundsGEP(u64s_ty, subs_arr, {zero, idx}));
-                    }
-
-                    llvm::Value* st_sh = builder_.CreateCall(
-                        rt_fn(
-                            "lang_rt_make_shape_struct",
-                            i64_ty_,
-                            {ptr_ty_, i64_ty_, i64_ty_, i64_ty_, ptr_ty_, ptr_ty_, ptr_ty_, ptr_ty_, ptr_ty_}),
-                        {rt_ctx_arg_,
-                         llvm::ConstantInt::get(i64_ty_, v.size),
-                         llvm::ConstantInt::get(i64_ty_, v.align),
-                         llvm::ConstantInt::get(i64_ty_, n),
-                         names_arr, lens_arr, offs_arr, muts_arr, subs_arr});
-                    return make_lang_val(st_sh, st_off);
+                    return register_const_entry(sid, v.size, v.align, false, nullptr, std::move(spec));
                 }
             },
             av.data);
+    }
+
+    llvm::Value* lower_value(const Ast::AstValue& av) {
+        return emit_load_const(intern_const_value(av));
+    }
+
+    void finalize_const_table_and_emit_init() {
+        const size_t k = const_entries_.size();
+        auto* shapes_arr_ty = llvm::ArrayType::get(i64_ty_, k > 0 ? k : 1);
+        auto* final_shapes = new llvm::GlobalVariable(
+            mod_, shapes_arr_ty, false, llvm::GlobalValue::InternalLinkage,
+            llvm::Constant::getNullValue(shapes_arr_ty), ".lang_const_shapes");
+        final_shapes->setAlignment(llvm::Align(8));
+        const_shapes_gv_->replaceAllUsesWith(final_shapes);
+        const_shapes_gv_->eraseFromParent();
+        const_shapes_gv_ = final_shapes;
+
+        const uint64_t data_len = const_data_size_ > 0 ? const_data_size_ : 1;
+        auto* data_arr_ty = llvm::ArrayType::get(i8_ty_, data_len);
+        auto* final_data = new llvm::GlobalVariable(
+            mod_, data_arr_ty, false, llvm::GlobalValue::InternalLinkage,
+            llvm::Constant::getNullValue(data_arr_ty), ".lang_const_data");
+        final_data->setAlignment(llvm::Align(const_data_max_align_));
+        const_data_gv_->replaceAllUsesWith(final_data);
+        const_data_gv_->eraseFromParent();
+        const_data_gv_ = final_data;
+
+        ConstInitScopeGuard guard(*this, const_init_fn_);
+        if (k == 0) {
+            builder_.CreateRetVoid();
+            return;
+        }
+
+        llvm::Value* cached_sym_sh = nullptr;
+        llvm::Value* cached_proto_sh = nullptr;
+        llvm::Value* cached_meta_sh = nullptr;
+        llvm::Value* cached_ptr_sh = nullptr;
+        llvm::Value* cached_unit_sh = nullptr;
+
+        auto get_sym_sh = [&]() {
+            if (!cached_sym_sh) {
+                cached_sym_sh = builder_.CreateCall(rt_fn("lang_rt_shape_symbol", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+            }
+            return cached_sym_sh;
+        };
+        auto get_proto_sh = [&]() {
+            if (!cached_proto_sh) {
+                cached_proto_sh = builder_.CreateCall(rt_fn("lang_rt_shape_proto", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+            }
+            return cached_proto_sh;
+        };
+        auto get_meta_sh = [&]() {
+            if (!cached_meta_sh) {
+                cached_meta_sh = builder_.CreateCall(rt_fn("lang_rt_shape_meta", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+            }
+            return cached_meta_sh;
+        };
+        auto get_ptr_sh = [&]() {
+            if (!cached_ptr_sh) {
+                cached_ptr_sh = builder_.CreateCall(rt_fn("lang_rt_shape_pointer", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+            }
+            return cached_ptr_sh;
+        };
+        auto get_unit_sh = [&]() {
+            if (!cached_unit_sh) {
+                cached_unit_sh = builder_.CreateCall(rt_fn("lang_rt_shape_unit", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+            }
+            return cached_unit_sh;
+        };
+
+        auto store_shape = [&](uint32_t cid, llvm::Value* sh) {
+            llvm::Value* p = builder_.CreateInBoundsGEP(
+                i64_ty_, const_shapes_gv_, llvm::ConstantInt::get(i64_ty_, cid));
+            builder_.CreateStore(sh, p);
+        };
+        auto data_slot_ptr = [&](uint64_t off) -> llvm::Value* {
+            return builder_.CreateInBoundsGEP(
+                i8_ty_, const_data_gv_, llvm::ConstantInt::get(i64_ty_, off));
+        };
+
+        for (const ConstEntry& e : const_entries_) {
+            std::visit(
+                [&](const auto& sp) {
+                    using T = std::decay_t<decltype(sp)>;
+                    if constexpr (std::is_same_v<T, ConstRawSpec>) {
+                        llvm::Value* sh = nullptr;
+                        if (sp.size == 0 && sp.align == 1) sh = get_unit_sh();
+                        else if (sp.size == 1 && sp.align == 1) sh = emit_shape_for_raw_width(1);
+                        else if (sp.size == 2 && sp.align == 2) sh = emit_shape_for_raw_width(2);
+                        else if (sp.size == 4 && sp.align == 4) sh = emit_shape_for_raw_width(4);
+                        else if (sp.size == 8 && sp.align == 8) sh = emit_shape_for_raw_width(8);
+                        else {
+                            sh = builder_.CreateCall(
+                                rt_fn("lang_rt_shape_leaf", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
+                                {rt_ctx_arg_, llvm::ConstantInt::get(i64_ty_, sp.size),
+                                 llvm::ConstantInt::get(i64_ty_, sp.align)});
+                        }
+                        store_shape(e.id, sh);
+                    } else if constexpr (std::is_same_v<T, ConstSymSpec>) {
+                        llvm::Value* str_ptr = emit_bytes_global(
+                            reinterpret_cast<const uint8_t*>(sp.name.data()), sp.name.size(), ".sym");
+                        llvm::Value* sym_id = builder_.CreateCall(
+                            rt_fn("lang_rt_intern_sym", i32_ty_, {ptr_ty_, ptr_ty_, i64_ty_}),
+                            {rt_ctx_arg_, str_ptr, llvm::ConstantInt::get(i64_ty_, sp.name.size())});
+                        builder_.CreateStore(sym_id, data_slot_ptr(e.data_off));
+                        store_shape(e.id, get_sym_sh());
+                    } else if constexpr (std::is_same_v<T, ConstShapeSpec>) {
+                        llvm::Value* target_sh = lower_shape(sp.shape);
+                        llvm::Value* base = data_slot_ptr(e.data_off);
+                        builder_.CreateStore(target_sh, base);
+                        builder_.CreateStore(
+                            get_meta_sh(),
+                            builder_.CreateInBoundsGEP(i8_ty_, base, llvm::ConstantInt::get(i64_ty_, 8)));
+                        builder_.CreateStore(
+                            llvm::ConstantInt::get(i64_ty_, 0),
+                            builder_.CreateInBoundsGEP(i8_ty_, base, llvm::ConstantInt::get(i64_ty_, 16)));
+                        store_shape(e.id, get_ptr_sh());
+                    } else if constexpr (std::is_same_v<T, ConstProtoSpec>) {
+                        llvm::Value* name_ptr = emit_cstr_global(
+                            std::string_view(sp.fn->getName().data(), sp.fn->getName().size()), ".pname");
+                        llvm::Value* paddr = builder_.CreateCall(
+                            rt_fn("lang_rt_register_aot_proto", i64_ty_, {ptr_ty_, ptr_ty_, ptr_ty_}),
+                            {rt_ctx_arg_, name_ptr, sp.fn});
+                        builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
+                        store_shape(e.id, get_proto_sh());
+                    } else if constexpr (std::is_same_v<T, ConstRuntimeIntrSpec>) {
+                        llvm::Value* paddr = builder_.CreateCall(
+                            rt_fn("lang_rt_make_runtime_intrinsic", i64_ty_, {ptr_ty_, i8_ty_}),
+                            {rt_ctx_arg_, llvm::ConstantInt::get(i8_ty_, static_cast<uint8_t>(sp.op))});
+                        builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
+                        store_shape(e.id, get_proto_sh());
+                    } else if constexpr (std::is_same_v<T, ConstFfiExternSpec>) {
+                        llvm::Value* lib_ptr = emit_bytes_global(
+                            reinterpret_cast<const uint8_t*>(sp.lib.data()), sp.lib.size(), ".flib");
+                        llvm::Value* sym_ptr = emit_bytes_global(
+                            reinterpret_cast<const uint8_t*>(sp.sym.data()), sp.sym.size(), ".fsym");
+                        llvm::Value* cc_ptr = emit_bytes_global(
+                            reinterpret_cast<const uint8_t*>(sp.cc.data()), sp.cc.size(), ".fcc");
+                        llvm::Value* args_sh = lower_shape(sp.args);
+                        llvm::Value* ret_sh = lower_shape(sp.ret);
+                        llvm::Value* paddr = builder_.CreateCall(
+                            rt_fn(
+                                "lang_rt_make_ffi_extern",
+                                i64_ty_,
+                                {ptr_ty_, ptr_ty_, i64_ty_, ptr_ty_, i64_ty_, i64_ty_, i64_ty_, ptr_ty_, i64_ty_}),
+                            {rt_ctx_arg_,
+                             lib_ptr, llvm::ConstantInt::get(i64_ty_, sp.lib.size()),
+                             sym_ptr, llvm::ConstantInt::get(i64_ty_, sp.sym.size()),
+                             args_sh, ret_sh,
+                             cc_ptr, llvm::ConstantInt::get(i64_ty_, sp.cc.size())});
+                        builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
+                        store_shape(e.id, get_proto_sh());
+                    } else if constexpr (std::is_same_v<T, ConstFfiBindPtrSpec>) {
+                        llvm::Value* slot_ptr = emit_bytes_global(
+                            reinterpret_cast<const uint8_t*>(sp.fn_slot.data()), sp.fn_slot.size(), ".fslot");
+                        llvm::Value* cc_ptr = emit_bytes_global(
+                            reinterpret_cast<const uint8_t*>(sp.cc.data()), sp.cc.size(), ".fcc");
+                        llvm::Value* args_sh = lower_shape(sp.args);
+                        llvm::Value* ret_sh = lower_shape(sp.ret);
+                        llvm::Value* paddr = builder_.CreateCall(
+                            rt_fn(
+                                "lang_rt_make_ffi_bind_ptr",
+                                i64_ty_,
+                                {ptr_ty_, ptr_ty_, i64_ty_, i64_ty_, i64_ty_, ptr_ty_, i64_ty_}),
+                            {rt_ctx_arg_,
+                             slot_ptr, llvm::ConstantInt::get(i64_ty_, sp.fn_slot.size()),
+                             args_sh, ret_sh,
+                             cc_ptr, llvm::ConstantInt::get(i64_ty_, sp.cc.size())});
+                        builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
+                        store_shape(e.id, get_proto_sh());
+                    } else if constexpr (std::is_same_v<T, ConstStructSpec>) {
+                        const uint64_t n = static_cast<uint64_t>(sp.fields.size());
+                        if (sp.size > 0) {
+                            builder_.CreateMemSet(
+                                data_slot_ptr(e.data_off),
+                                llvm::ConstantInt::get(i8_ty_, 0),
+                                llvm::ConstantInt::get(i64_ty_, sp.size),
+                                llvm::MaybeAlign(static_cast<unsigned>(sp.align ? sp.align : 1)));
+                        }
+                        if (n == 0) {
+                            llvm::Value* sh = (sp.size == 0 && sp.align == 1)
+                                ? get_unit_sh()
+                                : builder_.CreateCall(
+                                      rt_fn("lang_rt_shape_leaf", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
+                                      {rt_ctx_arg_, llvm::ConstantInt::get(i64_ty_, sp.size),
+                                       llvm::ConstantInt::get(i64_ty_, sp.align)});
+                            store_shape(e.id, sh);
+                            return;
+                        }
+
+                        auto* names_ty = llvm::ArrayType::get(ptr_ty_, n);
+                        auto* u64s_ty = llvm::ArrayType::get(i64_ty_, n);
+                        auto* muts_ty = llvm::ArrayType::get(i8_ty_, n);
+
+                        llvm::AllocaInst* names_arr = create_entry_alloca(names_ty, "st.names");
+                        llvm::AllocaInst* lens_arr = create_entry_alloca(u64s_ty, "st.lens");
+                        llvm::AllocaInst* offs_arr = create_entry_alloca(u64s_ty, "st.offs");
+                        llvm::AllocaInst* muts_arr = create_entry_alloca(muts_ty, "st.muts");
+                        llvm::AllocaInst* subs_arr = create_entry_alloca(u64s_ty, "st.subs");
+
+                        llvm::Value* zero = llvm::ConstantInt::get(i64_ty_, 0);
+                        for (uint64_t i = 0; i < n; ++i) {
+                            const auto& f = sp.fields[static_cast<size_t>(i)];
+                            const ConstEntry& child = const_entries_[f.child_id];
+                            llvm::Value* idx = llvm::ConstantInt::get(i64_ty_, i);
+                            llvm::Value* fn_ptr = emit_bytes_global(
+                                reinterpret_cast<const uint8_t*>(f.name.data()), f.name.size(), ".fname");
+                            llvm::Value* child_sh = builder_.CreateLoad(
+                                i64_ty_,
+                                builder_.CreateInBoundsGEP(
+                                    i64_ty_, const_shapes_gv_, llvm::ConstantInt::get(i64_ty_, f.child_id)));
+
+                            if (child.size > 0) {
+                                llvm::Value* dst_ptr = data_slot_ptr(e.data_off + f.offset);
+                                llvm::Value* src_ptr = child.is_rodata
+                                    ? child.rodata_ptr
+                                    : data_slot_ptr(child.data_off);
+                                builder_.CreateMemCpy(
+                                    dst_ptr, llvm::MaybeAlign(1), src_ptr, llvm::MaybeAlign(1),
+                                    llvm::ConstantInt::get(i64_ty_, child.size));
+                            }
+
+                            builder_.CreateStore(fn_ptr, builder_.CreateInBoundsGEP(names_ty, names_arr, {zero, idx}));
+                            builder_.CreateStore(
+                                llvm::ConstantInt::get(i64_ty_, f.name.size()),
+                                builder_.CreateInBoundsGEP(u64s_ty, lens_arr, {zero, idx}));
+                            builder_.CreateStore(
+                                llvm::ConstantInt::get(i64_ty_, f.offset),
+                                builder_.CreateInBoundsGEP(u64s_ty, offs_arr, {zero, idx}));
+                            builder_.CreateStore(
+                                llvm::ConstantInt::get(i8_ty_, f.mutability),
+                                builder_.CreateInBoundsGEP(muts_ty, muts_arr, {zero, idx}));
+                            builder_.CreateStore(child_sh, builder_.CreateInBoundsGEP(u64s_ty, subs_arr, {zero, idx}));
+                        }
+
+                        llvm::Value* st_sh = builder_.CreateCall(
+                            rt_fn(
+                                "lang_rt_make_shape_struct",
+                                i64_ty_,
+                                {ptr_ty_, i64_ty_, i64_ty_, i64_ty_, ptr_ty_, ptr_ty_, ptr_ty_, ptr_ty_, ptr_ty_}),
+                            {rt_ctx_arg_,
+                             llvm::ConstantInt::get(i64_ty_, sp.size),
+                             llvm::ConstantInt::get(i64_ty_, sp.align),
+                             llvm::ConstantInt::get(i64_ty_, n),
+                             names_arr, lens_arr, offs_arr, muts_arr, subs_arr});
+                        store_shape(e.id, st_sh);
+                    }
+                },
+                e.spec);
+        }
+
+        builder_.CreateRetVoid();
     }
 
     llvm::Value* lower_builtin(const Ast::BuiltinExpr& b) {
@@ -1005,6 +1456,21 @@ private:
     llvm::Value* sub_brk_slot_ = nullptr;
     llvm::Value* entry_mark_ = nullptr;
     uint64_t proto_counter_ = 0;
+    uint64_t next_struct_id_ = 1;
+    uint64_t const_data_size_ = 0;
+    uint64_t const_data_max_align_ = 8;
+    llvm::GlobalVariable* const_ctx_gv_ = nullptr;
+    llvm::GlobalVariable* const_shapes_gv_ = nullptr;
+    llvm::GlobalVariable* const_data_gv_ = nullptr;
+    llvm::Function* const_init_fn_ = nullptr;
+    std::vector<ConstEntry> const_entries_;
+    std::unordered_map<uint64_t, uint32_t> const_id_by_struct_id_;
+    std::unordered_map<const Ast::Expr*, uint64_t> expr_ptr_id_;
+    std::unordered_map<std::string, uint64_t> intern_key_id_;
+    std::unordered_map<uint64_t, llvm::Function*> ast_proto_fn_cache_;
+    std::unordered_map<std::string, llvm::Function*> intrinsic_fn_cache_;
+    std::unordered_map<std::string, llvm::GlobalVariable*> bytes_global_cache_;
+    std::unordered_map<std::string, llvm::GlobalVariable*> cstr_global_cache_;
 };
 
 void run_opt_pipeline(llvm::Module& mod, llvm::TargetMachine* tm, uint8_t opt_level) {
