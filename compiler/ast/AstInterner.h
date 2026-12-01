@@ -1,11 +1,13 @@
 #pragma once
 
 #include "Ast.h"
+#include "../utility/SymbolPool.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -157,5 +159,81 @@ private:
     std::vector<AstShape> shapes_;
     std::unordered_map<std::string, int32_t> id_by_key_;
 };
+
+// Canonical collision-free key for AstIntrinsicSpec, shared by StaticAnalysis and LlvmBackend.
+inline std::string intrinsic_spec_key(const AstIntrinsicSpec& spec, Utility::SymbolPool& symbols) {
+    return std::visit(
+        [&](const auto& op) -> std::string {
+            using T = std::decay_t<decltype(op)>;
+            if constexpr (std::is_same_v<T, AstIntBinOp>) {
+                return "IB:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":" +
+                       std::to_string(symbols.intern(op.lhs)) + ":" + std::to_string(symbols.intern(op.rhs));
+            } else if constexpr (std::is_same_v<T, AstIntUnaryOp>) {
+                return "IU:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":" +
+                       std::to_string(symbols.intern(op.src));
+            } else if constexpr (std::is_same_v<T, AstFloatBinOp>) {
+                return "FB:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":" +
+                       std::to_string(symbols.intern(op.lhs)) + ":" + std::to_string(symbols.intern(op.rhs));
+            } else if constexpr (std::is_same_v<T, AstCastOp>) {
+                return "CA:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" +
+                       std::to_string(op.from_width) + ":" + std::to_string(op.to_width) + ":" +
+                       std::to_string(symbols.intern(op.src));
+            } else if constexpr (std::is_same_v<T, AstCmpOp>) {
+                return "CM:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":" +
+                       std::to_string(symbols.intern(op.lhs)) + ":" + std::to_string(symbols.intern(op.rhs));
+            } else if constexpr (std::is_same_v<T, AstRuntimeOp>) {
+                return "RT:" + std::to_string(static_cast<uint8_t>(op.op));
+            }
+        },
+        spec);
+}
+
+// Canonical collision-free key for AstValue, parameterized by how AstProtoVal bodies are identified
+// (e.g. pointer identity in StaticAnalysis vs. structural AST hash in LlvmBackend).
+template <typename ProtoIdFn, typename StructFieldIdFn>
+inline std::string ast_value_key(
+    const AstValue& av,
+    Utility::SymbolPool& symbols,
+    ShapeInterner& shapes,
+    ProtoIdFn&& proto_id_fn,
+    StructFieldIdFn&& struct_field_id_fn) {
+    return std::visit(
+        [&](const auto& v) -> std::string {
+            using T = std::decay_t<decltype(v)>;
+            if constexpr (std::is_same_v<T, RawBytes>) {
+                std::string k = "R:" + std::to_string(v.align) + ":" + std::to_string(v.bytes.size()) + ":";
+                k.append(reinterpret_cast<const char*>(v.bytes.data()), v.bytes.size());
+                return k;
+            } else if constexpr (std::is_same_v<T, SymbolVal>) {
+                return "S:" + std::to_string(symbols.intern(v.name));
+            } else if constexpr (std::is_same_v<T, ShapeVal>) {
+                return "H:" + std::to_string(shapes.intern(v.shape));
+            } else if constexpr (std::is_same_v<T, AstProtoVal>) {
+                return "P:" + std::to_string(proto_id_fn(v.ast));
+            } else if constexpr (std::is_same_v<T, IntrinsicVal>) {
+                return "I:" + intrinsic_spec_key(v.spec, symbols);
+            } else if constexpr (std::is_same_v<T, FfiExternVal>) {
+                return "E:" + std::to_string(symbols.intern(v.lib_name)) + ":" +
+                       std::to_string(symbols.intern(v.symbol_name)) + ":" +
+                       std::to_string(symbols.intern(v.cc)) + ":" +
+                       std::to_string(shapes.intern(v.args)) + ":" +
+                       std::to_string(shapes.intern(v.ret));
+            } else if constexpr (std::is_same_v<T, FfiBindPtrVal>) {
+                return "B:" + std::to_string(symbols.intern(v.fn_slot)) + ":" +
+                       std::to_string(symbols.intern(v.cc)) + ":" +
+                       std::to_string(shapes.intern(v.args)) + ":" +
+                       std::to_string(shapes.intern(v.ret));
+            } else if constexpr (std::is_same_v<T, StructVal>) {
+                std::string k = "T:" + std::to_string(v.size) + ":" + std::to_string(v.align) + ":" +
+                                std::to_string(v.fields.size()) + ":";
+                for (const auto& f : v.fields) {
+                    k += std::to_string(symbols.intern(f.name)) + "@" + std::to_string(f.offset) + ":" +
+                         std::to_string(f.mutability) + "=" + std::to_string(struct_field_id_fn(f.value)) + ",";
+                }
+                return k;
+            }
+        },
+        av.data);
+}
 
 } // namespace reverSilly::Lang::Ast

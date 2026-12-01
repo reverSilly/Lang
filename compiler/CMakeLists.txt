@@ -215,6 +215,9 @@ add_library(lang_compiler STATIC
     eval/CompilerCaps.cpp
     analysis/StaticAnalysis.cpp
     backend/LlvmBackend.cpp
+    backend/LlvmConstTable.cpp
+    backend/LlvmIntrinsics.cpp
+    backend/LlvmStaticFrame.cpp
     "${EMBEDDED_STUB_CPP}"
 )
 target_link_libraries(lang_compiler PUBLIC lang_runtime)
