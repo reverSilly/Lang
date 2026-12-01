@@ -328,6 +328,15 @@ std::optional<int32_t> AnalysisResult::monomorphic_block_proto(const Ast::Expr* 
     return (mit != monomorphic_blocks.end()) ? std::optional<int32_t>(mit->second) : std::nullopt;
 }
 
+std::optional<int32_t> AnalysisResult::monomorphic_branch_proto(const Ast::Expr* branch_expr, int32_t branch_idx) const {
+    auto it = id_by_expr.find(branch_expr);
+    if (it == id_by_expr.end()) return std::nullopt;
+    const auto& tbl = (branch_idx == 1) ? monomorphic_branch_then : monomorphic_branch_else;
+    if (branch_idx != 1 && branch_idx != 2) return std::nullopt;
+    auto mit = tbl.find(it->second);
+    return (mit != tbl.end()) ? std::optional<int32_t>(mit->second) : std::nullopt;
+}
+
 std::optional<std::string_view> AnalysisResult::expr_const_symbol(const Ast::Expr* expr) const {
     auto it = id_by_expr.find(expr);
     if (it == id_by_expr.end()) return std::nullopt;
@@ -350,6 +359,20 @@ std::optional<int32_t> AnalysisResult::expr_const_shape_val(const Ast::Expr* exp
     if (it == id_by_expr.end()) return std::nullopt;
     auto sit = expr_const_shape_vals.find(it->second);
     return (sit != expr_const_shape_vals.end()) ? std::optional<int32_t>(sit->second) : std::nullopt;
+}
+
+std::optional<int32_t> AnalysisResult::expr_static_frame(const Ast::Expr* expr) const {
+    auto it = id_by_expr.find(expr);
+    if (it == id_by_expr.end()) return std::nullopt;
+    auto fit = expr_static_frames.find(it->second);
+    return (fit != expr_static_frames.end()) ? std::optional<int32_t>(fit->second) : std::nullopt;
+}
+
+std::optional<std::pair<int32_t, int32_t>> AnalysisResult::expr_static_slot(const Ast::Expr* expr) const {
+    auto it = id_by_expr.find(expr);
+    if (it == id_by_expr.end()) return std::nullopt;
+    auto sit = expr_static_slots.find(it->second);
+    return (sit != expr_static_slots.end()) ? std::optional<std::pair<int32_t, int32_t>>(sit->second) : std::nullopt;
 }
 
 const Ast::AstShape* AnalysisResult::shape_layout(int32_t shape_id) const noexcept {
@@ -469,6 +492,26 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
         souffle::RamSigned e = 0, sh = 0;
         t >> e >> sh;
         res.expr_const_shape_vals.emplace(static_cast<int32_t>(e), static_cast<int32_t>(sh));
+    }
+    for (auto& t : *rel("monomorphic_branch")) {
+        souffle::RamSigned br = 0, idx = 0, p = 0;
+        t >> br >> idx >> p;
+        if (idx == 1) {
+            res.monomorphic_branch_then.emplace(static_cast<int32_t>(br), static_cast<int32_t>(p));
+        } else if (idx == 2) {
+            res.monomorphic_branch_else.emplace(static_cast<int32_t>(br), static_cast<int32_t>(p));
+        }
+    }
+    for (auto& t : *rel("expr_static_frame")) {
+        souffle::RamSigned e = 0, tf = 0;
+        t >> e >> tf;
+        res.expr_static_frames.emplace(static_cast<int32_t>(e), static_cast<int32_t>(tf));
+    }
+    for (auto& t : *rel("expr_static_slot")) {
+        souffle::RamSigned e = 0, tf = 0, sym = 0;
+        t >> e >> tf >> sym;
+        res.expr_static_slots.emplace(
+            static_cast<int32_t>(e), std::make_pair(static_cast<int32_t>(tf), static_cast<int32_t>(sym)));
     }
     for (auto& t : *rel("frame_static_slot")) {
         souffle::RamSigned f = 0, s = 0, sh = 0;

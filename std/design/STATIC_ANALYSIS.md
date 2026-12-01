@@ -97,12 +97,13 @@ Soufflé 要求所有否定（`!`）与聚合（`count`）必须满足**分层�
 - `expr_const_sym(e, sym)`：表达式 `e` 唯一且无 `unknown` 的常量 `Symbol`。
 - `expr_static_shape(e, sh)`：表达式 `e` 唯一且无 `unknown` 的静态布局 Shape。
 - `expr_const_shape_val(e, sh)`：表达式 `e`（含 `#shape(x)`）唯一指向的目标 Shape。
-- `monomorphic_eval(ev, p)` / `monomorphic_block(b, p)`：候选目标唯一（`count = 1`）且无 `unknown` 目标的调用点。
+- `monomorphic_eval(ev, p)` / `monomorphic_block(b, p)` / `monomorphic_branch(br, idx, p)`：候选目标唯一（`count = 1`）且无 `unknown` 目标的调用与分支点。
+- `expr_static_frame(e, target_f)` / `expr_static_slot(e, target_f, sym)`：静态唯一指向某帧或其固定槽位的指针表达式（驱动 1c 的直接 `alloca` 读写）。
 
 ### Stratum 3 & 4：动态键检测与 `StaticFrame`
 
 - **Stratum 3 (`frame_dynamic_field`)**：若对某帧的 `#field` 或 `#bind` 的键表达式不满足 `expr_const_sym(key_e, _)`，则标记该帧存在动态键。
-- **Stratum 4 (`static_frame` & `frame_static_slot`)**：同时满足 `!frame_escapes`、`!frame_dynamic_field`、`!frame_dynamic_alloc`、`!frame_unknown_eval`、`!frame_has_coro_or_unknown_write` 的 `#block` 帧即被证明为 `static_frame`，并导出帧内每个静态确定布局的槽位 `frame_static_slot(f, sym, sh)`。
+- **Stratum 3→4 (`frame_disqualified` 向上传递 & `static_frame`)**：汇总 5 类阻断条件（逃逸、动态键、动态 alloc、未知 eval、协程操作）并沿 `frame_parent(child_f, parent_f)` 向上传递（若子帧无法静态化而留在运行时 `FrameStack`，其父帧也必须留在运行时栈上以保证子帧 `#parent(#this)` 健全）；最终 `!frame_disqualified(f)` 的 `#block` 帧即为 `static_frame`，并导出 `frame_static_slot(f, sym, sh)`。
 
 ---
 
@@ -110,8 +111,8 @@ Soufflé 要求所有否定（`!`）与聚合（`count`）必须满足**分层�
 
 | IDB `.output` 关系 | 供 `LlvmBackend` 驱动的优化 |
 | :--- | :--- |
-| `static_frame(f)` + `frame_static_slot(f, sym, sh)` | 静态帧消除（LLVM `alloca` + `SROA`/寄存器提升） |
-| `monomorphic_eval(ev, p)` / `monomorphic_block(b, p)` | 单态 `Prototype` 去虚化、直调与内联 |
+| `static_frame(f)` + `frame_static_slot(f, sym, sh)` + `expr_static_frame/slot` | 静态帧消除（LLVM `alloca` + `SROA`/寄存器提升 + 站点直接读写） |
+| `monomorphic_eval` / `monomorphic_block` / `monomorphic_branch` | 单态 `Prototype` 去虚化、直调与内联 |
 | `expr_const_sym(e, sym)` | 常量 `#field` 静态偏移 `GEP` |
 | `expr_static_shape(e, sh)` + `expr_const_shape_val(e, sh)` | 折叠 `p_smart_bind` 与 `ops.lang` 的运行期 Shape 分发及标量去装箱 |
 

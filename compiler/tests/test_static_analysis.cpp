@@ -300,7 +300,87 @@ void test_shape_interner_unification_and_layout() {
     assert(v_layout != nullptr && v_layout->size == 16 && v_layout->align == 8 && v_layout->fields.size() == 2);
 }
 
+
+void test_branch_static_slot_and_parent_disqualification() {
+    using K = Ast::BuiltinKind;
+
+    // 1. Indirect monomorphic #branch + expr_static_frame + expr_static_slot:
+    //   #block(^(
+    //     #bind(then_fn, #allocate_val(^( raw8(1) ), F)) ;
+    //     #bind(else_fn, #allocate_val(^( raw8(2) ), F)) ;
+    //     #bind(x, #allocate_val(raw8(10), F)) ;
+    //     #branch(raw1(1), #deref(#field(#this, then_fn)), #deref(#field(#this, else_fn))) ;
+    //     #break(#deref(#field(#this, x)))
+    //   ), F)
+    auto then_p = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(1)}));
+    auto else_p = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(2)}));
+    auto this_expr = Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{});
+    auto x_field = Ast::make_expr<Ast::BuiltinExpr>(
+        K::Field, std::vector<Ast::ExprPtr>{this_expr, Ast::make_symbol_expr("x")});
+    auto br_expr = Ast::make_expr<Ast::BuiltinExpr>(
+        K::Branch, std::vector<Ast::ExprPtr>{
+            make_raw1(1),
+            Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{make_this_field("then_fn")}),
+            Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{make_this_field("else_fn")}),
+        });
+    auto br_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind_val("then_fn", then_p),
+        make_bind_val("else_fn", else_p),
+        make_bind_val("x", make_raw8(10)),
+        br_expr,
+        Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{x_field}),
+        }),
+    });
+    auto br_blk = Ast::make_expr<Ast::BuiltinExpr>(
+        K::Block, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{br_body})),
+            make_raw1(0),
+        });
+
+    // 2. Parent frame disqualification: outer #block contains an escaping inner #block
+    //    Because inner #block must live on Runtime FrameStack, outer #block must ALSO be disqualified!
+    auto inner_esc_body = Ast::make_expr<Ast::BuiltinExpr>(
+        K::Break, std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{})});
+    auto inner_esc_blk = Ast::make_expr<Ast::BuiltinExpr>(
+        K::Block, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{inner_esc_body})),
+            make_raw1(0),
+        });
+    auto outer_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind_val("outer_v", make_raw8(99)),
+        inner_esc_blk,
+        Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw8(0)}),
+    });
+    auto outer_blk = Ast::make_expr<Ast::BuiltinExpr>(
+        K::Block, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{outer_body})),
+            make_raw1(0),
+        });
+
+    auto root = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{br_blk, outer_blk});
+    auto res = Analysis::analyze_ast(root);
+    if (!res.available) return;
+
+    assert(res.is_static_frame(br_blk.get()));
+    auto br_t = res.monomorphic_branch_proto(br_expr.get(), 1);
+    auto br_e = res.monomorphic_branch_proto(br_expr.get(), 2);
+    assert(br_t.has_value() && br_e.has_value() && *br_t != *br_e);
+
+    int32_t br_blk_id = res.id_by_expr.at(br_blk.get());
+    assert(res.expr_static_frame(this_expr.get()) == br_blk_id);
+    auto slot_info = res.expr_static_slot(x_field.get());
+    assert(slot_info.has_value());
+    assert(slot_info->first == br_blk_id);
+    assert(res.symbols.name(static_cast<Utility::SymbolId>(slot_info->second)) == "x");
+
+    // Transitive disqualification: inner_esc_blk escapes -> outer_blk must NOT be a StaticFrame!
+    assert(!res.is_static_frame(inner_esc_blk.get()));
+    assert(!res.is_static_frame(outer_blk.get()));
+}
+
 int main() {
+    test_branch_static_slot_and_parent_disqualification();
     test_shape_interner_unification_and_layout();
     test_fact_extractor_and_static_frame();
     test_escaping_frame_and_dynamic_field_rejected();

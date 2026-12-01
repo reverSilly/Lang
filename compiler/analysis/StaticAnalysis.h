@@ -85,19 +85,26 @@ struct AnalysisResult {
     std::vector<const Ast::AstValue*> proto_val_by_id;
 
     std::unordered_set<int32_t> static_frames;
-    std::unordered_map<int32_t, int32_t> monomorphic_evals;      // expr_id -> proto_id
-    std::unordered_map<int32_t, int32_t> monomorphic_blocks;     // expr_id -> proto_id
-    std::unordered_map<int32_t, int32_t> expr_const_syms;        // expr_id -> sym_id
-    std::unordered_map<int32_t, int32_t> expr_static_shapes;     // expr_id -> shape_id
-    std::unordered_map<int32_t, int32_t> expr_const_shape_vals;  // expr_id -> shape_id
+    std::unordered_map<int32_t, int32_t> monomorphic_evals;       // expr_id -> proto_id
+    std::unordered_map<int32_t, int32_t> monomorphic_blocks;      // expr_id -> proto_id
+    std::unordered_map<int32_t, int32_t> monomorphic_branch_then; // branch_expr_id -> proto_id (arg 1)
+    std::unordered_map<int32_t, int32_t> monomorphic_branch_else; // branch_expr_id -> proto_id (arg 2)
+    std::unordered_map<int32_t, int32_t> expr_const_syms;         // expr_id -> sym_id
+    std::unordered_map<int32_t, int32_t> expr_static_shapes;      // expr_id -> shape_id
+    std::unordered_map<int32_t, int32_t> expr_const_shape_vals;   // expr_id -> shape_id
+    std::unordered_map<int32_t, int32_t> expr_static_frames;      // expr_id -> target_frame_id
+    std::unordered_map<int32_t, std::pair<int32_t, int32_t>> expr_static_slots; // expr_id -> (target_frame_id, sym_id)
     std::unordered_map<int32_t, std::vector<std::pair<int32_t, int32_t>>> frame_static_slots; // frame -> [(sym_id, shape_id)]
 
     bool is_static_frame(const Ast::Expr* block_expr) const;
     std::optional<int32_t> monomorphic_eval_proto(const Ast::Expr* eval_expr) const;
     std::optional<int32_t> monomorphic_block_proto(const Ast::Expr* block_expr) const;
+    std::optional<int32_t> monomorphic_branch_proto(const Ast::Expr* branch_expr, int32_t branch_idx) const;
     std::optional<std::string_view> expr_const_symbol(const Ast::Expr* expr) const;
     std::optional<int32_t> expr_static_shape(const Ast::Expr* expr) const;
     std::optional<int32_t> expr_const_shape_val(const Ast::Expr* expr) const;
+    std::optional<int32_t> expr_static_frame(const Ast::Expr* expr) const;
+    std::optional<std::pair<int32_t, int32_t>> expr_static_slot(const Ast::Expr* expr) const;
     const Ast::AstShape* shape_layout(int32_t shape_id) const noexcept;
 
     // Formats concise inline annotations suitable for Ast::AstPrintOptions::annotate_expr.
