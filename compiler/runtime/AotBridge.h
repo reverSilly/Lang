@@ -100,6 +100,8 @@ reverSilly::Lang::Runtime::Value lang_rt_eval_proto(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value proto_val, uint8_t* out_is_break);
 reverSilly::Lang::Runtime::Value lang_rt_block(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value proto_val, uint8_t is_mut);
+reverSilly::Lang::Runtime::Value lang_rt_block_fn(
+    LangRtCtx* ctx, LangAotProtoFn fn, uint8_t is_mut);
 
 reverSilly::Lang::Runtime::Value lang_rt_destroy(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value handle_val);

@@ -360,6 +360,34 @@ Value lang_rt_block(LangRtCtx* ctx, Value proto_val, uint8_t is_mut) {
     }
 }
 
+Value lang_rt_block_fn(LangRtCtx* ctx, LangAotProtoFn fn, uint8_t is_mut) {
+    const uint64_t m = ctx->rt.mark();
+    ConstructingFrame* parent_frame = ctx->rt.current_frame();
+    ConstructingFrame* child_frame = ctx->rt.active_coro->push_frame();
+    FrameSlot* slot = nullptr;
+    try {
+        uint8_t is_break = 0;
+        Value out = fn(ctx, &is_break);
+        if (is_break != 0) {
+            ctx->rt.active_coro->pop_frame();
+            slot = ctx->rt.allocate_val(out, is_mut != 0);
+        } else {
+            slot = child_frame->close_into(*parent_frame, ctx->rt.shapes, is_mut != 0);
+            ctx->rt.active_coro->pop_frame();
+        }
+    } catch (const std::exception& ex) {
+        ctx->rt.active_coro->pop_frame();
+        ctx->rt.reset(m);
+        fatal_error(ex.what());
+    } catch (...) {
+        ctx->rt.active_coro->pop_frame();
+        ctx->rt.reset(m);
+        fatal_error("lang_rt_block_fn: unknown exception");
+    }
+    ctx->rt.reset(m);
+    return ctx->rt.make_pointer(slot->pointer());
+}
+
 Value lang_rt_destroy(LangRtCtx* ctx, Value handle_val) {
     expect_shape(ctx, handle_val, ctx->rt.shapes.handle_shape, "#destroy: argument must be a Handle");
     const uint64_t h = read_pod<uint64_t>(ctx, handle_val, "lang_rt_destroy");

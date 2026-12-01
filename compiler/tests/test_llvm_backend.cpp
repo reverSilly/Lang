@@ -1,4 +1,5 @@
 #include "../backend/LlvmBackend.h"
+#include "../analysis/StaticAnalysis.h"
 #include "../eval/Capabilities.h"
 #include "../eval/Evaluator.h"
 #include "../runtime/Runtime.h"
@@ -106,7 +107,12 @@ static void test_cpp_api() {
     assert(hybrid_str.find("@lang_rt_make_ffi_extern") != std::string::npos);
     assert(hybrid_str.find("br i1") != std::string::npos);
     assert(hybrid_str.find("@lang_rt_block") != std::string::npos);
-    assert(hybrid_str.find("@lang_rt_eval_proto") != std::string::npos);
+    if (Analysis::static_analysis_available()) {
+        assert(hybrid_str.find("call %LangVal @lang_rt_eval_proto") == std::string::npos);
+        assert(hybrid_str.find("@lang_rt_block_fn") != std::string::npos);
+    } else {
+        assert(hybrid_str.find("@lang_rt_eval_proto") != std::string::npos);
+    }
 
     // 3. Emit relocatable object file (.o) at O0 and O2
     for (uint8_t lvl : {uint8_t{0}, uint8_t{2}}) {
@@ -244,7 +250,101 @@ static void test_capabilities_llvm_emit() {
     (void)ev.eval_proto_sync(destroy_arena_p);
 }
 
+
+static void test_monomorphic_direct_calls_ir() {
+    if (!Backend::llvm_backend_available() || !Analysis::static_analysis_available()) {
+        return;
+    }
+    using K = Ast::BuiltinKind;
+    auto make_raw1 = [](uint8_t v) {
+        return Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::RawBytes{1, {v}}));
+    };
+    auto make_raw8 = [](uint64_t v) {
+        Ast::RawBytes rb{8, std::vector<uint8_t>(8)};
+        std::memcpy(rb.bytes.data(), &v, 8);
+        return Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(std::move(rb)));
+    };
+    auto make_bind = [&](std::string name, Ast::ExprPtr val) {
+        auto alloc = Ast::make_expr<Ast::BuiltinExpr>(
+            K::AllocateVal, std::vector<Ast::ExprPtr>{std::move(val), make_raw1(0)});
+        return Ast::make_expr<Ast::BuiltinExpr>(
+            K::Bind, std::vector<Ast::ExprPtr>{Ast::make_symbol_expr(std::move(name)), std::move(alloc)});
+    };
+    auto make_field = [&](std::string name) {
+        return Ast::make_expr<Ast::BuiltinExpr>(
+            K::Field, std::vector<Ast::ExprPtr>{
+                Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{}),
+                Ast::make_symbol_expr(std::move(name)),
+            });
+    };
+
+    // Indirect monomorphic #evaluate, #branch, and #block:
+    //   #bind(fn_p, ^( raw8(10) )) ;
+    //   #bind(t_p,  ^( raw8(20) )) ;
+    //   #bind(e_p,  ^( raw8(30) )) ;
+    //   #evaluate(#deref(#field(#this, fn_p))) ;
+    //   #branch(raw1(1), #deref(#field(#this, t_p)), #deref(#field(#this, e_p))) ;
+    //   #block(^( #break(raw8(42)) ), F)
+    auto ev = Ast::make_expr<Ast::BuiltinExpr>(
+        K::Evaluate, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{make_field("fn_p")}),
+        });
+    auto br = Ast::make_expr<Ast::BuiltinExpr>(
+        K::Branch, std::vector<Ast::ExprPtr>{
+            make_raw1(1),
+            Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{make_field("t_p")}),
+            Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{make_field("e_p")}),
+        });
+    auto blk_body = Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw8(42)});
+    auto blk = Ast::make_expr<Ast::BuiltinExpr>(
+        K::Block, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{blk_body})),
+            make_raw1(0),
+        });
+    auto root = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind("fn_p", Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(10)}))),
+        make_bind("t_p",  Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(20)}))),
+        make_bind("e_p",  Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(30)}))),
+        ev,
+        br,
+        blk,
+    });
+
+    Backend::LlvmEmitOptions opts;
+    opts.kind = Backend::LlvmEmitKind::Ir;
+    opts.opt_level = 2;
+    Backend::LlvmEmitResult res = Backend::emit_llvm(root, opts);
+    assert(res.format == "llvm_ir");
+    std::string ir(reinterpret_cast<const char*>(res.bytes.data()), res.bytes.size());
+    // Must NOT emit dynamic prototype dispatch or CoroEntry block dispatch!
+    assert(ir.find("call %LangVal @lang_rt_eval_proto") == std::string::npos);
+    assert(ir.find("call %LangVal @lang_rt_block(") == std::string::npos);
+    assert(ir.find("@lang_rt_block_fn") != std::string::npos);
+
+    // Self-recursive monomorphic #evaluate (regression test for forward-declaration caching):
+    //   #bind(rec, ^( #branch(raw1(0), #deref(#field(#this, rec)), ^( raw8(7) )) )) ;
+    //   #evaluate(#deref(#field(#this, rec)))
+    auto rec_body = Ast::make_expr<Ast::BuiltinExpr>(
+        K::Branch, std::vector<Ast::ExprPtr>{
+            make_raw1(0),
+            Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{make_field("rec")}),
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(7)})),
+        });
+    auto rec_root = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind("rec", Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{rec_body}))),
+        Ast::make_expr<Ast::BuiltinExpr>(
+            K::Evaluate, std::vector<Ast::ExprPtr>{
+                Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{make_field("rec")}),
+            }),
+    });
+    Backend::LlvmEmitResult rec_res = Backend::emit_llvm(rec_root, opts);
+    assert(rec_res.format == "llvm_ir");
+    std::string rec_ir(reinterpret_cast<const char*>(rec_res.bytes.data()), rec_res.bytes.size());
+    assert(rec_ir.find("call %LangVal @lang_rt_eval_proto") == std::string::npos);
+}
+
 int main() {
+    test_monomorphic_direct_calls_ir();
     test_cpp_api();
     test_capabilities_llvm_emit();
     if (!Backend::llvm_backend_available()) {
