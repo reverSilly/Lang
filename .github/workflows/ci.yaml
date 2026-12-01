@@ -43,8 +43,9 @@ jobs:
           set -e
           echo "test_pack_exe exit code: $rc"
           test "$rc" -eq 42
+
   build-and-test-llvm:
-    name: Linux (GCC / C++23 + LLVM 18)
+    name: Linux (GCC / C++23 + LLVM 18 + Soufflé 2.5)
     runs-on: ubuntu-24.04
 
     steps:
@@ -56,19 +57,28 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y g++-14 libffi-dev pkg-config llvm-18-dev
 
-      - name: Configure CMake (LLVM ON)
+      - name: Install Soufflé 2.5
+        run: |
+          curl -fsSL -o /tmp/souffle.deb \
+            https://github.com/souffle-lang/souffle/releases/download/2.5/x86_64-ubuntu-2404-souffle-2.5-Linux.deb
+          sudo apt-get install -y /tmp/souffle.deb
+          rm -f /tmp/souffle.deb
+          souffle --version
+
+      - name: Configure CMake (LLVM + Soufflé ON)
         run: >
           cmake -S compiler -B build
           -DCMAKE_BUILD_TYPE=RelWithDebInfo
           -DCMAKE_CXX_COMPILER=g++-14
           -DLANG_ENABLE_LLVM=ON
+          -DLANG_ENABLE_SOUFFLE=ON
 
       - name: Build compiler and tests
         run: cmake --build build -j
 
       - name: Run C++ unit tests and Layer 1 regression suite
         run: ctest --test-dir build --output-on-failure
-        
+
       - name: Run LLVM AOT end-to-end tests (test_literals & test_pack_exe)
         run: |
           ./build/lang lib/std/start.lang lib/std/build_llvm.lang tests/layer1/test_literals.lang ./build/test_literals.o
