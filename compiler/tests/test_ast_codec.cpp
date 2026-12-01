@@ -99,9 +99,6 @@ bool eq_value(const AstValue& a, const AstValue& b) {
 bool eq_expr(const ExprPtr& a, const ExprPtr& b) {
     if (!a || !b) return !a && !b;
     if (a->node.index() != b->node.index()) return false;
-    if (auto* x = std::get_if<WordExpr>(&a->node)) {
-        return x->text == std::get<WordExpr>(b->node).text;
-    }
     if (auto* x = std::get_if<BuiltinExpr>(&a->node)) {
         const auto& y = std::get<BuiltinExpr>(b->node);
         if (x->kind != y.kind || x->args.size() != y.args.size()) return false;
@@ -149,7 +146,7 @@ void test_all_variants_roundtrip() {
 
     ExprPtr inner_body = make_expr<BuiltinExpr>(
         BuiltinKind::Break,
-        std::vector<ExprPtr>{make_expr<WordExpr>("inner_result")});
+        std::vector<ExprPtr>{make_symbol_expr("inner_result")});
 
     StructVal nested_struct{
         16, 8,
@@ -159,7 +156,7 @@ void test_all_variants_roundtrip() {
         }};
 
     std::vector<ExprPtr> items;
-    items.push_back(make_expr<WordExpr>("alpha"));
+    items.push_back(make_symbol_expr("alpha"));
     items.push_back(make_expr<BuiltinExpr>(BuiltinKind::This, std::vector<ExprPtr>{}));
     items.push_back(make_expr<ValueExpr>(AstValue{RawBytes{1, {1, 2, 3, 0, 255}}}));
     items.push_back(make_expr<ValueExpr>(AstValue{SymbolVal{"my_sym"}}));
@@ -191,7 +188,7 @@ void test_dag_sharing_preserved() {
         BuiltinKind::Field,
         std::vector<ExprPtr>{
             make_expr<BuiltinExpr>(BuiltinKind::This, std::vector<ExprPtr>{}),
-            make_expr<WordExpr>("shared_slot"),
+            make_symbol_expr("shared_slot"),
         });
 
     ExprPtr proto_holder = make_expr<ValueExpr>(AstValue{AstProtoVal{shared_leaf}});
@@ -222,7 +219,7 @@ void test_error_cases() {
     std::vector<uint8_t> empty;
     expect_throws([&] { (void)deserialize(empty); }, "empty bytes");
 
-    ExprPtr simple = make_expr<WordExpr>("ok");
+    ExprPtr simple = make_symbol_expr("ok");
     std::vector<uint8_t> valid = serialize(simple);
 
     // Bad magic

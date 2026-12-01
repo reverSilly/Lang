@@ -109,7 +109,7 @@ Runtime::Value build_ast_module(Runtime::RuntimeContext& rt) {
         {"word", native_proto(rt, "capabilities.ast.word", [](Evaluator& ev) {
             AstArena* arena = load_ast_arena(ev);
             auto sym = ev.rt.as<Runtime::SymbolId>(read_field(ev, "sym"));
-            return ev.rt.make_handle(arena->alloc(Ast::make_expr<Ast::WordExpr>(std::string(ev.rt.symbols.name(sym)))));
+            return ev.rt.make_handle(arena->alloc(Ast::make_symbol_expr(std::string(ev.rt.symbols.name(sym)))));
         })},
         {"builtin", native_proto(rt, "capabilities.ast.builtin", [](Evaluator& ev) {
             AstArena* arena = load_ast_arena(ev);
