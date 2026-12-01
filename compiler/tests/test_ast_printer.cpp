@@ -109,9 +109,10 @@ void test_symmetric_value_pooling_and_inlining() {
 
     // Symmetric pooling: pair_shape (x2), shared_body proto (x3), mod_struct (x2) -> 3 pooled @vN entries.
     assert(text.find("pooled_values=3)") != std::string::npos);
-    assert(count_substr(text, "= shape(16, 8) { a@0:shape(8, 8), b@8[mut]:shape(8, 8) }") == 1);
-    assert(count_substr(text, "= proto {") == 1);
-    assert(count_substr(text, "= struct(size=16, align=8)") == 1);
+    assert(count_substr(text, "! ref=2 ! shape(16, 8) { a@0:shape(8, 8), b@8[mut]:shape(8, 8) }") == 1);
+    assert(count_substr(text, "! ref=3 ! proto {") == 1);
+    assert(count_substr(text, "} ! end @v") == 1);
+    assert(count_substr(text, "! ref=2 ! struct(size=16, align=8)") == 1);
     // Single-use proto stays inline in Root.
     assert(text.find("proto { sym(inline_only) }") != std::string::npos);
 }

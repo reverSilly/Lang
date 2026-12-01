@@ -330,8 +330,13 @@ public:
             for (size_t i = 0; i < pooled_values_.size(); ++i) {
                 uint64_t vid = pooled_values_[i];
                 const AstValue* av = value_by_id_.at(vid);
-                out << "@v" << i << " = ";
-                write_value_body(out, *av, /*indent=*/0);
+                std::ostringstream body_ss;
+                write_value_body(body_ss, *av, /*indent=*/0);
+                std::string body_str = body_ss.str();
+                out << "@v" << i << " = ! ref=" << value_ref_count_.at(vid) << " ! " << body_str;
+                if (body_str.find('\n') != std::string::npos) {
+                    out << " ! end @v" << i << " !";
+                }
                 out << '\n';
             }
         }
@@ -621,12 +626,36 @@ private:
                     if (!in_arg) write_indent(out, indent);
                     out << '#' << builtin_name(node.kind);
                     if (!node.args.empty()) {
-                        out << '(';
-                        for (size_t i = 0; i < node.args.size(); ++i) {
-                            if (i > 0) out << ", ";
-                            write_expr(out, node.args[i], indent, /*in_arg=*/true);
+                        std::vector<std::string> rendered;
+                        rendered.reserve(node.args.size());
+                        bool any_multiline = false;
+                        for (const auto& a : node.args) {
+                            std::ostringstream arg_ss;
+                            write_expr(arg_ss, a, indent, /*in_arg=*/true);
+                            std::string arg_str = arg_ss.str();
+                            if (arg_str.find('\n') != std::string::npos) {
+                                any_multiline = true;
+                            }
+                            rendered.push_back(std::move(arg_str));
                         }
-                        out << ')';
+                        if (!any_multiline) {
+                            out << '(';
+                            for (size_t i = 0; i < rendered.size(); ++i) {
+                                if (i > 0) out << ", ";
+                                out << rendered[i];
+                            }
+                            out << ')';
+                        } else {
+                            out << "(\n";
+                            for (size_t i = 0; i < node.args.size(); ++i) {
+                                write_indent(out, indent + 2);
+                                write_expr(out, node.args[i], indent + 2, /*in_arg=*/true);
+                                if (i + 1 < node.args.size()) out << ',';
+                                out << '\n';
+                            }
+                            write_indent(out, indent);
+                            out << ')';
+                        }
                     }
                     write_annotation(out, expr.get());
                 } else if constexpr (std::is_same_v<T, SequenceExpr>) {
