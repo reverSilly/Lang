@@ -244,7 +244,14 @@ if(LANG_USE_SOUFFLE)
     )
     # Build as an OBJECT library linked PUBLIC into lang_compiler so the linker
     # always retains ProgramFactory's static self-registration constructor.
+    # Compile in C++17 mode because Souffle 2.5's CompiledSouffle.h/Brie.h/WriteStream.h
+    # use C++17-only constructs (std::memory_order::memory_order_relaxed, tcb::make_span).
     add_library(lang_souffle_analysis OBJECT "${SOUFFLE_GEN_CPP}")
+    set_target_properties(lang_souffle_analysis PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
     target_compile_definitions(lang_souffle_analysis PRIVATE __EMBEDDED_SOUFFLE__)
     target_include_directories(lang_souffle_analysis SYSTEM PRIVATE "${SOUFFLE_INCLUDE_DIR}")
     target_compile_options(lang_souffle_analysis PRIVATE -w)
