@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-namespace reverSilly::Lang::Runtime {
+namespace reverSilly::Lang::Utility {
 
 using SymbolId = uint32_t;
 
@@ -52,4 +52,9 @@ public:
     }
 };
 
-} // namespace reverSilly::Lang::Runtime
+} // namespace reverSilly::Lang::Utility
+
+namespace reverSilly::Lang::Runtime {
+using Utility::SymbolId;
+using Utility::SymbolPool;
+}

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "SymbolPool.h"
+#include "../utility/SymbolPool.h"
 
 #include <cstddef>
 #include <cstdint>

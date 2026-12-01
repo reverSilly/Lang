@@ -1,47 +1,31 @@
+#include "../analysis/StaticAnalysis.h"
+#include "../ast/Ast.h"
+
 #include <cassert>
 #include <iostream>
-#include <memory>
+#include <vector>
 
-#if defined(LANG_HAS_SOUFFLE)
-#include <souffle/SouffleInterface.h>
-#endif
+using namespace reverSilly::Lang;
 
 int main() {
-#if !defined(LANG_HAS_SOUFFLE)
-    std::cout << "Souffle smoke test skipped (Souffle disabled build)." << std::endl;
-    return 0;
-#else
-    std::unique_ptr<souffle::SouffleProgram> prog(
-        souffle::ProgramFactory::newInstance("lang_static_analysis"));
-    assert(prog != nullptr);
-
-    souffle::Relation* edge = prog->getRelation("edge");
-    souffle::Relation* reach = prog->getRelation("reach");
-    assert(edge != nullptr);
-    assert(reach != nullptr);
-
-    {
-        souffle::tuple t1(edge);
-        t1 << souffle::RamSigned(1) << souffle::RamSigned(2);
-        edge->insert(t1);
-
-        souffle::tuple t2(edge);
-        t2 << souffle::RamSigned(2) << souffle::RamSigned(3);
-        edge->insert(t2);
+    if (!Analysis::static_analysis_available()) {
+        std::cout << "Souffle smoke test skipped (Souffle disabled build)." << std::endl;
+        return 0;
     }
 
-    prog->run();
+    auto body = Ast::make_symbol_expr("ok");
+    auto blk = Ast::make_expr<Ast::BuiltinExpr>(
+        Ast::BuiltinKind::Block,
+        std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{body})),
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::RawBytes{1, {0}})),
+        });
 
-    assert(reach->size() == 3);
-    souffle::tuple q13(reach);
-    q13 << souffle::RamSigned(1) << souffle::RamSigned(3);
-    assert(reach->contains(q13));
-
-    souffle::tuple q31(reach);
-    q31 << souffle::RamSigned(3) << souffle::RamSigned(1);
-    assert(!reach->contains(q31));
+    Analysis::AnalysisResult res = Analysis::analyze_ast(blk);
+    assert(res.available);
+    assert(res.is_static_frame(blk.get()));
+    assert(res.monomorphic_block_proto(blk.get()).has_value());
 
     std::cout << "All Souffle smoke tests passed!" << std::endl;
     return 0;
-#endif
 }

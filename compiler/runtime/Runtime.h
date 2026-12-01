@@ -5,7 +5,7 @@
 #include "Prototype.h"
 #include "Shape.h"
 #include "FfiDispatch.h"
-#include "SymbolPool.h"
+#include "../utility/SymbolPool.h"
 
 #include <concepts>
 #include <cstdint>

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "FieldMap.h"
-#include "SymbolPool.h"
+#include "../utility/SymbolPool.h"
 
 #include <cstdint>
 #include <cstring>
