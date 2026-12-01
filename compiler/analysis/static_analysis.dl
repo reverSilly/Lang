@@ -106,7 +106,8 @@
 // Call / target resolution per expression site
 .decl eval_target(ev_e: number, p: number)
 .decl block_target(blk_e: number, p: number)
-.decl branch_target(br_e: number, p: number)
+.decl branch_target(br_e: number, idx: number, p: number)
+.decl branch_has_unknown(br_e: number, idx: number)
 
 // Abstract pointer relations (scoped by executing frame f)
 // - ptr_frame(f, e, target_f): e evaluates to an open-frame pointer to target_f
@@ -205,20 +206,23 @@ frame_unknown_eval(f) :-
     expr_unknown_val(f, p_e).
 
 // #branch(cond, t_e, e_e) executes both branch prototypes in the SAME frame f
-branch_target(br, callee_p),
+branch_target(br, idx, callee_p),
 proto_runs_in(callee_p, f) :-
     in_proto(br, caller_p),
     proto_runs_in(caller_p, f),
     expr_builtin(br, K_BRANCH),
-    (expr_arg(br, 1, p_e) ; expr_arg(br, 2, p_e)),
+    (idx = 1 ; idx = 2),
+    expr_arg(br, idx, p_e),
     expr_val(f, p_e, v),
     val_proto(v, callee_p).
 
+branch_has_unknown(br, idx),
 frame_unknown_eval(f) :-
     in_proto(br, caller_p),
     proto_runs_in(caller_p, f),
     expr_builtin(br, K_BRANCH),
-    (expr_arg(br, 1, p_e) ; expr_arg(br, 2, p_e)),
+    (idx = 1 ; idx = 2),
+    expr_arg(br, idx, p_e),
     expr_unknown_val(f, p_e).
 
 // ----------------------------------------------------------------------------
@@ -675,27 +679,27 @@ expr_unknown_shape(f, ev) :-
 // #branch(c, t_p, e_p) merges both branch prototypes' results
 expr_val(f, br, v) :-
     in_proto(br, caller_p), proto_runs_in(caller_p, f),
-    branch_target(br, callee_p),
+    branch_target(br, _, callee_p),
     proto_result_val(callee_p, f, v).
 
 expr_type_shape(f, br, sh) :-
     in_proto(br, caller_p), proto_runs_in(caller_p, f),
-    branch_target(br, callee_p),
+    branch_target(br, _, callee_p),
     proto_result_shape(callee_p, f, sh).
 
 expr_shape_val(f, br, sh) :-
     in_proto(br, caller_p), proto_runs_in(caller_p, f),
-    branch_target(br, callee_p),
+    branch_target(br, _, callee_p),
     proto_result_shape_val(callee_p, f, sh).
 
 expr_unknown_val(f, br) :-
     in_proto(br, caller_p), proto_runs_in(caller_p, f),
-    branch_target(br, callee_p),
+    branch_target(br, _, callee_p),
     proto_result_unknown_val(callee_p, f).
 
 expr_unknown_shape(f, br) :-
     in_proto(br, caller_p), proto_runs_in(caller_p, f),
-    branch_target(br, callee_p),
+    branch_target(br, _, callee_p),
     proto_result_unknown_shape(callee_p, f).
 
 // ----------------------------------------------------------------------------
@@ -809,7 +813,7 @@ expr_const_shape_val(e, sh) :-
     expr_shape_val_count(e, 1),
     !expr_has_unknown_val_any(e).
 
-// 4. Monomorphic #evaluate(p) and #block(p, _) call sites
+// 4. Monomorphic #evaluate(p), #block(p, _), and #branch(c, t, e) call sites
 .decl eval_target_count(ev_e: number, c: number)
 eval_target_count(ev, c) :-
     eval_target(ev, _),
@@ -834,7 +838,62 @@ monomorphic_block(b, p) :-
     block_target_count(b, 1),
     !block_has_unknown(b).
 
-// 5. Dynamic key detection (Stratum 3: depends on !expr_const_sym from Stratum 2)
+.decl branch_target_count(br_e: number, idx: number, c: number)
+branch_target_count(br, idx, c) :-
+    branch_target(br, idx, _),
+    c = count : { branch_target(br, idx, _) }.
+
+.decl monomorphic_branch(br_e: number, idx: number, p: number)
+.output monomorphic_branch
+monomorphic_branch(br, idx, p) :-
+    branch_target(br, idx, p),
+    branch_target_count(br, idx, 1),
+    !branch_has_unknown(br, idx).
+
+// 5. Unique static pointer targets (frame pointers & slot pointers for SROA lowering)
+.decl expr_frame_any(e: number, target_f: number)
+expr_frame_any(e, tf) :- ptr_frame(_, e, tf).
+
+.decl expr_slot_any(e: number, target_f: number, sym: number)
+expr_slot_any(e, tf, sym) :- ptr_slot(_, e, tf, sym).
+
+.decl expr_has_non_frame_ptr(e: number)
+expr_has_non_frame_ptr(e) :- ptr_slot(_, e, _, _).
+expr_has_non_frame_ptr(e) :- ptr_const_val(_, e, _).
+expr_has_non_frame_ptr(e) :- ptr_alloc_val(_, e, _).
+expr_has_non_frame_ptr(e) :- ptr_alloc_shape(_, e, _).
+
+.decl expr_has_non_slot_ptr(e: number)
+expr_has_non_slot_ptr(e) :- ptr_frame(_, e, _).
+expr_has_non_slot_ptr(e) :- ptr_const_val(_, e, _).
+expr_has_non_slot_ptr(e) :- ptr_alloc_val(_, e, _).
+expr_has_non_slot_ptr(e) :- ptr_alloc_shape(_, e, _).
+
+.decl expr_frame_count(e: number, c: number)
+expr_frame_count(e, c) :-
+    expr_frame_any(e, _),
+    c = count : { expr_frame_any(e, _) }.
+
+.decl expr_static_frame(e: number, target_f: number)
+.output expr_static_frame
+expr_static_frame(e, tf) :-
+    expr_frame_any(e, tf),
+    expr_frame_count(e, 1),
+    !expr_has_non_frame_ptr(e).
+
+.decl expr_slot_count(e: number, c: number)
+expr_slot_count(e, c) :-
+    expr_slot_any(e, _, _),
+    c = count : { expr_slot_any(e, _, _) }.
+
+.decl expr_static_slot(e: number, target_f: number, sym: number)
+.output expr_static_slot
+expr_static_slot(e, tf, sym) :-
+    expr_slot_any(e, tf, sym),
+    expr_slot_count(e, 1),
+    !expr_has_non_slot_ptr(e).
+
+// 6. Dynamic key detection (Stratum 3: depends on !expr_const_sym from Stratum 2)
 .decl frame_dynamic_field(f: number)
 frame_dynamic_field(target_f) :-
     in_proto(fe, p), proto_runs_in(p, f),
@@ -850,16 +909,24 @@ frame_dynamic_field(f) :-
     expr_arg(be, 0, key_e),
     !expr_const_sym(key_e, _).
 
-// 6. StaticFrame eligibility (Stratum 4: depends on !frame_dynamic_field)
+// 7. StaticFrame eligibility (Stratum 3->4: transitive disqualification up frame_parent)
+// If a child frame is disqualified (must live on Runtime FrameStack), its parent frame
+// must also remain on Runtime FrameStack so child `#parent(#this)` traversal remains sound.
+.decl frame_disqualified(f: number)
+frame_disqualified(f) :- frame_escapes(f).
+frame_disqualified(f) :- frame_dynamic_field(f).
+frame_disqualified(f) :- frame_dynamic_alloc(f).
+frame_disqualified(f) :- frame_unknown_eval(f).
+frame_disqualified(f) :- frame_has_coro_or_unknown_write(f).
+frame_disqualified(parent_f) :-
+    frame_disqualified(child_f),
+    frame_parent(child_f, parent_f).
+
 .decl static_frame(f: number)
 .output static_frame
 static_frame(f) :-
     is_block_frame(f),
-    !frame_escapes(f),
-    !frame_dynamic_field(f),
-    !frame_dynamic_alloc(f),
-    !frame_unknown_eval(f),
-    !frame_has_coro_or_unknown_write(f).
+    !frame_disqualified(f).
 
 // 7. Static slot shapes for StaticFrames
 .decl slot_shape_count(f: number, sym: number, c: number)
