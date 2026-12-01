@@ -158,6 +158,7 @@ endif()
 # ----------------------------------------------------------------------------
 add_library(lang_runtime STATIC
     ast/AstCodec.cpp
+    ast/AstPrinter.cpp
     runtime/FieldMap.cpp
     runtime/Shape.cpp
     runtime/FrameStack.cpp
@@ -279,7 +280,7 @@ target_link_libraries(test_aot_bridge PRIVATE lang_runtime)
 target_compile_options(test_aot_bridge PRIVATE -Wall -Wextra -UNDEBUG)
 add_test(NAME test_aot_bridge COMMAND test_aot_bridge)
 
-foreach(test_name IN ITEMS test_step1 test_step2 test_step3 test_capabilities test_ffi test_llvm_backend test_souffle_smoke)
+foreach(test_name IN ITEMS test_ast_printer test_step1 test_step2 test_step3 test_capabilities test_ffi test_llvm_backend test_souffle_smoke)
     add_executable(${test_name} tests/${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE lang_compiler)
     target_compile_options(${test_name} PRIVATE -Wall -Wextra -UNDEBUG)
