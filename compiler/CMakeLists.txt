@@ -242,8 +242,9 @@ if(LANG_USE_SOUFFLE)
         COMMENT "Synthesizing Souffle C++ analyzer from analysis/static_analysis.dl"
         VERBATIM
     )
-    # Build as an OBJECT library linked PUBLIC into lang_compiler so the linker
-    # always retains ProgramFactory's static self-registration constructor.
+    # Build as an OBJECT library propagated via INTERFACE $<TARGET_OBJECTS:...> so
+    # downstream executables link the .o directly (never archived into liblang_compiler.a
+    # where ld could drop ProgramFactory's static self-registration constructor).
     # Compile in C++17 mode because Souffle 2.5's CompiledSouffle.h/Brie.h/WriteStream.h
     # use C++17-only constructs (std::memory_order::memory_order_relaxed, tcb::make_span).
     add_library(lang_souffle_analysis OBJECT "${SOUFFLE_GEN_CPP}")
@@ -258,7 +259,8 @@ if(LANG_USE_SOUFFLE)
 
     target_compile_definitions(lang_compiler PUBLIC LANG_HAS_SOUFFLE=1)
     target_include_directories(lang_compiler SYSTEM PRIVATE "${SOUFFLE_INCLUDE_DIR}")
-    target_link_libraries(lang_compiler PUBLIC lang_souffle_analysis Threads::Threads)
+    target_sources(lang_compiler INTERFACE $<TARGET_OBJECTS:lang_souffle_analysis>)
+    target_link_libraries(lang_compiler PUBLIC Threads::Threads)
 endif()
 
 add_executable(lang main.cpp)
