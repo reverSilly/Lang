@@ -187,58 +187,16 @@ private:
     }
 
     std::string value_key(const Ast::AstValue& av) {
-        return std::visit(Overloaded{
-            [](const Ast::RawBytes& v) {
-                return "R:" + std::to_string(v.align) + ":" +
-                       std::string(reinterpret_cast<const char*>(v.bytes.data()), v.bytes.size());
+        return Ast::ast_value_key(
+            av,
+            out_.symbols,
+            out_.shapes,
+            [](const Ast::ExprPtr& ast) -> uint64_t {
+                return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ast.get()));
             },
-            [&](const Ast::SymbolVal& v) { return "S:" + std::to_string(intern_sym(v.name)); },
-            [&](const Ast::ShapeVal& v) { return "H:" + std::to_string(intern_shape(v.shape)); },
-            [&](const Ast::AstProtoVal& v) { return "P:" + std::to_string(reinterpret_cast<uintptr_t>(v.ast.get())); },
-            [&](const Ast::IntrinsicVal& v) { return "I:" + intrinsic_key(v.spec); },
-            [&](const Ast::FfiExternVal& v) {
-                return "E:" + v.lib_name + '\0' + v.symbol_name + '\0' + v.cc + '\0' +
-                       std::to_string(intern_shape(v.args)) + ":" + std::to_string(intern_shape(v.ret));
-            },
-            [&](const Ast::FfiBindPtrVal& v) {
-                return "B:" + v.fn_slot + '\0' + v.cc + '\0' +
-                       std::to_string(intern_shape(v.args)) + ":" + std::to_string(intern_shape(v.ret));
-            },
-            [&](const Ast::StructVal& v) {
-                std::string k = "T:" + std::to_string(v.size) + ":" + std::to_string(v.align) + ":";
-                for (const auto& f : v.fields) {
-                    k += std::to_string(intern_sym(f.name)) + "@" + std::to_string(f.offset) + ":" +
-                         std::to_string(f.mutability) + "=" + std::to_string(intern_value(f.value)) + ",";
-                }
-                return k;
-            },
-        }, av.data);
-    }
-
-    std::string intrinsic_key(const Ast::AstIntrinsicSpec& spec) {
-        return std::visit(Overloaded{
-            [&](const Ast::AstIntBinOp& o) {
-                return "IB:" + std::to_string(static_cast<int>(o.op)) + ":" + std::to_string(o.width) + ":" +
-                       std::to_string(intern_sym(o.lhs)) + ":" + std::to_string(intern_sym(o.rhs));
-            },
-            [&](const Ast::AstIntUnaryOp& o) {
-                return "IU:" + std::to_string(static_cast<int>(o.op)) + ":" + std::to_string(o.width) + ":" +
-                       std::to_string(intern_sym(o.src));
-            },
-            [&](const Ast::AstFloatBinOp& o) {
-                return "FB:" + std::to_string(static_cast<int>(o.op)) + ":" + std::to_string(o.width) + ":" +
-                       std::to_string(intern_sym(o.lhs)) + ":" + std::to_string(intern_sym(o.rhs));
-            },
-            [&](const Ast::AstCastOp& o) {
-                return "CA:" + std::to_string(static_cast<int>(o.op)) + ":" + std::to_string(o.from_width) + ":" +
-                       std::to_string(o.to_width) + ":" + std::to_string(intern_sym(o.src));
-            },
-            [&](const Ast::AstCmpOp& o) {
-                return "CM:" + std::to_string(static_cast<int>(o.op)) + ":" + std::to_string(o.width) + ":" +
-                       std::to_string(intern_sym(o.lhs)) + ":" + std::to_string(intern_sym(o.rhs));
-            },
-            [](const Ast::AstRuntimeOp& o) { return "RT:" + std::to_string(static_cast<int>(o.op)); },
-        }, spec);
+            [this](const Ast::AstValue& child) -> uint64_t {
+                return static_cast<uint64_t>(intern_value(child));
+            });
     }
 
     int32_t visit_expr(const Ast::ExprPtr& expr, int32_t owner_proto) {
