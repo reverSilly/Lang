@@ -609,22 +609,17 @@ private:
         llvm::Value* rodata_ptr,
         ConstSpec spec) {
         const uint32_t cid = static_cast<uint32_t>(const_entries_.size());
-        ConstEntry e;
-        e.id = cid;
-        e.size = size;
-        e.align = (align == 0) ? 1 : align;
-        e.is_rodata = is_rodata;
-        e.rodata_ptr = rodata_ptr;
-        e.spec = std::move(spec);
+        const uint64_t eff_align = (align == 0) ? 1 : align;
+        uint64_t data_off = 0;
         if (!is_rodata && size > 0) {
-            const_data_size_ = align_up(const_data_size_, e.align);
-            e.data_off = const_data_size_;
+            const_data_size_ = align_up(const_data_size_, eff_align);
+            data_off = const_data_size_;
             const_data_size_ += size;
-            if (e.align > const_data_max_align_) {
-                const_data_max_align_ = e.align;
+            if (eff_align > const_data_max_align_) {
+                const_data_max_align_ = eff_align;
             }
         }
-        const_entries_.push_back(std::move(e));
+        const_entries_.push_back(ConstEntry{cid, size, eff_align, data_off, is_rodata, rodata_ptr, std::move(spec)});
         const_id_by_struct_id_.emplace(struct_id, cid);
         return cid;
     }
