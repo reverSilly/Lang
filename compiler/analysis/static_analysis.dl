@@ -1,0 +1,11 @@
+// Placeholder Datalog program verifying the Souffle build & C++ embedding pipeline.
+// Replaced with Lang Core static analysis EDB/IDB rules in Step 1b.
+
+.decl edge(x: number, y: number)
+.input edge
+
+.decl reach(x: number, y: number)
+.output reach
+
+reach(x, y) :- edge(x, y).
+reach(x, z) :- edge(x, y), reach(y, z).

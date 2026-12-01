@@ -51,6 +51,33 @@ else()
     message(STATUS "LLVM AOT backend disabled (LANG_ENABLE_LLVM=${LANG_ENABLE_LLVM})")
 endif()
 
+# Optional Souffle Datalog static analyzer (build-time codegen via `souffle -g`, UPL-1.0)
+set(LANG_ENABLE_SOUFFLE "AUTO" CACHE STRING "Enable Souffle static analysis: AUTO, ON, or OFF")
+set_property(CACHE LANG_ENABLE_SOUFFLE PROPERTY STRINGS AUTO ON OFF)
+string(TOUPPER "${LANG_ENABLE_SOUFFLE}" _LANG_ENABLE_SOUFFLE_UPPER)
+if(NOT _LANG_ENABLE_SOUFFLE_UPPER MATCHES "^(AUTO|ON|OFF)$")
+    message(FATAL_ERROR "LANG_ENABLE_SOUFFLE must be AUTO, ON, or OFF (got '${LANG_ENABLE_SOUFFLE}')")
+endif()
+
+set(LANG_USE_SOUFFLE FALSE)
+if(NOT _LANG_ENABLE_SOUFFLE_UPPER STREQUAL "OFF")
+    find_program(SOUFFLE_EXECUTABLE NAMES souffle)
+    find_path(SOUFFLE_INCLUDE_DIR NAMES souffle/SouffleInterface.h)
+    if(SOUFFLE_EXECUTABLE AND SOUFFLE_INCLUDE_DIR)
+        set(LANG_USE_SOUFFLE TRUE)
+    elseif(_LANG_ENABLE_SOUFFLE_UPPER STREQUAL "ON")
+        message(FATAL_ERROR
+            "Souffle not found (LANG_ENABLE_SOUFFLE=ON). "
+            "Install Souffle (executable + souffle/SouffleInterface.h) or set -DLANG_ENABLE_SOUFFLE=OFF.")
+    endif()
+endif()
+
+if(LANG_USE_SOUFFLE)
+    message(STATUS "Souffle static analysis enabled (exe: ${SOUFFLE_EXECUTABLE}, inc: ${SOUFFLE_INCLUDE_DIR})")
+else()
+    message(STATUS "Souffle static analysis disabled (LANG_ENABLE_SOUFFLE=${LANG_ENABLE_SOUFFLE})")
+endif()
+
 # Locate system libffi (MIT License; see THIRD_PARTY_LICENSES.md)
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
@@ -176,7 +203,7 @@ add_custom_command(
 )
 
 # ----------------------------------------------------------------------------
-# Module 2: lang_compiler — parser + compile-time capabilities + optional LLVM backend
+# Module 2: lang_compiler — parser + compile-time capabilities + optional LLVM/Souffle
 # ----------------------------------------------------------------------------
 add_library(lang_compiler STATIC
     parser/Peg.cpp
@@ -204,6 +231,38 @@ if(LANG_USE_LLVM)
     endif()
 endif()
 
+if(LANG_USE_SOUFFLE)
+    find_package(Threads REQUIRED)
+    set(SOUFFLE_DL_SRC "${CMAKE_CURRENT_SOURCE_DIR}/analysis/static_analysis.dl")
+    set(SOUFFLE_GEN_CPP "${CMAKE_CURRENT_BINARY_DIR}/generated/lang_static_analysis.cpp")
+    add_custom_command(
+        OUTPUT "${SOUFFLE_GEN_CPP}"
+        COMMAND "${SOUFFLE_EXECUTABLE}" -g "${SOUFFLE_GEN_CPP}" "${SOUFFLE_DL_SRC}"
+        DEPENDS "${SOUFFLE_DL_SRC}"
+        COMMENT "Synthesizing Souffle C++ analyzer from analysis/static_analysis.dl"
+        VERBATIM
+    )
+    # Build as an OBJECT library propagated via INTERFACE $<TARGET_OBJECTS:...> so
+    # downstream executables link the .o directly (never archived into liblang_compiler.a
+    # where ld could drop ProgramFactory's static self-registration constructor).
+    # Compile in C++17 mode because Souffle 2.5's CompiledSouffle.h/Brie.h/WriteStream.h
+    # use C++17-only constructs (std::memory_order::memory_order_relaxed, tcb::make_span).
+    add_library(lang_souffle_analysis OBJECT "${SOUFFLE_GEN_CPP}")
+    set_target_properties(lang_souffle_analysis PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    target_compile_definitions(lang_souffle_analysis PRIVATE __EMBEDDED_SOUFFLE__)
+    target_include_directories(lang_souffle_analysis SYSTEM PRIVATE "${SOUFFLE_INCLUDE_DIR}")
+    target_compile_options(lang_souffle_analysis PRIVATE -w)
+
+    target_compile_definitions(lang_compiler PUBLIC LANG_HAS_SOUFFLE=1)
+    target_include_directories(lang_compiler SYSTEM PRIVATE "${SOUFFLE_INCLUDE_DIR}")
+    target_sources(lang_compiler INTERFACE $<TARGET_OBJECTS:lang_souffle_analysis>)
+    target_link_libraries(lang_compiler PUBLIC Threads::Threads)
+endif()
+
 add_executable(lang main.cpp)
 target_link_libraries(lang PRIVATE lang_compiler)
 target_compile_options(lang PRIVATE -Wall -Wextra)
@@ -220,12 +279,16 @@ target_link_libraries(test_aot_bridge PRIVATE lang_runtime)
 target_compile_options(test_aot_bridge PRIVATE -Wall -Wextra -UNDEBUG)
 add_test(NAME test_aot_bridge COMMAND test_aot_bridge)
 
-foreach(test_name IN ITEMS test_step1 test_step2 test_step3 test_capabilities test_ffi test_llvm_backend)
+foreach(test_name IN ITEMS test_step1 test_step2 test_step3 test_capabilities test_ffi test_llvm_backend test_souffle_smoke)
     add_executable(${test_name} tests/${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE lang_compiler)
     target_compile_options(${test_name} PRIVATE -Wall -Wextra -UNDEBUG)
     add_test(NAME ${test_name} COMMAND ${test_name})
 endforeach()
+
+if(LANG_USE_SOUFFLE)
+    target_include_directories(test_souffle_smoke SYSTEM PRIVATE "${SOUFFLE_INCLUDE_DIR}")
+endif()
 
 add_test(
     NAME test_layer1_e2e
