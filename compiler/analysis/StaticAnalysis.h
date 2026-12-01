@@ -41,6 +41,7 @@ struct ExtractedFacts {
     std::vector<std::pair<int32_t, int32_t>> val_proto;
     std::vector<std::pair<int32_t, int32_t>> val_shape;
     std::vector<std::tuple<int32_t, int32_t, int32_t>> struct_field;
+    std::vector<std::tuple<int32_t, int32_t, int32_t>> shape_field;
 
     std::vector<int32_t> is_ast_proto;
     std::vector<std::pair<int32_t, int32_t>> proto_return_shape;
