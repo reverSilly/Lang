@@ -1,11 +1,877 @@
-// Placeholder Datalog program verifying the Souffle build & C++ embedding pipeline.
-// Replaced with Lang Core static analysis EDB/IDB rules in Step 1b.
+// ============================================================================
+// compiler/analysis/static_analysis.dl — Lang Core Static Analysis (0-CFA)
+//
+// Operates strictly on Standalone Core AST (3 Expr nodes, 8 AstValue variants,
+// 21 BuiltinKinds). Zero Layer 1 syntax assumptions.
+// See `std/design/STATIC_ANALYSIS.md` for full schema and stratification docs.
+// ============================================================================
 
-.decl edge(x: number, y: number)
-.input edge
+// ----------------------------------------------------------------------------
+// Well-known BuiltinKind constants (matching compiler/ast/Ast.h)
+// ----------------------------------------------------------------------------
+#define K_THIS            0
+#define K_CALLER          1
+#define K_IN              2
+#define K_EVALUATE        3
+#define K_BLOCK           4
+#define K_NEW             5
+#define K_DESTROY         6
+#define K_CORO_ROOT_FRAME 7
+#define K_ALLOCATE        8
+#define K_ALLOCATE_VAL    9
+#define K_TOUCH           10
+#define K_BIND            11
+#define K_DROP            12
+#define K_DEREF           13
+#define K_WRITE           14
+#define K_PARENT          15
+#define K_FIELD           16
+#define K_SHAPE           17
+#define K_BRANCH          18
+#define K_BREAK           19
+#define K_RESUME          20
 
-.decl reach(x: number, y: number)
-.output reach
+// Well-known primitive ShapeId constants (matching StaticAnalysis.h)
+#define SH_UNIT           1
+#define SH_RAW1           2
+#define SH_RAW2           3
+#define SH_RAW4           4
+#define SH_RAW8           5
+#define SH_SYMBOL         6
+#define SH_POINTER        7
+#define SH_PROTOTYPE      8
+#define SH_HANDLE         9
 
-reach(x, y) :- edge(x, y).
-reach(x, z) :- edge(x, y), reach(y, z).
+// ============================================================================
+// EDB (Input Facts extracted from deduplicated Core AST DAG by FactExtractor)
+// ============================================================================
+
+// Structural ownership & expression edges
+.decl in_proto(e: number, p: number)
+.input in_proto
+
+.decl proto_root(p: number, root_e: number)
+.input proto_root
+
+.decl expr_builtin(e: number, kind: number)
+.input expr_builtin
+
+.decl expr_arg(e: number, idx: number, arg_e: number)
+.input expr_arg
+
+.decl expr_seq_last(seq_e: number, last_e: number)
+.input expr_seq_last
+
+// Unified AstValue facts (symmetric across all 8 AstValue variants)
+.decl expr_const_val(e: number, v: number)
+.input expr_const_val
+
+.decl val_type_shape(v: number, sh: number)
+.input val_type_shape
+
+.decl val_sym(v: number, sym: number)
+.input val_sym
+
+.decl val_proto(v: number, p: number)
+.input val_proto
+
+.decl val_shape(v: number, sh: number)
+.input val_shape
+
+// Single-hop StructVal constant field edges (recursive in Datalog, no flattening)
+.decl struct_field(v: number, field_sym: number, child_v: number)
+.input struct_field
+
+// Prototype metadata
+.decl is_ast_proto(p: number)
+.input is_ast_proto
+
+.decl proto_return_shape(p: number, sh: number)
+.input proto_return_shape
+
+
+.decl proto_may_escape_this(p: number)
+.input proto_may_escape_this
+
+// ============================================================================
+// Stratum 1: Positive Mutual Fixed-Point (Call Graph, Frames, Values, Shapes)
+// ============================================================================
+
+// proto_runs_in(p, f): Prototype p may execute with `#this == f`.
+// Frame 0 is the root frame; any `#block` expression b creates Frame b.
+.decl proto_runs_in(p: number, f: number)
+.decl frame_parent(child_f: number, parent_f: number)
+.decl is_block_frame(f: number)
+
+// Call / target resolution per expression site
+.decl eval_target(ev_e: number, p: number)
+.decl block_target(blk_e: number, p: number)
+.decl branch_target(br_e: number, p: number)
+
+// Abstract pointer relations (scoped by executing frame f)
+// - ptr_frame(f, e, target_f): e evaluates to an open-frame pointer to target_f
+// - ptr_slot(f, e, target_f, sym): e evaluates to a pointer to slot `sym` in target_f
+// - ptr_const_val(f, e, v): e evaluates to a pointer into constant AstValue v (nested StructVal field)
+// - ptr_alloc_val(f, e, alloc_e): e evaluates to the unbound slot pointer returned by #allocate_val
+// - ptr_alloc_shape(f, e, sh): e evaluates to an unbound slot pointer of known shape sh
+.decl ptr_frame(f: number, e: number, target_f: number)
+.decl ptr_slot(f: number, e: number, target_f: number, sym: number)
+.decl ptr_const_val(f: number, e: number, v: number)
+.decl ptr_alloc_val(f: number, e: number, alloc_e: number)
+.decl ptr_alloc_shape(f: number, e: number, sh: number)
+
+// Constant AstValue propagation (expressions & frame slots)
+.decl expr_val(f: number, e: number, v: number)
+.decl slot_val(f: number, sym: number, v: number)
+
+// Static layout Shape of expression results & frame slots
+.decl expr_type_shape(f: number, e: number, sh: number)
+.decl slot_type_shape(f: number, sym: number, sh: number)
+
+// ShapeVal (Pointer(Shape)) target shape propagation (e.g., from ShapeVal or #shape(x))
+.decl expr_shape_val(f: number, e: number, sh: number)
+.decl slot_shape_val(f: number, sym: number, sh: number)
+
+// Return value / shape / break propagation per (proto, frame)
+.decl proto_result_val(p: number, f: number, v: number)
+.decl proto_result_shape(p: number, f: number, sh: number)
+.decl proto_result_shape_val(p: number, f: number, sh: number)
+.decl proto_result_unknown_val(p: number, f: number)
+.decl proto_result_unknown_shape(p: number, f: number)
+
+// Soundness: track expressions / slots that may take runtime-unknown values or shapes
+.decl expr_unknown_val(f: number, e: number)
+.decl expr_unknown_shape(f: number, e: number)
+.decl slot_unknown_val(f: number, sym: number)
+.decl slot_unknown_shape(f: number, sym: number)
+.decl eval_has_unknown(ev_e: number)
+.decl block_has_unknown(blk_e: number)
+
+// Frame-level disqualifiers for StaticFrame
+.decl frame_has_slot(f: number, sym: number)
+.decl frame_escapes(f: number)
+.decl frame_dynamic_alloc(f: number)
+.decl frame_unknown_eval(f: number)
+.decl frame_has_coro_or_unknown_write(f: number)
+
+// ----------------------------------------------------------------------------
+// 1.1 Entry & Control Flow (proto_runs_in / frame_parent)
+// ----------------------------------------------------------------------------
+proto_runs_in(0, 0).
+
+is_block_frame(b) :-
+    in_proto(b, caller_p),
+    proto_runs_in(caller_p, _),
+    expr_builtin(b, K_BLOCK).
+
+// #block(p_e, _) opens child frame b whose #parent is caller_f
+frame_parent(b, caller_f) :-
+    in_proto(b, caller_p),
+    proto_runs_in(caller_p, caller_f),
+    expr_builtin(b, K_BLOCK).
+
+block_target(b, callee_p),
+proto_runs_in(callee_p, b) :-
+    in_proto(b, caller_p),
+    proto_runs_in(caller_p, caller_f),
+    expr_builtin(b, K_BLOCK),
+    expr_arg(b, 0, p_e),
+    expr_val(caller_f, p_e, v),
+    val_proto(v, callee_p).
+
+block_has_unknown(b) :-
+    in_proto(b, caller_p),
+    proto_runs_in(caller_p, caller_f),
+    expr_builtin(b, K_BLOCK),
+    expr_arg(b, 0, p_e),
+    expr_unknown_val(caller_f, p_e).
+
+// #evaluate(p_e) executes callee_p in the SAME #this frame f
+eval_target(ev, callee_p),
+proto_runs_in(callee_p, f) :-
+    in_proto(ev, caller_p),
+    proto_runs_in(caller_p, f),
+    expr_builtin(ev, K_EVALUATE),
+    expr_arg(ev, 0, p_e),
+    expr_val(f, p_e, v),
+    val_proto(v, callee_p).
+
+eval_has_unknown(ev),
+frame_unknown_eval(f) :-
+    in_proto(ev, caller_p),
+    proto_runs_in(caller_p, f),
+    expr_builtin(ev, K_EVALUATE),
+    expr_arg(ev, 0, p_e),
+    expr_unknown_val(f, p_e).
+
+// #branch(cond, t_e, e_e) executes both branch prototypes in the SAME frame f
+branch_target(br, callee_p),
+proto_runs_in(callee_p, f) :-
+    in_proto(br, caller_p),
+    proto_runs_in(caller_p, f),
+    expr_builtin(br, K_BRANCH),
+    (expr_arg(br, 1, p_e) ; expr_arg(br, 2, p_e)),
+    expr_val(f, p_e, v),
+    val_proto(v, callee_p).
+
+frame_unknown_eval(f) :-
+    in_proto(br, caller_p),
+    proto_runs_in(caller_p, f),
+    expr_builtin(br, K_BRANCH),
+    (expr_arg(br, 1, p_e) ; expr_arg(br, 2, p_e)),
+    expr_unknown_val(f, p_e).
+
+// ----------------------------------------------------------------------------
+// 1.2 Constants, Sequences, and Primitive Builtin Result Shapes
+// ----------------------------------------------------------------------------
+expr_val(f, e, v) :-
+    in_proto(e, p),
+    proto_runs_in(p, f),
+    expr_const_val(e, v).
+
+expr_type_shape(f, e, sh) :-
+    expr_val(f, e, v),
+    val_type_shape(v, sh).
+
+expr_shape_val(f, e, sh) :-
+    expr_val(f, e, v),
+    val_shape(v, sh).
+
+// SequenceExpr inherits value, shape, shape_val, pointers, and unknownness from its last item
+expr_val(f, seq, v) :-
+    in_proto(seq, p), proto_runs_in(p, f),
+    expr_seq_last(seq, last), expr_val(f, last, v).
+
+expr_type_shape(f, seq, sh) :-
+    in_proto(seq, p), proto_runs_in(p, f),
+    expr_seq_last(seq, last), expr_type_shape(f, last, sh).
+
+expr_shape_val(f, seq, sh) :-
+    in_proto(seq, p), proto_runs_in(p, f),
+    expr_seq_last(seq, last), expr_shape_val(f, last, sh).
+
+expr_unknown_val(f, seq) :-
+    in_proto(seq, p), proto_runs_in(p, f),
+    expr_seq_last(seq, last), expr_unknown_val(f, last).
+
+expr_unknown_shape(f, seq) :-
+    in_proto(seq, p), proto_runs_in(p, f),
+    expr_seq_last(seq, last), expr_unknown_shape(f, last).
+
+ptr_frame(f, seq, tf) :-
+    in_proto(seq, p), proto_runs_in(p, f),
+    expr_seq_last(seq, last), ptr_frame(f, last, tf).
+
+ptr_slot(f, seq, tf, sym) :-
+    in_proto(seq, p), proto_runs_in(p, f),
+    expr_seq_last(seq, last), ptr_slot(f, last, tf, sym).
+
+ptr_const_val(f, seq, v) :-
+    in_proto(seq, p), proto_runs_in(p, f),
+    expr_seq_last(seq, last), ptr_const_val(f, last, v).
+
+ptr_alloc_val(f, seq, a) :-
+    in_proto(seq, p), proto_runs_in(p, f),
+    expr_seq_last(seq, last), ptr_alloc_val(f, last, a).
+
+ptr_alloc_shape(f, seq, sh) :-
+    in_proto(seq, p), proto_runs_in(p, f),
+    expr_seq_last(seq, last), ptr_alloc_shape(f, last, sh).
+
+// Known static result shapes of Core Builtins
+expr_type_shape(f, e, SH_POINTER) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, k),
+    (k = K_THIS ; k = K_PARENT ; k = K_IN ; k = K_FIELD ; k = K_SHAPE ;
+     k = K_ALLOCATE ; k = K_ALLOCATE_VAL ; k = K_BLOCK ; k = K_CORO_ROOT_FRAME).
+
+expr_type_shape(f, e, SH_RAW1) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, k),
+    (k = K_BIND ; k = K_DESTROY).
+
+expr_type_shape(f, e, SH_UNIT) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, k),
+    (k = K_TOUCH ; k = K_DROP ; k = K_WRITE ; k = K_RESUME).
+
+expr_type_shape(f, e, SH_HANDLE) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, k),
+    (k = K_NEW ; k = K_CALLER).
+
+// Builtins whose runtime value is not a static AstValue constant
+expr_unknown_val(f, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, k),
+    (k = K_THIS ; k = K_PARENT ; k = K_CALLER ; k = K_IN ;
+     k = K_NEW ; k = K_DESTROY ; k = K_CORO_ROOT_FRAME ;
+     k = K_ALLOCATE ; k = K_ALLOCATE_VAL ; k = K_TOUCH ;
+     k = K_BIND ; k = K_DROP ; k = K_WRITE ; k = K_FIELD ;
+     k = K_BLOCK ; k = K_RESUME).
+
+// #shape(x) bridges expr_type_shape(x) -> expr_shape_val(#shape(x))
+expr_shape_val(f, e, sh) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_SHAPE),
+    expr_arg(e, 0, x),
+    expr_type_shape(f, x, sh).
+
+expr_unknown_val(f, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_SHAPE),
+    expr_arg(e, 0, x),
+    expr_unknown_shape(f, x).
+
+// ----------------------------------------------------------------------------
+// 1.3 Pointer Navigation (#this, #parent, #field) & Single-Hop Struct Projection
+// ----------------------------------------------------------------------------
+ptr_frame(f, e, f) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_THIS).
+
+ptr_frame(f, e, parent_f) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_PARENT),
+    expr_arg(e, 0, base),
+    ptr_frame(f, base, child_f),
+    frame_parent(child_f, parent_f).
+
+// #field(frame_ptr, const_sym) -> ptr_slot(target_f, sym)
+ptr_slot(f, e, target_f, sym) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_FIELD),
+    expr_arg(e, 0, base),
+    expr_arg(e, 1, key_e),
+    ptr_frame(f, base, target_f),
+    expr_val(f, key_e, kv),
+    val_sym(kv, sym).
+
+// #field(slot_ptr, const_sym) where slot holds a constant StructVal -> ptr_const_val(child_v)
+ptr_const_val(f, e, child_v) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_FIELD),
+    expr_arg(e, 0, base),
+    expr_arg(e, 1, key_e),
+    ptr_slot(f, base, target_f, slot_sym),
+    slot_val(target_f, slot_sym, sv),
+    expr_val(f, key_e, kv),
+    val_sym(kv, field_sym),
+    struct_field(sv, field_sym, child_v).
+
+// Single-hop recursive #field on nested constant StructVal
+ptr_const_val(f, e, child_v) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_FIELD),
+    expr_arg(e, 0, base),
+    expr_arg(e, 1, key_e),
+    ptr_const_val(f, base, parent_v),
+    expr_val(f, key_e, kv),
+    val_sym(kv, field_sym),
+    struct_field(parent_v, field_sym, child_v).
+
+// ----------------------------------------------------------------------------
+// 1.4 Allocation, Binding, Deref, and Write (with #write Shape Invariance)
+// ----------------------------------------------------------------------------
+ptr_alloc_val(f, e, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_ALLOCATE_VAL).
+
+ptr_alloc_shape(f, e, sh) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_ALLOCATE),
+    expr_arg(e, 0, sh_e),
+    expr_shape_val(f, sh_e, sh).
+
+frame_dynamic_alloc(f) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_ALLOCATE),
+    expr_arg(e, 0, sh_e),
+    expr_unknown_val(f, sh_e).
+
+// Record slot existence in frame f on #bind(sym, ptr)
+frame_has_slot(f, sym) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_BIND),
+    expr_arg(e, 0, sym_e),
+    expr_val(f, sym_e, sv),
+    val_sym(sv, sym).
+
+// #bind(sym, #allocate_val(v_e, _)) transfers v_e's value, shape, shape_val, unknownness
+slot_val(f, sym, v) :-
+    in_proto(b, p), proto_runs_in(p, f),
+    expr_builtin(b, K_BIND),
+    expr_arg(b, 0, sym_e), expr_val(f, sym_e, sv), val_sym(sv, sym),
+    expr_arg(b, 1, ptr_e), ptr_alloc_val(f, ptr_e, alloc_e),
+    expr_arg(alloc_e, 0, val_e),
+    expr_val(f, val_e, v).
+
+slot_type_shape(f, sym, sh) :-
+    in_proto(b, p), proto_runs_in(p, f),
+    expr_builtin(b, K_BIND),
+    expr_arg(b, 0, sym_e), expr_val(f, sym_e, sv), val_sym(sv, sym),
+    expr_arg(b, 1, ptr_e), ptr_alloc_val(f, ptr_e, alloc_e),
+    expr_arg(alloc_e, 0, val_e),
+    expr_type_shape(f, val_e, sh).
+
+slot_shape_val(f, sym, sh) :-
+    in_proto(b, p), proto_runs_in(p, f),
+    expr_builtin(b, K_BIND),
+    expr_arg(b, 0, sym_e), expr_val(f, sym_e, sv), val_sym(sv, sym),
+    expr_arg(b, 1, ptr_e), ptr_alloc_val(f, ptr_e, alloc_e),
+    expr_arg(alloc_e, 0, val_e),
+    expr_shape_val(f, val_e, sh).
+
+slot_unknown_val(f, sym) :-
+    in_proto(b, p), proto_runs_in(p, f),
+    expr_builtin(b, K_BIND),
+    expr_arg(b, 0, sym_e), expr_val(f, sym_e, sv), val_sym(sv, sym),
+    expr_arg(b, 1, ptr_e), ptr_alloc_val(f, ptr_e, alloc_e),
+    expr_arg(alloc_e, 0, val_e),
+    expr_unknown_val(f, val_e).
+
+slot_unknown_shape(f, sym) :-
+    in_proto(b, p), proto_runs_in(p, f),
+    expr_builtin(b, K_BIND),
+    expr_arg(b, 0, sym_e), expr_val(f, sym_e, sv), val_sym(sv, sym),
+    expr_arg(b, 1, ptr_e), ptr_alloc_val(f, ptr_e, alloc_e),
+    expr_arg(alloc_e, 0, val_e),
+    expr_unknown_shape(f, val_e).
+
+// #bind(sym, #allocate(shape_ptr, _)) has known shape, unknown initial value
+slot_type_shape(f, sym, sh),
+slot_unknown_val(f, sym) :-
+    in_proto(b, p), proto_runs_in(p, f),
+    expr_builtin(b, K_BIND),
+    expr_arg(b, 0, sym_e), expr_val(f, sym_e, sv), val_sym(sv, sym),
+    expr_arg(b, 1, ptr_e), ptr_alloc_shape(f, ptr_e, sh).
+
+// #bind(sym, ptr) from any non-alloc pointer (e.g. #block return) -> conservatively unknown
+slot_unknown_val(f, sym),
+slot_unknown_shape(f, sym) :-
+    in_proto(b, p), proto_runs_in(p, f),
+    expr_builtin(b, K_BIND),
+    expr_arg(b, 0, sym_e), expr_val(f, sym_e, sv), val_sym(sv, sym),
+    expr_arg(b, 1, ptr_e),
+    expr_builtin(ptr_e, k),
+    k != K_ALLOCATE_VAL, k != K_ALLOCATE.
+
+// #write(dst_slot, val_e): Lang enforces shape invariance on #write, so shape stays valid,
+// while the runtime value becomes mutated (unknown).
+slot_unknown_val(target_f, sym) :-
+    in_proto(w, p), proto_runs_in(p, f),
+    expr_builtin(w, K_WRITE),
+    expr_arg(w, 0, dst_e),
+    ptr_slot(f, dst_e, target_f, sym).
+
+// #deref(slot_ptr) reads slot_val / slot_type_shape / slot_shape_val
+expr_val(f, e, v) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, ptr_e),
+    ptr_slot(f, ptr_e, target_f, sym),
+    slot_val(target_f, sym, v).
+
+expr_type_shape(f, e, sh) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, ptr_e),
+    ptr_slot(f, ptr_e, target_f, sym),
+    slot_type_shape(target_f, sym, sh).
+
+expr_shape_val(f, e, sh) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, ptr_e),
+    ptr_slot(f, ptr_e, target_f, sym),
+    slot_shape_val(target_f, sym, sh).
+
+expr_unknown_val(f, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, ptr_e),
+    ptr_slot(f, ptr_e, target_f, sym),
+    slot_unknown_val(target_f, sym).
+
+expr_unknown_shape(f, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, ptr_e),
+    ptr_slot(f, ptr_e, target_f, sym),
+    slot_unknown_shape(target_f, sym).
+
+// #deref(const_struct_field_ptr) reads constant child_v directly
+expr_val(f, e, child_v) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, ptr_e),
+    ptr_const_val(f, ptr_e, child_v).
+
+// #deref(#block(p, _)): if p breaks with a known shape/val, propagate it; otherwise unknown
+expr_val(f, e, v) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, blk_e),
+    expr_builtin(blk_e, K_BLOCK),
+    block_target(blk_e, callee_p),
+    proto_result_val(callee_p, blk_e, v).
+
+expr_type_shape(f, e, sh) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, blk_e),
+    expr_builtin(blk_e, K_BLOCK),
+    block_target(blk_e, callee_p),
+    proto_result_shape(callee_p, blk_e, sh).
+
+expr_unknown_val(f, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, blk_e),
+    expr_builtin(blk_e, K_BLOCK),
+    block_has_unknown(blk_e).
+
+expr_unknown_val(f, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, blk_e),
+    expr_builtin(blk_e, K_BLOCK),
+    block_target(blk_e, callee_p),
+    proto_result_unknown_val(callee_p, blk_e).
+
+expr_unknown_shape(f, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, blk_e),
+    expr_builtin(blk_e, K_BLOCK),
+    block_has_unknown(blk_e).
+
+expr_unknown_shape(f, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, blk_e),
+    expr_builtin(blk_e, K_BLOCK),
+    block_target(blk_e, callee_p),
+    proto_result_unknown_shape(callee_p, blk_e).
+
+// #deref(#in) is always runtime-unknown
+expr_unknown_val(f, e),
+expr_unknown_shape(f, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, ptr_e),
+    expr_builtin(ptr_e, K_IN).
+
+// ----------------------------------------------------------------------------
+// 1.5 Prototype Return Value / Shape Propagation (#evaluate, #branch, #break)
+// ----------------------------------------------------------------------------
+// AST proto normal exit (root expression) & early #break(v)
+proto_result_val(p, f, v) :-
+    proto_runs_in(p, f),
+    is_ast_proto(p),
+    proto_root(p, r),
+    expr_val(f, r, v).
+
+proto_result_shape(p, f, sh) :-
+    proto_runs_in(p, f),
+    is_ast_proto(p),
+    proto_root(p, r),
+    expr_type_shape(f, r, sh).
+
+proto_result_shape_val(p, f, sh) :-
+    proto_runs_in(p, f),
+    is_ast_proto(p),
+    proto_root(p, r),
+    expr_shape_val(f, r, sh).
+
+proto_result_unknown_val(p, f) :-
+    proto_runs_in(p, f),
+    is_ast_proto(p),
+    proto_root(p, r),
+    expr_unknown_val(f, r).
+
+proto_result_unknown_shape(p, f) :-
+    proto_runs_in(p, f),
+    is_ast_proto(p),
+    proto_root(p, r),
+    expr_unknown_shape(f, r).
+
+// Early #break(val_e) inside proto p
+proto_result_val(p, f, v) :-
+    proto_runs_in(p, f),
+    in_proto(brk, p),
+    expr_builtin(brk, K_BREAK),
+    expr_arg(brk, 0, val_e),
+    expr_val(f, val_e, v).
+
+proto_result_shape(p, f, sh) :-
+    proto_runs_in(p, f),
+    in_proto(brk, p),
+    expr_builtin(brk, K_BREAK),
+    expr_arg(brk, 0, val_e),
+    expr_type_shape(f, val_e, sh).
+
+proto_result_shape_val(p, f, sh) :-
+    proto_runs_in(p, f),
+    in_proto(brk, p),
+    expr_builtin(brk, K_BREAK),
+    expr_arg(brk, 0, val_e),
+    expr_shape_val(f, val_e, sh).
+
+proto_result_unknown_val(p, f) :-
+    proto_runs_in(p, f),
+    in_proto(brk, p),
+    expr_builtin(brk, K_BREAK),
+    expr_arg(brk, 0, val_e),
+    expr_unknown_val(f, val_e).
+
+proto_result_unknown_shape(p, f) :-
+    proto_runs_in(p, f),
+    in_proto(brk, p),
+    expr_builtin(brk, K_BREAK),
+    expr_arg(brk, 0, val_e),
+    expr_unknown_shape(f, val_e).
+
+// Non-AST prototypes (Intrinsic / FfiExtern / FfiBindPtr): known return shape, runtime-unknown value
+proto_result_shape(p, f, sh),
+proto_result_unknown_val(p, f) :-
+    proto_runs_in(p, f),
+    proto_return_shape(p, sh).
+
+// #evaluate(p) receives target proto's results
+expr_val(f, ev, v) :-
+    in_proto(ev, caller_p), proto_runs_in(caller_p, f),
+    eval_target(ev, callee_p),
+    proto_result_val(callee_p, f, v).
+
+expr_type_shape(f, ev, sh) :-
+    in_proto(ev, caller_p), proto_runs_in(caller_p, f),
+    eval_target(ev, callee_p),
+    proto_result_shape(callee_p, f, sh).
+
+expr_shape_val(f, ev, sh) :-
+    in_proto(ev, caller_p), proto_runs_in(caller_p, f),
+    eval_target(ev, callee_p),
+    proto_result_shape_val(callee_p, f, sh).
+
+expr_unknown_val(f, ev) :-
+    in_proto(ev, caller_p), proto_runs_in(caller_p, f),
+    eval_has_unknown(ev).
+
+expr_unknown_val(f, ev) :-
+    in_proto(ev, caller_p), proto_runs_in(caller_p, f),
+    eval_target(ev, callee_p),
+    proto_result_unknown_val(callee_p, f).
+
+expr_unknown_shape(f, ev) :-
+    in_proto(ev, caller_p), proto_runs_in(caller_p, f),
+    eval_has_unknown(ev).
+
+expr_unknown_shape(f, ev) :-
+    in_proto(ev, caller_p), proto_runs_in(caller_p, f),
+    eval_target(ev, callee_p),
+    proto_result_unknown_shape(callee_p, f).
+
+// #branch(c, t_p, e_p) merges both branch prototypes' results
+expr_val(f, br, v) :-
+    in_proto(br, caller_p), proto_runs_in(caller_p, f),
+    branch_target(br, callee_p),
+    proto_result_val(callee_p, f, v).
+
+expr_type_shape(f, br, sh) :-
+    in_proto(br, caller_p), proto_runs_in(caller_p, f),
+    branch_target(br, callee_p),
+    proto_result_shape(callee_p, f, sh).
+
+expr_shape_val(f, br, sh) :-
+    in_proto(br, caller_p), proto_runs_in(caller_p, f),
+    branch_target(br, callee_p),
+    proto_result_shape_val(callee_p, f, sh).
+
+expr_unknown_val(f, br) :-
+    in_proto(br, caller_p), proto_runs_in(caller_p, f),
+    branch_target(br, callee_p),
+    proto_result_unknown_val(callee_p, f).
+
+expr_unknown_shape(f, br) :-
+    in_proto(br, caller_p), proto_runs_in(caller_p, f),
+    branch_target(br, callee_p),
+    proto_result_unknown_shape(callee_p, f).
+
+// ----------------------------------------------------------------------------
+// 1.6 Frame Escape & Disqualifier Rules
+// ----------------------------------------------------------------------------
+// A frame pointer or slot pointer of target_f escapes if:
+// Helper: any expression pointing to frame target_f or one of its slots
+.decl ptr_into_frame(f: number, e: number, target_f: number)
+ptr_into_frame(f, e, target_f) :- ptr_frame(f, e, target_f).
+ptr_into_frame(f, e, target_f) :- ptr_slot(f, e, target_f, _).
+
+// (a) returned via #break(ptr)
+frame_escapes(target_f) :-
+    in_proto(brk, p), proto_runs_in(p, f),
+    expr_builtin(brk, K_BREAK),
+    expr_arg(brk, 0, val_e),
+    ptr_into_frame(f, val_e, target_f).
+
+// (b) stored into a slot of a DIFFERENT frame via #bind(_, #allocate_val(ptr, _))
+frame_escapes(target_f) :-
+    in_proto(b, p), proto_runs_in(p, f),
+    expr_builtin(b, K_BIND),
+    expr_arg(b, 1, ptr_e), ptr_alloc_val(f, ptr_e, alloc_e),
+    expr_arg(alloc_e, 0, val_e),
+    ptr_into_frame(f, val_e, target_f),
+    target_f != f.
+
+// (c) written via #write(_, ptr)
+frame_escapes(target_f) :-
+    in_proto(w, p), proto_runs_in(p, f),
+    expr_builtin(w, K_WRITE),
+    expr_arg(w, 1, val_e),
+    ptr_into_frame(f, val_e, target_f).
+
+// (d) sent across a coroutine boundary via #resume(_, ptr)
+frame_escapes(target_f) :-
+    in_proto(r, p), proto_runs_in(p, f),
+    expr_builtin(r, K_RESUME),
+    expr_arg(r, 1, val_e),
+    ptr_into_frame(f, val_e, target_f).
+
+// (e) a prototype that may inspect/escape #this (e.g. FFI / runtime intrinsic) runs in f
+frame_escapes(f) :-
+    proto_runs_in(p, f),
+    proto_may_escape_this(p).
+
+// (f) coroutine creation or root-frame reflection inside f
+frame_has_coro_or_unknown_write(f) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, k),
+    (k = K_NEW ; k = K_CORO_ROOT_FRAME ; k = K_RESUME).
+
+// ============================================================================
+// Stratum 2+: Stratified Negations, Aggregations, and Public IDB Outputs
+// ============================================================================
+
+// Helper: aggregate across frames for expression-level facts
+.decl expr_sym_any(e: number, sym: number)
+expr_sym_any(e, sym) :-
+    expr_val(_, e, v),
+    val_sym(v, sym).
+
+.decl expr_has_unknown_val_any(e: number)
+expr_has_unknown_val_any(e) :- expr_unknown_val(_, e).
+
+.decl expr_has_unknown_shape_any(e: number)
+expr_has_unknown_shape_any(e) :- expr_unknown_shape(_, e).
+
+.decl expr_type_shape_any(e: number, sh: number)
+expr_type_shape_any(e, sh) :- expr_type_shape(_, e, sh).
+
+.decl expr_shape_val_any(e: number, sh: number)
+expr_shape_val_any(e, sh) :- expr_shape_val(_, e, sh).
+
+// 1. Unique constant Symbol expressions
+.decl expr_sym_count(e: number, c: number)
+expr_sym_count(e, c) :-
+    expr_sym_any(e, _),
+    c = count : { expr_sym_any(e, _) }.
+
+.decl expr_const_sym(e: number, sym: number)
+.output expr_const_sym
+expr_const_sym(e, sym) :-
+    expr_sym_any(e, sym),
+    expr_sym_count(e, 1),
+    !expr_has_unknown_val_any(e).
+
+// 2. Unique static layout Shape of expression results
+.decl expr_type_shape_count(e: number, c: number)
+expr_type_shape_count(e, c) :-
+    expr_type_shape_any(e, _),
+    c = count : { expr_type_shape_any(e, _) }.
+
+.decl expr_static_shape(e: number, sh: number)
+.output expr_static_shape
+expr_static_shape(e, sh) :-
+    expr_type_shape_any(e, sh),
+    expr_type_shape_count(e, 1),
+    !expr_has_unknown_shape_any(e).
+
+// 3. Unique constant ShapeVal (Pointer(Shape)) target
+.decl expr_shape_val_count(e: number, c: number)
+expr_shape_val_count(e, c) :-
+    expr_shape_val_any(e, _),
+    c = count : { expr_shape_val_any(e, _) }.
+
+.decl expr_const_shape_val(e: number, sh: number)
+.output expr_const_shape_val
+expr_const_shape_val(e, sh) :-
+    expr_shape_val_any(e, sh),
+    expr_shape_val_count(e, 1),
+    !expr_has_unknown_val_any(e).
+
+// 4. Monomorphic #evaluate(p) and #block(p, _) call sites
+.decl eval_target_count(ev_e: number, c: number)
+eval_target_count(ev, c) :-
+    eval_target(ev, _),
+    c = count : { eval_target(ev, _) }.
+
+.decl monomorphic_eval(ev_e: number, p: number)
+.output monomorphic_eval
+monomorphic_eval(ev, p) :-
+    eval_target(ev, p),
+    eval_target_count(ev, 1),
+    !eval_has_unknown(ev).
+
+.decl block_target_count(blk_e: number, c: number)
+block_target_count(b, c) :-
+    block_target(b, _),
+    c = count : { block_target(b, _) }.
+
+.decl monomorphic_block(blk_e: number, p: number)
+.output monomorphic_block
+monomorphic_block(b, p) :-
+    block_target(b, p),
+    block_target_count(b, 1),
+    !block_has_unknown(b).
+
+// 5. Dynamic key detection (Stratum 3: depends on !expr_const_sym from Stratum 2)
+.decl frame_dynamic_field(f: number)
+frame_dynamic_field(target_f) :-
+    in_proto(fe, p), proto_runs_in(p, f),
+    expr_builtin(fe, K_FIELD),
+    expr_arg(fe, 0, base),
+    expr_arg(fe, 1, key_e),
+    ptr_frame(f, base, target_f),
+    !expr_const_sym(key_e, _).
+
+frame_dynamic_field(f) :-
+    in_proto(be, p), proto_runs_in(p, f),
+    expr_builtin(be, K_BIND),
+    expr_arg(be, 0, key_e),
+    !expr_const_sym(key_e, _).
+
+// 6. StaticFrame eligibility (Stratum 4: depends on !frame_dynamic_field)
+.decl static_frame(f: number)
+.output static_frame
+static_frame(f) :-
+    is_block_frame(f),
+    !frame_escapes(f),
+    !frame_dynamic_field(f),
+    !frame_dynamic_alloc(f),
+    !frame_unknown_eval(f),
+    !frame_has_coro_or_unknown_write(f).
+
+// 7. Static slot shapes for StaticFrames
+.decl slot_shape_count(f: number, sym: number, c: number)
+slot_shape_count(f, sym, c) :-
+    slot_type_shape(f, sym, _),
+    c = count : { slot_type_shape(f, sym, _) }.
+
+.decl frame_static_slot(f: number, sym: number, sh: number)
+.output frame_static_slot
+frame_static_slot(f, sym, sh) :-
+    static_frame(f),
+    frame_has_slot(f, sym),
+    slot_type_shape(f, sym, sh),
+    slot_shape_count(f, sym, 1),
+    !slot_unknown_shape(f, sym).
