@@ -5,6 +5,7 @@
 
 #include "../ast/Ast.h"
 #include "../ast/AstCodec.h"
+#include "../ast/AstPrinter.h"
 #include "../ast/PackFormat.h"
 #include "EmbeddedStub.h"
 #include "../parser/Layer0.h"
@@ -151,6 +152,11 @@ Runtime::Value build_ast_module(Runtime::RuntimeContext& rt) {
         {"to_proto", native_proto(rt, "capabilities.ast.to_proto", [](Evaluator& ev) {
             Ast::ExprPtr expr = load_ast_node(ev.rt.as<uint64_t>(read_field(ev, "ast")));
             return ev.rt.make_proto(ev.rt.prototypes.create_ast(std::move(expr)));
+        })},
+        {"to_text", native_proto(rt, "capabilities.ast.to_text", [](Evaluator& ev) {
+            Ast::ExprPtr expr = load_ast_node(ev.rt.as<uint64_t>(read_field(ev, "ast")));
+            std::string text = Ast::to_text(expr);
+            return ev.rt.make_raw_bytes(text);
         })},
         {"serialize", native_proto(rt, "capabilities.ast.serialize", [](Evaluator& ev) {
             Ast::ExprPtr expr = load_ast_node(ev.rt.as<uint64_t>(read_field(ev, "ast")));
