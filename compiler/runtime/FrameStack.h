@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Shape.h"
-#include "SymbolPool.h"
+#include "../utility/SymbolPool.h"
 
 #include <coroutine>
 #include <cstdint>
