@@ -40,6 +40,14 @@ public:
         out_.is_ast_proto.push_back(0);
         int32_t root_e = visit_expr(root, 0);
         out_.proto_root.emplace_back(0, root_e);
+        // Emit shape_field(sh, field_sym, field_sh) for every interned shape (including built-ins SH_POINTER, etc.).
+        for (size_t sid = 1; sid < out_.shapes.all().size(); ++sid) {
+            const auto fields = out_.shapes.all()[sid].fields;
+            for (const auto& f : fields) {
+                int32_t fsh = out_.shapes.intern(f.shape);
+                out_.shape_field.emplace_back(static_cast<int32_t>(sid), intern_sym(f.name), fsh);
+            }
+        }
         return std::move(out_);
     }
 
@@ -457,6 +465,7 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
     insert2("val_proto", facts.val_proto);
     insert2("val_shape", facts.val_shape);
     insert3("struct_field", facts.struct_field);
+    insert3("shape_field", facts.shape_field);
     insert1("is_ast_proto", facts.is_ast_proto);
     insert2("proto_return_shape", facts.proto_return_shape);
     insert1("proto_may_escape_this", facts.proto_may_escape_this);

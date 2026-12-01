@@ -81,6 +81,8 @@
 // Single-hop StructVal constant field edges (recursive in Datalog, no flattening)
 .decl struct_field(v: number, field_sym: number, child_v: number)
 .input struct_field
+.decl shape_field(sh: number, field_sym: number, field_sh: number)
+.input shape_field
 
 // Prototype metadata
 .decl is_ast_proto(p: number)
@@ -120,6 +122,7 @@
 .decl ptr_const_val(f: number, e: number, v: number)
 .decl ptr_alloc_val(f: number, e: number, alloc_e: number)
 .decl ptr_alloc_shape(f: number, e: number, sh: number)
+.decl ptr_field_shape(f: number, e: number, sh: number)
 
 // Constant AstValue propagation (expressions & frame slots)
 .decl expr_val(f: number, e: number, v: number)
@@ -374,6 +377,29 @@ ptr_const_val(f, e, child_v) :-
     val_sym(kv, field_sym),
     struct_field(parent_v, field_sym, child_v).
 
+// #field(slot_ptr, const_sym) where slot has known shape -> ptr_field_shape(field_sh)
+ptr_field_shape(f, e, field_sh) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_FIELD),
+    expr_arg(e, 0, base),
+    expr_arg(e, 1, key_e),
+    ptr_slot(f, base, target_f, slot_sym),
+    slot_type_shape(target_f, slot_sym, sh),
+    expr_val(f, key_e, kv),
+    val_sym(kv, field_sym),
+    shape_field(sh, field_sym, field_sh).
+
+// Recursive #field on nested known-shape struct/pointer field
+ptr_field_shape(f, e, field_sh) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_FIELD),
+    expr_arg(e, 0, base),
+    expr_arg(e, 1, key_e),
+    ptr_field_shape(f, base, parent_sh),
+    expr_val(f, key_e, kv),
+    val_sym(kv, field_sym),
+    shape_field(parent_sh, field_sym, field_sh).
+
 // ----------------------------------------------------------------------------
 // 1.4 Allocation, Binding, Deref, and Write (with #write Shape Invariance)
 // ----------------------------------------------------------------------------
@@ -510,6 +536,13 @@ expr_val(f, e, child_v) :-
     expr_builtin(e, K_DEREF),
     expr_arg(e, 0, ptr_e),
     ptr_const_val(f, ptr_e, child_v).
+
+// #deref(ptr_field_shape) yields known field_sh (value stays runtime-unknown unless ptr_const_val)
+expr_type_shape(f, e, field_sh) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, ptr_e),
+    ptr_field_shape(f, ptr_e, field_sh).
 
 // #deref(#block(p, _)): if p breaks with a known shape/val, propagate it; otherwise unknown
 expr_val(f, e, v) :-
