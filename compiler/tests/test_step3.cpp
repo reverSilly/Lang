@@ -158,10 +158,10 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
         make_expr<BuiltinExpr>(
             BuiltinKind::Bind,
             std::vector<ExprPtr>{
-                make_expr<WordExpr>("nested_var"),
+                make_symbol_expr("nested_var"),
                 make_expr<BuiltinExpr>(
                     BuiltinKind::AllocateVal,
-                    std::vector<ExprPtr>{make_expr<WordExpr>("inner_val"), make_expr<ValueExpr>(reify_ast_value(rt, rt.push<uint8_t>(rt.shapes.raw1_shape, 0)))}),
+                    std::vector<ExprPtr>{make_symbol_expr("inner_val"), make_expr<ValueExpr>(reify_ast_value(rt, rt.push<uint8_t>(rt.shapes.raw1_shape, 0)))}),
             }),
         fe.parse("#resume(#caller, first_reply)"),
     });
@@ -171,10 +171,10 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
         make_expr<BuiltinExpr>(
             BuiltinKind::Bind,
             std::vector<ExprPtr>{
-                make_expr<WordExpr>("secret"),
+                make_symbol_expr("secret"),
                 make_expr<BuiltinExpr>(
                     BuiltinKind::AllocateVal,
-                    std::vector<ExprPtr>{make_expr<WordExpr>("root_val"), make_expr<ValueExpr>(reify_ast_value(rt, rt.push<uint8_t>(rt.shapes.raw1_shape, 0)))}),
+                    std::vector<ExprPtr>{make_symbol_expr("root_val"), make_expr<ValueExpr>(reify_ast_value(rt, rt.push<uint8_t>(rt.shapes.raw1_shape, 0)))}),
             }),
         make_expr<BuiltinExpr>(
             BuiltinKind::Block,
