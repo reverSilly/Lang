@@ -1,4 +1,5 @@
 #include "LlvmBackend.h"
+#include "../analysis/StaticAnalysis.h"
 
 #include <cstring>
 #include <stdexcept>
@@ -146,6 +147,7 @@ public:
         if (!root) {
             throw std::runtime_error("LlvmBackend: null AST root");
         }
+        analysis_ = Analysis::analyze_ast(root);
 
         // Create module-private constant table placeholders & init function upfront.
         // Replaced with exact-sized [K x i64] / [TOTAL_BYTES x i8] globals after lowering.
@@ -349,23 +351,7 @@ private:
     }
 
     uint64_t shape_struct_id(const Ast::AstShape& s) {
-        std::string key = "SH:";
-        key += std::to_string(s.size);
-        key.push_back(':');
-        key += std::to_string(s.align);
-        key.push_back(':');
-        key += std::to_string(s.fields.size());
-        key.push_back(':');
-        for (const auto& f : s.fields) {
-            append_len_str(key, f.name);
-            key += std::to_string(f.offset);
-            key.push_back(':');
-            key += std::to_string(f.mutability);
-            key.push_back(':');
-            key += std::to_string(shape_struct_id(f.shape));
-            key.push_back(',');
-        }
-        return intern_struct_key(key);
+        return static_cast<uint64_t>(analysis_.shapes.intern(s));
     }
 
     static std::string intrinsic_spec_key(const Ast::AstIntrinsicSpec& spec) {
@@ -676,10 +662,45 @@ private:
             {rt_ctx_arg_, f_ptr});
     }
 
-    llvm::Value* emit_eval_proto_and_check_break(llvm::Value* proto_val) {
-        llvm::Value* res = builder_.CreateCall(
-            rt_fn("lang_rt_eval_proto", lang_val_ty_, {ptr_ty_, lang_val_ty_, ptr_ty_}),
-            {rt_ctx_arg_, proto_val, sub_brk_slot_});
+    llvm::Function* get_or_emit_ast_proto_fn(const Ast::ExprPtr& ast) {
+        const uint64_t body_id = expr_struct_id(ast);
+        if (auto it = ast_proto_fn_cache_.find(body_id); it != ast_proto_fn_cache_.end()) {
+            return it->second;
+        }
+        // Forward-declare and insert into cache BEFORE lowering body so self- and
+        // mutual-recursive monomorphic calls resolve cleanly without infinite recursion.
+        std::string fn_name = "lang_proto_" + std::to_string(proto_counter_++);
+        llvm::Function* pfn = create_proto_fn(fn_name, llvm::Function::InternalLinkage);
+        ast_proto_fn_cache_.emplace(body_id, pfn);
+        {
+            FnScopeGuard guard(*this, pfn);
+            llvm::Value* result = lower_expr(ast);
+            if (result != nullptr && !builder_.GetInsertBlock()->getTerminator()) {
+                emit_return(0, result);
+            }
+        }
+        return pfn;
+    }
+
+    llvm::Function* resolve_direct_proto_fn(int32_t proto_id) {
+        if (proto_id <= 0 || static_cast<size_t>(proto_id) >= analysis_.proto_val_by_id.size()) {
+            return nullptr;
+        }
+        const Ast::AstValue* av = analysis_.proto_val_by_id[static_cast<size_t>(proto_id)];
+        if (!av) return nullptr;
+        if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data)) {
+            return ap->ast ? get_or_emit_ast_proto_fn(ap->ast) : nullptr;
+        }
+        if (const auto* iv = std::get_if<Ast::IntrinsicVal>(&av->data)) {
+            if (std::holds_alternative<Ast::AstRuntimeOp>(iv->spec)) {
+                return nullptr;
+            }
+            return get_or_emit_intrinsic_fn(*iv);
+        }
+        return nullptr;
+    }
+
+    llvm::Value* emit_check_sub_break(llvm::Value* res) {
         llvm::Value* brk = builder_.CreateLoad(i8_ty_, sub_brk_slot_);
         llvm::Value* is_brk = builder_.CreateICmpNE(brk, llvm::ConstantInt::get(i8_ty_, 0), "is.brk");
 
@@ -692,6 +713,18 @@ private:
 
         builder_.SetInsertPoint(cont_bb);
         return res;
+    }
+
+    llvm::Value* emit_direct_proto_and_check_break(llvm::Function* fn) {
+        llvm::Value* res = builder_.CreateCall(fn, {rt_ctx_arg_, sub_brk_slot_});
+        return emit_check_sub_break(res);
+    }
+
+    llvm::Value* emit_eval_proto_and_check_break(llvm::Value* proto_val) {
+        llvm::Value* res = builder_.CreateCall(
+            rt_fn("lang_rt_eval_proto", lang_val_ty_, {ptr_ty_, lang_val_ty_, ptr_ty_}),
+            {rt_ctx_arg_, proto_val, sub_brk_slot_});
+        return emit_check_sub_break(res);
     }
 
     llvm::Value* lower_shape(const Ast::AstShape& s) {
@@ -977,15 +1010,7 @@ private:
                 } else if constexpr (std::is_same_v<T, Ast::ShapeVal>) {
                     return register_const_entry(sid, 24, 8, false, nullptr, ConstShapeSpec{v.shape});
                 } else if constexpr (std::is_same_v<T, Ast::AstProtoVal>) {
-                    const uint64_t body_id = expr_struct_id(v.ast);
-                    llvm::Function* pfn = nullptr;
-                    if (auto it = ast_proto_fn_cache_.find(body_id); it != ast_proto_fn_cache_.end()) {
-                        pfn = it->second;
-                    } else {
-                        std::string fn_name = "lang_proto_" + std::to_string(proto_counter_++);
-                        pfn = emit_function(fn_name, llvm::Function::InternalLinkage, v.ast);
-                        ast_proto_fn_cache_.emplace(body_id, pfn);
-                    }
+                    llvm::Function* pfn = get_or_emit_ast_proto_fn(v.ast);
                     return register_const_entry(sid, 8, 8, false, nullptr, ConstProtoSpec{pfn});
                 } else if constexpr (std::is_same_v<T, Ast::IntrinsicVal>) {
                     if (const auto* rtop = std::get_if<Ast::AstRuntimeOp>(&v.spec)) {
@@ -1269,8 +1294,93 @@ private:
         builder_.CreateRetVoid();
     }
 
-    llvm::Value* lower_builtin(const Ast::BuiltinExpr& b) {
+    llvm::Function* try_monomorphic_target(const Ast::Expr* expr, int branch_idx = 0) {
+        std::optional<int32_t> pid;
+        if (branch_idx == 0) {
+            if (const auto* b = std::get_if<Ast::BuiltinExpr>(&expr->node)) {
+                if (b->kind == Ast::BuiltinKind::Evaluate) pid = analysis_.monomorphic_eval_proto(expr);
+                else if (b->kind == Ast::BuiltinKind::Block) pid = analysis_.monomorphic_block_proto(expr);
+            }
+        } else {
+            pid = analysis_.monomorphic_branch_proto(expr, branch_idx);
+        }
+        return pid ? resolve_direct_proto_fn(*pid) : nullptr;
+    }
+
+    llvm::Value* lower_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr) {
         using K = Ast::BuiltinKind;
+
+        if (b.kind == K::Evaluate) {
+            if (llvm::Function* direct_fn = try_monomorphic_target(expr)) {
+                if (!std::holds_alternative<Ast::ValueExpr>(b.args[0]->node)) {
+                    if (!lower_expr(b.args[0])) return nullptr;
+                }
+                return emit_direct_proto_and_check_break(direct_fn);
+            }
+        } else if (b.kind == K::Block) {
+            if (llvm::Function* direct_fn = try_monomorphic_target(expr)) {
+                if (!std::holds_alternative<Ast::ValueExpr>(b.args[0]->node)) {
+                    if (!lower_expr(b.args[0])) return nullptr;
+                }
+                llvm::Value* mut_val = lower_expr(b.args[1]);
+                if (!mut_val) return nullptr;
+                llvm::Value* is_mut = emit_read_scalar(mut_val, i8_ty_);
+                return builder_.CreateCall(
+                    rt_fn("lang_rt_block_fn", lang_val_ty_, {ptr_ty_, ptr_ty_, i8_ty_}),
+                    {rt_ctx_arg_, direct_fn, is_mut});
+            }
+        } else if (b.kind == K::Branch) {
+            llvm::Value* cond_val = lower_expr(b.args[0]);
+            if (!cond_val) return nullptr;
+            llvm::Value* cond_i8 = emit_read_scalar(cond_val, i8_ty_);
+            llvm::Value* cond_i1 = builder_.CreateICmpNE(cond_i8, llvm::ConstantInt::get(i8_ty_, 0), "br.cond");
+
+            auto* then_bb = llvm::BasicBlock::Create(ctx_, "br.then", current_fn_);
+            auto* else_bb = llvm::BasicBlock::Create(ctx_, "br.else", current_fn_);
+            auto* merge_bb = llvm::BasicBlock::Create(ctx_, "br.merge", current_fn_);
+            builder_.CreateCondBr(cond_i1, then_bb, else_bb);
+
+            auto lower_branch_arm = [&](const Ast::ExprPtr& arm_expr, int branch_idx) -> llvm::Value* {
+                if (llvm::Function* direct_fn = try_monomorphic_target(expr, branch_idx)) {
+                    if (!std::holds_alternative<Ast::ValueExpr>(arm_expr->node)) {
+                        if (!lower_expr(arm_expr)) return nullptr;
+                    }
+                    return emit_direct_proto_and_check_break(direct_fn);
+                }
+                llvm::Value* pv = lower_expr(arm_expr);
+                if (!pv) return nullptr;
+                return emit_eval_proto_and_check_break(pv);
+            };
+
+            builder_.SetInsertPoint(then_bb);
+            llvm::Value* then_val = lower_branch_arm(b.args[1], 1);
+            llvm::BasicBlock* then_end = builder_.GetInsertBlock();
+            if (then_val && !then_end->getTerminator()) {
+                builder_.CreateBr(merge_bb);
+            }
+
+            builder_.SetInsertPoint(else_bb);
+            llvm::Value* else_val = lower_branch_arm(b.args[2], 2);
+            llvm::BasicBlock* else_end = builder_.GetInsertBlock();
+            if (else_val && !else_end->getTerminator()) {
+                builder_.CreateBr(merge_bb);
+            }
+
+            builder_.SetInsertPoint(merge_bb);
+            llvm::PHINode* phi = builder_.CreatePHI(lang_val_ty_, 2, "br.res");
+            if (then_val && then_end->getTerminator() && !llvm::isa<llvm::ReturnInst>(then_end->getTerminator())) {
+                phi->addIncoming(then_val, then_end);
+            }
+            if (else_val && else_end->getTerminator() && !llvm::isa<llvm::ReturnInst>(else_end->getTerminator())) {
+                phi->addIncoming(else_val, else_end);
+            }
+            if (phi->getNumIncomingValues() == 0) {
+                phi->eraseFromParent();
+                builder_.CreateUnreachable();
+                return nullptr;
+            }
+            return phi;
+        }
 
         std::vector<llvm::Value*> args;
         args.reserve(b.args.size());
@@ -1425,7 +1535,7 @@ private:
                     }
                     return last;
                 } else if constexpr (std::is_same_v<T, Ast::BuiltinExpr>) {
-                    return lower_builtin(node);
+                    return lower_builtin(node, expr.get());
                 }
             },
             expr->node);
@@ -1449,6 +1559,7 @@ private:
     llvm::Value* out_is_break_arg_ = nullptr;
     llvm::Value* sub_brk_slot_ = nullptr;
     llvm::Value* entry_mark_ = nullptr;
+    Analysis::AnalysisResult analysis_;
     uint64_t proto_counter_ = 0;
     uint64_t next_struct_id_ = 1;
     uint64_t const_data_size_ = 0;
