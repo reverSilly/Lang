@@ -153,11 +153,9 @@ public:
             mod_, ptr_ty_, false, llvm::GlobalValue::InternalLinkage,
             llvm::ConstantPointerNull::get(ptr_ty_), ".lang_const_ctx");
         const_shapes_gv_ = new llvm::GlobalVariable(
-            mod_, i64_ty_, false, llvm::GlobalValue::InternalLinkage,
-            llvm::Constant::getNullValue(i64_ty_), ".lang_const_shapes.tmp");
+            mod_, i64_ty_, false, llvm::GlobalValue::InternalLinkage, nullptr, ".lang_const_shapes.tmp");
         const_data_gv_ = new llvm::GlobalVariable(
-            mod_, i8_ty_, false, llvm::GlobalValue::InternalLinkage,
-            llvm::Constant::getNullValue(i8_ty_), ".lang_const_data.tmp");
+            mod_, i8_ty_, false, llvm::GlobalValue::InternalLinkage, nullptr, ".lang_const_data.tmp");
         const_init_fn_ = llvm::Function::Create(
             llvm::FunctionType::get(void_ty_, {ptr_ty_}, false),
             llvm::GlobalValue::InternalLinkage, "lang_module_const_init", &mod_);
@@ -278,6 +276,8 @@ private:
         fn->getArg(1)->setName("out_is_break");
         return fn;
     }
+
+
 
     void emit_return(uint8_t is_break, llvm::Value* val) {
         llvm::Value* committed = builder_.CreateCall(
@@ -456,11 +456,7 @@ private:
         std::string key = std::visit(
             [&](const auto& node) -> std::string {
                 using T = std::decay_t<decltype(node)>;
-                if constexpr (std::is_same_v<T, Ast::WordExpr>) {
-                    std::string k = "EW:";
-                    append_len_str(k, node.text);
-                    return k;
-                } else if constexpr (std::is_same_v<T, Ast::ValueExpr>) {
+                if constexpr (std::is_same_v<T, Ast::ValueExpr>) {
                     return "EV:" + std::to_string(value_struct_id(node.value));
                 } else if constexpr (std::is_same_v<T, Ast::BuiltinExpr>) {
                     std::string k = "EB:" + std::to_string(static_cast<uint8_t>(node.kind)) + ":" +
@@ -1401,9 +1397,7 @@ private:
         return std::visit(
             [&](const auto& node) -> llvm::Value* {
                 using T = std::decay_t<decltype(node)>;
-                if constexpr (std::is_same_v<T, Ast::WordExpr>) {
-                    return emit_make_sym(node.text);
-                } else if constexpr (std::is_same_v<T, Ast::ValueExpr>) {
+                if constexpr (std::is_same_v<T, Ast::ValueExpr>) {
                     return lower_value(node.value);
                 } else if constexpr (std::is_same_v<T, Ast::SequenceExpr>) {
                     if (node.items.empty()) {
