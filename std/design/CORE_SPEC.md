@@ -23,13 +23,12 @@
 
 ## 2. Standalone AST 与跨阶段序列化（`compiler/ast/Ast.h`、`AstCodec.cpp`）
 
-### 2.1 4 种 Core IR 节点
+### 2.1 3 种 Core IR 节点
 | AST 节点 | 语义 |
 | :--- | :--- |
-| `WordExpr { text }` | 求值为驻留后的 `Symbol` 值 |
 | `BuiltinExpr { kind, args }` | 调用 21 个 Core Builtin 之一（参数左到右求值） |
 | `SequenceExpr { items }` | 在当前帧顺序求值，返回最后一个表达式的值 |
-| `ValueExpr { value: AstValue }` | 求值为经 `intern_ast_value` 驻留后的运行时 `Value` |
+| `ValueExpr { value: AstValue }` | 求值为经 `intern_ast_value` 驻留后的运行时 `Value`（Layer 0 `Word` 直接产出 `ValueExpr(SymbolVal)`） |
 
 ### 2.2 8 种可跨阶段 `AstValue` 变体
 `RawBytes`、`SymbolVal`、`ShapeVal`、`AstProtoVal`、`IntrinsicVal`、`FfiExternVal`、`FfiBindPtrVal`、`StructVal`。

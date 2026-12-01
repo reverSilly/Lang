@@ -32,7 +32,7 @@ static void test_cpp_api() {
         assert(Backend::llvm_backend_version().empty());
         bool threw = false;
         try {
-            auto ast = Ast::make_expr<Ast::WordExpr>("hello");
+            auto ast = Ast::make_symbol_expr("hello");
             (void)Backend::emit_llvm(ast);
         } catch (const std::runtime_error&) {
             threw = true;
@@ -45,7 +45,7 @@ static void test_cpp_api() {
 
     // 1. Sequence + literals (mark/reset across dropped statements)
     auto seq_ast = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        Ast::make_expr<Ast::WordExpr>("ignored"),
+        Ast::make_symbol_expr("ignored"),
         make_raw8_expr(42),
     });
 

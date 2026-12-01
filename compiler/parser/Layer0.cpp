@@ -160,7 +160,7 @@ void Frontend::register_layer0() {
     grammar.define("Program", seq({grammar.ref("_"), grammar.ref("Expr"), grammar.ref("_"), eof()}));
 
     evaluator.on(word_id, [](const auto& ctx) -> Ast::ExprPtr {
-        return Ast::make_expr<Ast::WordExpr>(unescape_word(ctx.view()));
+        return Ast::make_symbol_expr(unescape_word(ctx.view()));
     });
 
     evaluator.on(builtin_id, [](const auto& ctx) -> Ast::ExprPtr {

@@ -918,9 +918,6 @@ EvalTask Evaluator::eval_expr(const Ast::ExprPtr& expr) {
     if (!expr) {
         throw std::runtime_error("Evaluator::eval_expr: null AST expression");
     }
-    if (const auto* w = std::get_if<Ast::WordExpr>(&expr->node)) {
-        co_return EvalOutcome{rt.make_symbol(rt.symbols.intern(w->text)), false};
-    }
     if (const auto* v = std::get_if<Ast::ValueExpr>(&expr->node)) {
         co_return EvalOutcome{intern_ast_value(rt, v->value), false};
     }
@@ -1091,8 +1088,10 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
                 std::string extra;
                 if (const auto* fb = std::get_if<Ast::BuiltinExpr>(&b.args[0]->node);
                     fb && fb->kind == K::Field && fb->args.size() == 2) {
-                    if (const auto* w = std::get_if<Ast::WordExpr>(&fb->args[1]->node)) {
-                        extra = "field '" + w->text + "' not found";
+                    if (const auto* ve = std::get_if<Ast::ValueExpr>(&fb->args[1]->node)) {
+                        if (const auto* sv = std::get_if<Ast::SymbolVal>(&ve->value.data)) {
+                            extra = "field '" + sv->name + "' not found";
+                        }
                     }
                 }
                 if (frame) {

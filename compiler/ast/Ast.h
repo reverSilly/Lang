@@ -189,11 +189,6 @@ struct AstStructField {
     uint8_t mutability = 0;
 };
 
-// Layer 0 Word: delayed interning (resolved to 4-byte SymbolId in RuntimeContext).
-struct WordExpr {
-    std::string text;
-};
-
 // Layer 0 Builtin invocation: #name or #name(arg1, arg2, ...)
 struct BuiltinExpr {
     BuiltinKind kind;
@@ -212,7 +207,6 @@ struct ValueExpr {
 
 struct Expr {
     using Variant = std::variant<
-        WordExpr,
         BuiltinExpr,
         SequenceExpr,
         ValueExpr>;
@@ -226,6 +220,10 @@ struct Expr {
 template <typename T, typename... Args>
 inline ExprPtr make_expr(Args&&... args) {
     return std::make_shared<const Expr>(T{std::forward<Args>(args)...});
+}
+
+inline ExprPtr make_symbol_expr(std::string name) {
+    return make_expr<ValueExpr>(AstValue(SymbolVal{std::move(name)}));
 }
 
 } // namespace reverSilly::Lang::Ast

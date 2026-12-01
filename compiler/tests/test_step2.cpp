@@ -10,19 +10,27 @@ using namespace reverSilly::Lang::Ast;
 using namespace reverSilly::Lang::Parser;
 using namespace reverSilly::Lang::Peg;
 
+static const std::string* symbol_text(const ExprPtr& e) {
+    if (!e) return nullptr;
+    const auto* v = std::get_if<ValueExpr>(&e->node);
+    if (!v) return nullptr;
+    const auto* s = std::get_if<SymbolVal>(&v->value.data);
+    return s ? &s->name : nullptr;
+}
+
 static void test_word_escapes_and_comments() {
     Frontend fe;
 
     {
         ExprPtr e = fe.parse("  ! leading comment ! ^foo ! trailing !  ");
-        auto* w = std::get_if<WordExpr>(&e->node);
-        assert(w && w->text == "^foo");
+        const auto* w = symbol_text(e);
+        assert(w && *w == "^foo");
     }
 
     {
         ExprPtr e = fe.parse(R"(! comment with \! escaped bang ! \#not_builtin\;a\(b\)\ c\\)");
-        auto* w = std::get_if<WordExpr>(&e->node);
-        assert(w && w->text == "#not_builtin;a(b) c\\");
+        const auto* w = symbol_text(e);
+        assert(w && *w == "#not_builtin;a(b) c\\");
     }
 }
 
@@ -70,8 +78,8 @@ static void test_grouping_and_sequences() {
         ExprPtr e = fe.parse("((a ; b))");
         auto* seq = std::get_if<SequenceExpr>(&e->node);
         assert(seq && seq->items.size() == 2);
-        assert(std::get_if<WordExpr>(&seq->items[0]->node)->text == "a");
-        assert(std::get_if<WordExpr>(&seq->items[1]->node)->text == "b");
+        assert(*symbol_text(seq->items[0]) == "a");
+        assert(*symbol_text(seq->items[1]) == "b");
     }
 }
 
@@ -165,8 +173,8 @@ static void test_horizontal_and_vertical_layer1_extensions() {
 
     {
         ExprPtr e = fe.parse(R"(foo\.bar\+baz)");
-        auto* w = std::get_if<WordExpr>(&e->node);
-        assert(w && w->text == "foo.bar+baz");
+        const auto* w = symbol_text(e);
+        assert(w && *w == "foo.bar+baz");
     }
 }
 
