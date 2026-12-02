@@ -81,13 +81,6 @@ llvm::Value* HybridLowerer::emit_load_const(uint32_t cid) {
     return emit_push_bytes(sh, src_ptr, e.size, e.align);
 }
 
-uint32_t HybridLowerer::intern_const_unit() {
-    if (unit_const_id_) return *unit_const_id_;
-    uint32_t cid = intern_const_value(unit_ast_val_);
-    unit_const_id_ = cid;
-    return cid;
-}
-
 uint32_t HybridLowerer::intern_const_sym(std::string_view text) {
     std::string key(text);
     if (auto it = synth_sym_const_id_.find(key); it != synth_sym_const_id_.end()) {
@@ -99,23 +92,8 @@ uint32_t HybridLowerer::intern_const_sym(std::string_view text) {
     return cid;
 }
 
-llvm::Value* HybridLowerer::emit_make_unit() {
-    return emit_load_const(intern_const_unit());
-}
-
 llvm::Value* HybridLowerer::emit_make_sym(std::string_view text) {
     return emit_load_const(intern_const_sym(text));
-}
-
-llvm::Value* HybridLowerer::emit_make_raw1(uint8_t v) {
-    const size_t slot = v ? 1 : 0;
-    if (raw1_const_id_[slot]) return emit_load_const(*raw1_const_id_[slot]);
-    Ast::RawBytes rb;
-    rb.align = 1;
-    rb.bytes = {static_cast<uint8_t>(v ? 1 : 0)};
-    uint32_t cid = intern_const_value(Ast::AstValue(std::move(rb)));
-    raw1_const_id_[slot] = cid;
-    return emit_load_const(cid);
 }
 
 llvm::Value* HybridLowerer::emit_make_shape_struct(

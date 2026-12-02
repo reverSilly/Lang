@@ -228,11 +228,8 @@ private:
         int32_t value_id, uint64_t size, uint64_t align,
         bool is_rodata, llvm::Value* rodata_ptr, ConstSpec spec);
     llvm::Value* emit_load_const(uint32_t cid);
-    uint32_t intern_const_unit();
     uint32_t intern_const_sym(std::string_view text);
-    llvm::Value* emit_make_unit();
     llvm::Value* emit_make_sym(std::string_view text);
-    llvm::Value* emit_make_raw1(uint8_t v);
     llvm::Value* emit_make_shape_struct(
         uint64_t size, uint64_t align, llvm::ArrayRef<ShapeStructFieldArg> fields, const char* prefix);
     llvm::Value* lower_shape(const Ast::AstShape& s);
@@ -309,9 +306,8 @@ private:
     llvm::Function* const_init_fn_ = nullptr;
     std::vector<ConstEntry> const_entries_;
     std::unordered_map<int32_t, uint32_t> const_id_by_value_id_;
-    std::optional<uint32_t> unit_const_id_;
-    std::optional<uint32_t> raw1_const_id_[2];
     std::unordered_map<std::string, uint32_t> synth_sym_const_id_;
+    std::unordered_map<int32_t, uint32_t> runtime_shape_cid_cache_;
     std::unordered_map<int32_t, llvm::Function*> ast_proto_fn_cache_;
     std::unordered_map<int32_t, uint32_t> sf_proto_name_count_;
     std::unordered_map<std::string, llvm::Function*> sf_proto_fn_cache_;
