@@ -367,6 +367,7 @@ int main(int argc, char** argv) {
             if (pid == 0) {
                 Ast::AstPrintOptions po;
                 po.annotate_expr = [&](const Ast::Expr* e) { return res.describe_expr(e); };
+                po.index = facts.index.get();
                 std::cout << Ast::to_text(root_ast, po) << "\n";
             } else if (pid > 0 && static_cast<size_t>(pid) < facts.proto_val_by_id.size() && facts.proto_val_by_id[pid]) {
                 if (auto* pv = std::get_if<Ast::AstProtoVal>(&facts.proto_val_by_id[pid]->data)) {
@@ -377,6 +378,7 @@ int main(int argc, char** argv) {
                     }
                     Ast::AstPrintOptions po;
                     po.annotate_expr = [&](const Ast::Expr* e) { return res.describe_expr(e); };
+                po.index = facts.index.get();
                     std::cout << Ast::to_text(pv->ast, po) << "\n";
                 } else {
                     std::cout << "(non-AST prototype)\n";

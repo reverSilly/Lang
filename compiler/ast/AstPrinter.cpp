@@ -161,7 +161,8 @@ public:
 
         for (uint64_t vid : val_order_) {
             if (!is_atomic_value(*val_by_id_.at(vid)) && val_refs_.at(vid) >= 2) {
-                pool_id_.emplace(vid, static_cast<uint32_t>(pooled_.size()));
+                uint32_t label = opts_.index ? static_cast<uint32_t>(vid) : static_cast<uint32_t>(pooled_.size());
+                pool_id_.emplace(vid, label);
                 pooled_.push_back(vid);
             }
         }
@@ -174,11 +175,12 @@ public:
         if (!pooled_.empty()) {
             out << "\n! --- Values ---\n";
             for (size_t i = 0; i < pooled_.size(); ++i) {
+                const uint32_t label = pool_id_.at(pooled_[i]);
                 std::ostringstream body;
                 write_value_body(body, *val_by_id_.at(pooled_[i]), 0);
                 std::string s = body.str();
-                out << "@v" << i << " = ! ref=" << val_refs_.at(pooled_[i]) << " ! " << s;
-                if (s.find('\n') != std::string::npos) out << " ! end @v" << i << " !";
+                out << "@v" << label << " = ! ref=" << val_refs_.at(pooled_[i]) << " ! " << s;
+                if (s.find('\n') != std::string::npos) out << " ! end @v" << label << " !";
                 out << '\n';
             }
         }
@@ -196,6 +198,9 @@ private:
     }
 
     uint64_t value_id(const AstValue& av) {
+        if (opts_.index) {
+            if (auto id = opts_.index->value_id(av)) return static_cast<uint64_t>(*id);
+        }
         return intern(std::visit(Overloaded{
             [](const RawBytes& v) {
                 return "R:" + std::to_string(v.align) + ":" +
@@ -226,6 +231,9 @@ private:
 
     uint64_t expr_id(const ExprPtr& e) {
         if (!e) return 0;
+        if (opts_.index) {
+            if (auto id = opts_.index->expr_id(e.get())) return static_cast<uint64_t>(*id);
+        }
         if (auto it = expr_ids_.find(e.get()); it != expr_ids_.end()) return it->second;
         uint64_t id = intern(std::visit(Overloaded{
             [&](const ValueExpr& n) { return "EV:" + std::to_string(value_id(n.value)); },

@@ -133,6 +133,21 @@ void test_annotate_expr_hook() {
     assert(text.find("#block(proto { sym(ok) }, raw1(0x00)) /* StaticFrame */") != std::string::npos);
 }
 
+void test_canonical_index_labels() {
+    auto shared = Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::This, std::vector<Ast::ExprPtr>{});
+    auto r = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue{Ast::AstProtoVal{shared}}),
+        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue{Ast::AstProtoVal{shared}}),
+    });
+    auto idx = Ast::AstIndex::build(r);
+    auto pid = idx->ast_proto_id(shared.get());
+    assert(pid && *pid >= 1);
+    Ast::AstPrintOptions po;
+    po.index = idx.get();
+    std::string txt = Ast::to_text(r, po);
+    assert(txt.find("@v" + std::to_string(*pid) + " = ! ref=2 ! proto") != std::string::npos);
+}
+
 void test_capability_ast_to_text() {
     Runtime::RuntimeContext rt;
     Eval::install_all_capabilities(rt);
@@ -168,6 +183,7 @@ void test_capability_ast_to_text() {
 int main() {
     test_symmetric_value_pooling_and_inlining();
     test_annotate_expr_hook();
+    test_canonical_index_labels();
     test_capability_ast_to_text();
     std::cout << "All AstPrinter tests passed!" << std::endl;
     return 0;
