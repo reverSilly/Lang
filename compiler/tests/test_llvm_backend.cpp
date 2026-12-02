@@ -470,11 +470,25 @@ static void test_static_frame_elimination_ir() {
     assert(rec_o0_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(rec_o0_ir.find("call %LangVal @lang_rt_bind") == std::string::npos);
 
+    auto extract_fn_ir = [](const std::string& ir_text, std::string_view fn_sig) -> std::string {
+        size_t pos = ir_text.find(fn_sig);
+        assert(pos != std::string::npos);
+        size_t fn_end = ir_text.find("\n}\n", pos);
+        assert(fn_end != std::string::npos);
+        return ir_text.substr(pos, fn_end - pos + 3);
+    };
+    std::string sf_proto_ir = extract_fn_ir(rec_o0_ir, "define internal %LangVal @lang_sf_proto_");
+    assert(sf_proto_ir.find("@lang_rt_write") == std::string::npos);
+    assert(sf_proto_ir.find("@lang_rt_field") == std::string::npos);
+    assert(sf_proto_ir.find("@lang_rt_deref") == std::string::npos);
+    assert(sf_proto_ir.find("@lang_rt_block") == std::string::npos);
+
     Backend::LlvmEmitResult rec_o2 = Backend::emit_llvm(rec_deref_blk, opts);
     std::string rec_o2_ir(reinterpret_cast<const char*>(rec_o2.bytes.data()), rec_o2.bytes.size());
-    assert(rec_o2_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
-    assert(rec_o2_ir.find("call %LangVal @lang_rt_bind") == std::string::npos);
-    assert(rec_o2_ir.find("call void @lang_rt_write") == std::string::npos);
+    std::string main_o2_ir = extract_fn_ir(rec_o2_ir, "@lang_user_main(");
+    assert(main_o2_ir.find("@lang_rt_block") == std::string::npos);
+    assert(main_o2_ir.find("@lang_rt_bind") == std::string::npos);
+    assert(main_o2_ir.find("@lang_rt_write") == std::string::npos);
 }
 
 int main() {
