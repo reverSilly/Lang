@@ -6,11 +6,10 @@
 
 namespace reverSilly::Lang::Backend::Detail {
 
-llvm::Value* HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
+LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
     return std::visit(
-        [&](const auto& op) -> llvm::Value* {
-            using T = std::decay_t<decltype(op)>;
-            if constexpr (std::is_same_v<T, Ast::AstIntBinOp>) {
+        Utility::Overloaded{
+            [&](const Ast::AstIntBinOp& op) -> LoweredVal {
                 using K = Ast::IntBinKind;
                 llvm::IntegerType* ity = int_ty_for_width(op.width);
                 llvm::Value* a = emit_read_slot_scalar(op.lhs, ity);
@@ -85,13 +84,14 @@ llvm::Value* HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
                         res = builder_.CreateLShr(a, b);
                         break;
                 }
-                return emit_push_scalar(emit_shape_for_raw_width(op.width), res, op.width, op.width);
-            } else if constexpr (std::is_same_v<T, Ast::AstIntUnaryOp>) {
+                return emit_typed_scalar(raw_shape_id_for_width(op.width), res);
+            },
+            [&](const Ast::AstIntUnaryOp& op) -> LoweredVal {
                 llvm::IntegerType* ity = int_ty_for_width(op.width);
                 llvm::Value* a = emit_read_slot_scalar(op.src, ity);
-                return emit_push_scalar(
-                    emit_shape_for_raw_width(op.width), builder_.CreateNot(a), op.width, op.width);
-            } else if constexpr (std::is_same_v<T, Ast::AstFloatBinOp>) {
+                return emit_typed_scalar(raw_shape_id_for_width(op.width), builder_.CreateNot(a));
+            },
+            [&](const Ast::AstFloatBinOp& op) -> LoweredVal {
                 using K = Ast::FloatBinKind;
                 llvm::Type* fty = float_ty_for_width(op.width);
                 llvm::Value* a = emit_read_slot_scalar(op.lhs, fty);
@@ -103,67 +103,65 @@ llvm::Value* HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
                     case K::Mul: res = builder_.CreateFMul(a, b); break;
                     case K::Div: res = builder_.CreateFDiv(a, b); break;
                 }
-                return emit_push_scalar(emit_shape_for_raw_width(op.width), res, op.width, op.width);
-            } else if constexpr (std::is_same_v<T, Ast::AstCastOp>) {
+                return emit_typed_scalar(raw_shape_id_for_width(op.width), res);
+            },
+            [&](const Ast::AstCastOp& op) -> LoweredVal {
                 using K = Ast::CastKind;
                 switch (op.op) {
                     case K::SExt: {
                         llvm::Value* v = emit_read_slot_scalar(op.src, int_ty_for_width(op.from_width));
                         llvm::Value* r = (op.from_width == op.to_width)
                             ? v : builder_.CreateSExt(v, int_ty_for_width(op.to_width));
-                        return emit_push_scalar(emit_shape_for_raw_width(op.to_width), r, op.to_width, op.to_width);
+                        return emit_typed_scalar(raw_shape_id_for_width(op.to_width), r);
                     }
                     case K::ZExt: {
                         llvm::Value* v = emit_read_slot_scalar(op.src, int_ty_for_width(op.from_width));
                         llvm::Value* r = (op.from_width == op.to_width)
                             ? v : builder_.CreateZExt(v, int_ty_for_width(op.to_width));
-                        return emit_push_scalar(emit_shape_for_raw_width(op.to_width), r, op.to_width, op.to_width);
+                        return emit_typed_scalar(raw_shape_id_for_width(op.to_width), r);
                     }
                     case K::Trunc: {
                         llvm::Value* v = emit_read_slot_scalar(op.src, int_ty_for_width(op.from_width));
                         llvm::Value* r = (op.from_width == op.to_width)
                             ? v : builder_.CreateTrunc(v, int_ty_for_width(op.to_width));
-                        return emit_push_scalar(emit_shape_for_raw_width(op.to_width), r, op.to_width, op.to_width);
+                        return emit_typed_scalar(raw_shape_id_for_width(op.to_width), r);
                     }
                     case K::FPExt: {
                         llvm::Value* v = emit_read_slot_scalar(op.src, f32_ty_);
-                        return emit_push_scalar(emit_shape_for_raw_width(8), builder_.CreateFPExt(v, f64_ty_), 8, 8);
+                        return emit_typed_scalar(Analysis::SH_RAW8, builder_.CreateFPExt(v, f64_ty_));
                     }
                     case K::FPTrunc: {
                         llvm::Value* v = emit_read_slot_scalar(op.src, f64_ty_);
-                        return emit_push_scalar(emit_shape_for_raw_width(4), builder_.CreateFPTrunc(v, f32_ty_), 4, 4);
+                        return emit_typed_scalar(Analysis::SH_RAW4, builder_.CreateFPTrunc(v, f32_ty_));
                     }
                     case K::SIToFP: {
                         llvm::Value* v = emit_read_slot_scalar(op.src, int_ty_for_width(op.from_width));
-                        return emit_push_scalar(
-                            emit_shape_for_raw_width(op.to_width),
-                            builder_.CreateSIToFP(v, float_ty_for_width(op.to_width)),
-                            op.to_width, op.to_width);
+                        return emit_typed_scalar(
+                            raw_shape_id_for_width(op.to_width),
+                            builder_.CreateSIToFP(v, float_ty_for_width(op.to_width)));
                     }
                     case K::UIToFP: {
                         llvm::Value* v = emit_read_slot_scalar(op.src, int_ty_for_width(op.from_width));
-                        return emit_push_scalar(
-                            emit_shape_for_raw_width(op.to_width),
-                            builder_.CreateUIToFP(v, float_ty_for_width(op.to_width)),
-                            op.to_width, op.to_width);
+                        return emit_typed_scalar(
+                            raw_shape_id_for_width(op.to_width),
+                            builder_.CreateUIToFP(v, float_ty_for_width(op.to_width)));
                     }
                     case K::FPToSI: {
                         llvm::Value* v = emit_read_slot_scalar(op.src, float_ty_for_width(op.from_width));
-                        return emit_push_scalar(
-                            emit_shape_for_raw_width(op.to_width),
-                            builder_.CreateFPToSI(v, int_ty_for_width(op.to_width)),
-                            op.to_width, op.to_width);
+                        return emit_typed_scalar(
+                            raw_shape_id_for_width(op.to_width),
+                            builder_.CreateFPToSI(v, int_ty_for_width(op.to_width)));
                     }
                     case K::FPToUI: {
                         llvm::Value* v = emit_read_slot_scalar(op.src, float_ty_for_width(op.from_width));
-                        return emit_push_scalar(
-                            emit_shape_for_raw_width(op.to_width),
-                            builder_.CreateFPToUI(v, int_ty_for_width(op.to_width)),
-                            op.to_width, op.to_width);
+                        return emit_typed_scalar(
+                            raw_shape_id_for_width(op.to_width),
+                            builder_.CreateFPToUI(v, int_ty_for_width(op.to_width)));
                     }
                 }
                 throw std::runtime_error("LlvmBackend: unknown CastKind");
-            } else if constexpr (std::is_same_v<T, Ast::AstCmpOp>) {
+            },
+            [&](const Ast::AstCmpOp& op) -> LoweredVal {
                 using K = Ast::CmpKind;
                 llvm::Value* cmp_i1 = nullptr;
                 if (op.op == K::EqBytes &&
@@ -194,11 +192,11 @@ llvm::Value* HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
                         default: break;
                     }
                 }
-                return emit_push_scalar(
-                    emit_shape_for_raw_width(1), builder_.CreateZExt(cmp_i1, i8_ty_), 1, 1);
-            } else {
+                return emit_typed_scalar(Analysis::SH_RAW1, builder_.CreateZExt(cmp_i1, i8_ty_));
+            },
+            [&](const Ast::AstRuntimeOp&) -> LoweredVal {
                 throw std::runtime_error("LlvmBackend: unexpected AstRuntimeOp");
-            }
+            },
         },
         iv.spec);
 }
@@ -214,8 +212,8 @@ llvm::Function* HybridLowerer::get_or_emit_intrinsic_fn(const Ast::IntrinsicVal&
     intrinsic_fn_cache_.emplace(spec_key, fn);
     {
         FnScopeGuard guard(*this, fn);
-        llvm::Value* out_val = emit_intrinsic_body(iv);
-        emit_return(0, out_val);
+        LoweredVal out_val = emit_intrinsic_body(iv);
+        emit_return(0, materialize_dyn(out_val));
     }
     return fn;
 }

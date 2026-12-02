@@ -44,8 +44,8 @@ static void test_cpp_api() {
 
     assert(!Backend::llvm_backend_version().empty());
 
-    // 1. Sequence + literals (mark/reset across dropped statements)
-    auto seq_ast = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+    // 1a. Pure constant sequence: dropped literal emits zero scratch_reset
+    auto pure_seq_ast = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
         Ast::make_symbol_expr("ignored"),
         make_raw8_expr(42),
     });
@@ -53,16 +53,25 @@ static void test_cpp_api() {
     Backend::LlvmEmitOptions ir_opts;
     ir_opts.kind = Backend::LlvmEmitKind::Ir;
     ir_opts.opt_level = 0;
+    Backend::LlvmEmitResult pure_res = Backend::emit_llvm(pure_seq_ast, ir_opts);
+    assert(pure_res.kind == Backend::LlvmEmitKind::Ir);
+    assert(pure_res.format == "llvm_ir");
+    std::string pure_ir(reinterpret_cast<const char*>(pure_res.bytes.data()), pure_res.bytes.size());
+    assert(pure_ir.find("@lang_user_main") != std::string::npos);
+    assert(pure_ir.find("@lang_rt_scratch_reset") == std::string::npos);
+    assert(pure_ir.find("@lang_rt_scratch_commit") != std::string::npos);
+    assert(pure_ir.find("@lang_rt_shape_raw8") != std::string::npos);
+
+    // 1b. Dynamic sequence: dropped scratch-allocating statement emits mark + reset
+    auto seq_ast = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::This, std::vector<Ast::ExprPtr>{}),
+        make_raw8_expr(42),
+    });
     Backend::LlvmEmitResult ir_res = Backend::emit_llvm(seq_ast, ir_opts);
-    assert(ir_res.kind == Backend::LlvmEmitKind::Ir);
-    assert(ir_res.format == "llvm_ir");
     std::string ir_str(reinterpret_cast<const char*>(ir_res.bytes.data()), ir_res.bytes.size());
-    assert(ir_str.find("@lang_user_main") != std::string::npos);
     assert(ir_str.find("@lang_rt_scratch_mark") != std::string::npos);
     assert(ir_str.find("@lang_rt_scratch_reset") != std::string::npos);
-    assert(ir_str.find("@lang_rt_scratch_commit") != std::string::npos);
     assert(ir_str.find("@lang_rt_scratch_push") != std::string::npos);
-    assert(ir_str.find("@lang_rt_shape_raw8") != std::string::npos);
 
     // 2. Native IntrinsicVal (add/icmp) + FfiExternVal (libffi registration) + #branch + #block + #break
     Ast::AstShape raw8_sh{8, 8, {}};
@@ -92,11 +101,15 @@ static void test_cpp_api() {
     auto block_expr = Ast::make_expr<Ast::BuiltinExpr>(
         Ast::BuiltinKind::Block,
         std::vector<Ast::ExprPtr>{block_proto, make_raw1_expr(0)});
+    auto keep_val = [](Ast::ExprPtr v) {
+        return Ast::make_expr<Ast::BuiltinExpr>(
+            Ast::BuiltinKind::AllocateVal, std::vector<Ast::ExprPtr>{std::move(v), make_raw1_expr(0)});
+    };
     auto full_ast = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        add_intrinsic,
-        slt_intrinsic,
-        ffi_malloc,
-        ffi_free,
+        keep_val(add_intrinsic),
+        keep_val(slt_intrinsic),
+        keep_val(ffi_malloc),
+        keep_val(ffi_free),
         Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::Deref, std::vector<Ast::ExprPtr>{block_expr}),
     });
 
@@ -149,14 +162,14 @@ static void test_cpp_api() {
         return Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(std::move(sv)));
     };
     auto dup_ast = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{shared_body})),
-        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{shared_body})),
-        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{clone_body})),
-        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
-            Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "lhs", "rhs"}})),
-        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
-            Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "lhs", "rhs"}})),
-        make_dup_struct(),
+        keep_val(Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{shared_body}))),
+        keep_val(Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{shared_body}))),
+        keep_val(Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{clone_body}))),
+        keep_val(Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+            Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "lhs", "rhs"}}))),
+        keep_val(Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+            Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "lhs", "rhs"}}))),
+        keep_val(make_dup_struct()),
         make_dup_struct(),
     });
     Backend::LlvmEmitResult dup_ir = Backend::emit_llvm(dup_ast, ir_opts);
@@ -482,6 +495,7 @@ static void test_static_frame_elimination_ir() {
     assert(sf_proto_ir.find("@lang_rt_field") == std::string::npos);
     assert(sf_proto_ir.find("@lang_rt_deref") == std::string::npos);
     assert(sf_proto_ir.find("@lang_rt_block") == std::string::npos);
+    assert(sf_proto_ir.find("@lang_rt_scratch_reset") == std::string::npos);
 
     Backend::LlvmEmitResult rec_o2 = Backend::emit_llvm(rec_deref_blk, opts);
     std::string rec_o2_ir(reinterpret_cast<const char*>(rec_o2.bytes.data()), rec_o2.bytes.size());
@@ -489,11 +503,123 @@ static void test_static_frame_elimination_ir() {
     assert(main_o2_ir.find("@lang_rt_block") == std::string::npos);
     assert(main_o2_ir.find("@lang_rt_bind") == std::string::npos);
     assert(main_o2_ir.find("@lang_rt_write") == std::string::npos);
+    assert(main_o2_ir.find("@lang_rt_scratch_reset") == std::string::npos);
+}
+
+static void test_lowered_val_boundary_and_zst_ir() {
+    if (!Backend::llvm_backend_available() || !Analysis::static_analysis_available()) {
+        return;
+    }
+    using K = Ast::BuiltinKind;
+    auto make_raw1 = [](uint8_t v) { return make_raw1_expr(v); };
+    auto make_raw8 = [](uint64_t v) { return make_raw8_expr(v); };
+    auto make_bind = [&](const char* name, Ast::ExprPtr val, uint8_t is_mut) {
+        return Ast::make_expr<Ast::BuiltinExpr>(K::Bind, std::vector<Ast::ExprPtr>{
+            Ast::make_symbol_expr(name),
+            Ast::make_expr<Ast::BuiltinExpr>(K::AllocateVal, std::vector<Ast::ExprPtr>{std::move(val), make_raw1(is_mut)}),
+        });
+    };
+    auto field_this = [](const char* name) {
+        return Ast::make_expr<Ast::BuiltinExpr>(K::Field, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{}),
+            Ast::make_symbol_expr(name),
+        });
+    };
+    auto deref_field = [&](const char* name) {
+        return Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{field_this(name)});
+    };
+    auto extract_fn_ir = [](const std::string& ir_text, std::string_view fn_sig) -> std::string {
+        size_t pos = ir_text.find(fn_sig);
+        assert(pos != std::string::npos);
+        size_t fn_end = ir_text.find("\n}\n", pos);
+        assert(fn_end != std::string::npos);
+        return ir_text.substr(pos, fn_end - pos + 3);
+    };
+
+    Backend::LlvmEmitOptions o0_opts;
+    o0_opts.kind = Backend::LlvmEmitKind::Ir;
+    o0_opts.opt_level = 0;
+
+    // 1. Non-unit ZST slot in a static fallthrough struct preserves its distinct ZST tag shape.
+    Ast::StructVal zst_tag_val;
+    zst_tag_val.size = 0;
+    zst_tag_val.align = 1;
+    zst_tag_val.fields.push_back(Ast::AstStructField{"__custom_zst_tag", 0, Ast::AstValue(Ast::RawBytes{1, {}}), 0});
+    auto zst_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind("tag", Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(zst_tag_val)), 0),
+        make_bind("x", make_raw8(7), 0),
+    });
+    auto zst_blk = Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{zst_body})),
+            make_raw1(0),
+        }),
+    });
+    Backend::LlvmEmitResult zst_res = Backend::emit_llvm(zst_blk, o0_opts);
+    std::string zst_ir(reinterpret_cast<const char*>(zst_res.bytes.data()), zst_res.bytes.size());
+    assert(zst_ir.find("__custom_zst_tag") != std::string::npos);
+    assert(zst_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
+    // Static frame struct uses `{}` for ZST slot and no runtime shape_ptr field.
+    assert(zst_ir.find("%SF.") != std::string::npos);
+    assert(zst_ir.find("{}") != std::string::npos);
+
+    // 2. Homogeneous static #branch (both arms Raw8): merges via typed alloca, zero scratch_alloc in arms.
+    auto hom_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind("c", make_raw1(1), 0),
+        make_bind("r", Ast::make_expr<Ast::BuiltinExpr>(K::Branch, std::vector<Ast::ExprPtr>{
+            deref_field("c"),
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(10)})),
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(20)})),
+        }), 0),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{deref_field("r")}),
+    });
+    auto hom_blk = Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{hom_body})),
+            make_raw1(0),
+        }),
+    });
+    Backend::LlvmEmitResult hom_res = Backend::emit_llvm(hom_blk, o0_opts);
+    std::string hom_ir(reinterpret_cast<const char*>(hom_res.bytes.data()), hom_res.bytes.size());
+    std::string hom_main = extract_fn_ir(hom_ir, "@lang_user_main(");
+    assert(hom_main.find("call %LangVal @lang_rt_block") == std::string::npos);
+    assert(hom_main.find("@lang_rt_scratch_reset") == std::string::npos);
+    assert(hom_main.find("%br.res = alloca i64") != std::string::npos);
+
+    // 3. Heterogeneous StaticPlace merge (cond ? &a : &b): cleanly falls back to DynVal PointerLayout at boundary.
+    auto het_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind("c", make_raw1(1), 0),
+        make_bind("a", make_raw8(111), 0),
+        make_bind("b", make_raw8(222), 0),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
+                Ast::make_expr<Ast::BuiltinExpr>(K::Branch, std::vector<Ast::ExprPtr>{
+                    deref_field("c"),
+                    Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{field_this("a")})),
+                    Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{field_this("b")})),
+                }),
+            }),
+        }),
+    });
+    auto het_blk = Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{het_body})),
+            make_raw1(0),
+        }),
+    });
+    Backend::LlvmEmitResult het_res = Backend::emit_llvm(het_blk, o0_opts);
+    std::string het_ir(reinterpret_cast<const char*>(het_res.bytes.data()), het_res.bytes.size());
+    std::string het_main = extract_fn_ir(het_ir, "@lang_user_main(");
+    assert(het_main.find("call %LangVal @lang_rt_block") == std::string::npos);
+    assert(het_main.find("call %LangVal @lang_rt_bind") == std::string::npos);
+    assert(het_main.find("@lang_rt_shape_pointer") != std::string::npos);
+    assert(het_main.find("%br.res = phi %LangVal") != std::string::npos);
 }
 
 int main() {
     test_monomorphic_direct_calls_ir();
     test_static_frame_elimination_ir();
+    test_lowered_val_boundary_and_zst_ir();
     test_cpp_api();
     test_capabilities_llvm_emit();
     if (!Backend::llvm_backend_available()) {

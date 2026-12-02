@@ -36,11 +36,11 @@ uint64_t HybridLowerer::expr_struct_id(const Ast::ExprPtr& expr) {
         return it->second;
     }
     std::string key = std::visit(
-        [&](const auto& node) -> std::string {
-            using T = std::decay_t<decltype(node)>;
-            if constexpr (std::is_same_v<T, Ast::ValueExpr>) {
+        Utility::Overloaded{
+            [&](const Ast::ValueExpr& node) -> std::string {
                 return "EV:" + std::to_string(value_struct_id(node.value));
-            } else if constexpr (std::is_same_v<T, Ast::BuiltinExpr>) {
+            },
+            [&](const Ast::BuiltinExpr& node) -> std::string {
                 std::string k = "EB:" + std::to_string(static_cast<uint8_t>(node.kind)) + ":" +
                                 std::to_string(node.args.size()) + ":";
                 for (const auto& a : node.args) {
@@ -48,14 +48,15 @@ uint64_t HybridLowerer::expr_struct_id(const Ast::ExprPtr& expr) {
                     k.push_back(',');
                 }
                 return k;
-            } else if constexpr (std::is_same_v<T, Ast::SequenceExpr>) {
+            },
+            [&](const Ast::SequenceExpr& node) -> std::string {
                 std::string k = "ES:" + std::to_string(node.items.size()) + ":";
                 for (const auto& it : node.items) {
                     k += std::to_string(expr_struct_id(it));
                     k.push_back(',');
                 }
                 return k;
-            }
+            },
         },
         expr->node);
     uint64_t id = intern_struct_key(key);
@@ -137,8 +138,7 @@ llvm::Value* HybridLowerer::emit_load_const(uint32_t cid) {
 }
 
 uint32_t HybridLowerer::intern_const_unit() {
-    Ast::AstValue uv(Ast::RawBytes{1, {}});
-    return intern_const_value(uv);
+    return intern_const_value(unit_ast_val_);
 }
 
 uint32_t HybridLowerer::intern_const_sym(std::string_view text) {
@@ -218,34 +218,40 @@ uint32_t HybridLowerer::intern_const_value(const Ast::AstValue& av) {
         return it->second;
     }
     return std::visit(
-        [&](const auto& v) -> uint32_t {
-            using T = std::decay_t<decltype(v)>;
-            if constexpr (std::is_same_v<T, Ast::RawBytes>) {
+        Utility::Overloaded{
+            [&](const Ast::RawBytes& v) -> uint32_t {
                 const size_t n = v.bytes.size();
                 llvm::Value* ro_ptr = (n > 0) ? emit_bytes_global(v.bytes.data(), n, ".raw") : nullptr;
                 return register_const_entry(sid, n, v.align, n > 0, ro_ptr, ConstRawSpec{n, v.align});
-            } else if constexpr (std::is_same_v<T, Ast::SymbolVal>) {
+            },
+            [&](const Ast::SymbolVal& v) -> uint32_t {
                 return register_const_entry(sid, 4, 4, false, nullptr, ConstSymSpec{v.name});
-            } else if constexpr (std::is_same_v<T, Ast::ShapeVal>) {
+            },
+            [&](const Ast::ShapeVal& v) -> uint32_t {
                 return register_const_entry(sid, 24, 8, false, nullptr, ConstShapeSpec{v.shape});
-            } else if constexpr (std::is_same_v<T, Ast::AstProtoVal>) {
+            },
+            [&](const Ast::AstProtoVal& v) -> uint32_t {
                 llvm::Function* pfn = get_or_emit_ast_proto_fn(v.ast);
                 return register_const_entry(sid, 8, 8, false, nullptr, ConstProtoSpec{pfn});
-            } else if constexpr (std::is_same_v<T, Ast::IntrinsicVal>) {
+            },
+            [&](const Ast::IntrinsicVal& v) -> uint32_t {
                 if (const auto* rtop = std::get_if<Ast::AstRuntimeOp>(&v.spec)) {
                     return register_const_entry(sid, 8, 8, false, nullptr, ConstRuntimeIntrSpec{rtop->op});
                 }
                 llvm::Function* ifn = get_or_emit_intrinsic_fn(v);
                 return register_const_entry(sid, 8, 8, false, nullptr, ConstProtoSpec{ifn});
-            } else if constexpr (std::is_same_v<T, Ast::FfiExternVal>) {
+            },
+            [&](const Ast::FfiExternVal& v) -> uint32_t {
                 return register_const_entry(
                     sid, 8, 8, false, nullptr,
                     ConstFfiExternSpec{v.lib_name, v.symbol_name, v.cc, v.args, v.ret});
-            } else if constexpr (std::is_same_v<T, Ast::FfiBindPtrVal>) {
+            },
+            [&](const Ast::FfiBindPtrVal& v) -> uint32_t {
                 return register_const_entry(
                     sid, 8, 8, false, nullptr,
                     ConstFfiBindPtrSpec{v.fn_slot, v.cc, v.args, v.ret});
-            } else if constexpr (std::is_same_v<T, Ast::StructVal>) {
+            },
+            [&](const Ast::StructVal& v) -> uint32_t {
                 // Intern all child fields first so topological order (child_id < parent_id) holds.
                 ConstStructSpec spec;
                 spec.size = v.size;
@@ -256,13 +262,9 @@ uint32_t HybridLowerer::intern_const_value(const Ast::AstValue& av) {
                     spec.fields.push_back(ConstStructFieldRef{f.name, f.offset, f.mutability, cid});
                 }
                 return register_const_entry(sid, v.size, v.align, false, nullptr, std::move(spec));
-            }
+            },
         },
         av.data);
-}
-
-llvm::Value* HybridLowerer::lower_value(const Ast::AstValue& av) {
-    return emit_load_const(intern_const_value(av));
 }
 
 void HybridLowerer::finalize_const_table_and_emit_init() {
@@ -341,9 +343,8 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
 
     for (const ConstEntry& e : const_entries_) {
         std::visit(
-            [&](const auto& sp) {
-                using T = std::decay_t<decltype(sp)>;
-                if constexpr (std::is_same_v<T, ConstRawSpec>) {
+            Utility::Overloaded{
+                [&](const ConstRawSpec& sp) {
                     llvm::Value* sh = nullptr;
                     if (sp.size == 0 && sp.align == 1) sh = get_unit_sh();
                     else if (sp.size == 1 && sp.align == 1) sh = emit_shape_for_raw_width(1);
@@ -357,7 +358,8 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                              llvm::ConstantInt::get(i64_ty_, sp.align)});
                     }
                     store_shape(e.id, sh);
-                } else if constexpr (std::is_same_v<T, ConstSymSpec>) {
+                },
+                [&](const ConstSymSpec& sp) {
                     llvm::Value* str_ptr = emit_bytes_global(
                         reinterpret_cast<const uint8_t*>(sp.name.data()), sp.name.size(), ".sym");
                     llvm::Value* sym_id = builder_.CreateCall(
@@ -365,7 +367,8 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                         {rt_ctx_arg_, str_ptr, llvm::ConstantInt::get(i64_ty_, sp.name.size())});
                     builder_.CreateStore(sym_id, data_slot_ptr(e.data_off));
                     store_shape(e.id, get_sym_sh());
-                } else if constexpr (std::is_same_v<T, ConstShapeSpec>) {
+                },
+                [&](const ConstShapeSpec& sp) {
                     llvm::Value* target_sh = lower_shape(sp.shape);
                     llvm::Value* base = data_slot_ptr(e.data_off);
                     builder_.CreateStore(target_sh, base);
@@ -376,7 +379,8 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                         llvm::ConstantInt::get(i64_ty_, 0),
                         builder_.CreateInBoundsGEP(i8_ty_, base, llvm::ConstantInt::get(i64_ty_, 16)));
                     store_shape(e.id, get_ptr_sh());
-                } else if constexpr (std::is_same_v<T, ConstProtoSpec>) {
+                },
+                [&](const ConstProtoSpec& sp) {
                     llvm::Value* name_ptr = emit_cstr_global(
                         std::string_view(sp.fn->getName().data(), sp.fn->getName().size()), ".pname");
                     llvm::Value* paddr = builder_.CreateCall(
@@ -384,13 +388,15 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                         {rt_ctx_arg_, name_ptr, sp.fn});
                     builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
                     store_shape(e.id, get_proto_sh());
-                } else if constexpr (std::is_same_v<T, ConstRuntimeIntrSpec>) {
+                },
+                [&](const ConstRuntimeIntrSpec& sp) {
                     llvm::Value* paddr = builder_.CreateCall(
                         rt_fn("lang_rt_make_runtime_intrinsic", i64_ty_, {ptr_ty_, i8_ty_}),
                         {rt_ctx_arg_, llvm::ConstantInt::get(i8_ty_, static_cast<uint8_t>(sp.op))});
                     builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
                     store_shape(e.id, get_proto_sh());
-                } else if constexpr (std::is_same_v<T, ConstFfiExternSpec>) {
+                },
+                [&](const ConstFfiExternSpec& sp) {
                     llvm::Value* lib_ptr = emit_bytes_global(
                         reinterpret_cast<const uint8_t*>(sp.lib.data()), sp.lib.size(), ".flib");
                     llvm::Value* sym_ptr = emit_bytes_global(
@@ -411,7 +417,8 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                          cc_ptr, llvm::ConstantInt::get(i64_ty_, sp.cc.size())});
                     builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
                     store_shape(e.id, get_proto_sh());
-                } else if constexpr (std::is_same_v<T, ConstFfiBindPtrSpec>) {
+                },
+                [&](const ConstFfiBindPtrSpec& sp) {
                     llvm::Value* slot_ptr = emit_bytes_global(
                         reinterpret_cast<const uint8_t*>(sp.fn_slot.data()), sp.fn_slot.size(), ".fslot");
                     llvm::Value* cc_ptr = emit_bytes_global(
@@ -429,7 +436,8 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                          cc_ptr, llvm::ConstantInt::get(i64_ty_, sp.cc.size())});
                     builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
                     store_shape(e.id, get_proto_sh());
-                } else if constexpr (std::is_same_v<T, ConstStructSpec>) {
+                },
+                [&](const ConstStructSpec& sp) {
                     const uint64_t n = static_cast<uint64_t>(sp.fields.size());
                     if (sp.size > 0) {
                         builder_.CreateMemSet(
@@ -505,7 +513,7 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                          llvm::ConstantInt::get(i64_ty_, n),
                          names_arr, lens_arr, offs_arr, muts_arr, subs_arr});
                     store_shape(e.id, st_sh);
-                }
+                },
             },
             e.spec);
     }
