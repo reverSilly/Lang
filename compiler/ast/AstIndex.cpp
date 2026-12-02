@@ -34,6 +34,64 @@ std::string AstIndex::value_key(const AstValue& av, bool intern_children) const 
         });
 }
 
+int32_t AstIndex::compute_value_shape(const AstValue& av, int32_t vid) const {
+    auto* mut_self = (vid > 0) ? const_cast<AstIndex*>(this) : nullptr;
+    return std::visit(
+        Utility::Overloaded{
+            [&](const RawBytes& rb) -> int32_t {
+                return shapes_.intern(AstShape{rb.bytes.size(), rb.align ? rb.align : 1, {}});
+            },
+            [&](const SymbolVal& sv) -> int32_t {
+                if (mut_self) (void)symbols_.intern(sv.name);
+                return SH_SYMBOL;
+            },
+            [&](const ShapeVal& sv) -> int32_t {
+                if (mut_self) (void)shapes_.intern(sv.shape);
+                return SH_POINTER;
+            },
+            [&](const AstProtoVal& pv) -> int32_t {
+                if (mut_self) {
+                    mut_self->ast_proto_ids_.push_back(vid);
+                    if (pv.ast) {
+                        mut_self->ast_proto_id_by_root_.emplace(pv.ast.get(), vid);
+                        mut_self->visit_expr(pv.ast);
+                    }
+                }
+                return SH_PROTOTYPE;
+            },
+            [&](const IntrinsicVal& iv) -> int32_t {
+                if (mut_self) {
+                    mut_self->intrinsic_id_by_key_.emplace(intrinsic_spec_key(iv.spec, symbols_), vid);
+                }
+                return SH_PROTOTYPE;
+            },
+            [&](const FfiExternVal& fv) -> int32_t {
+                if (mut_self) (void)shapes_.intern(fv.ret);
+                return SH_PROTOTYPE;
+            },
+            [&](const FfiBindPtrVal&) -> int32_t {
+                return SH_PROTOTYPE;
+            },
+            [&](const StructVal& st) -> int32_t {
+                AstShape shape{st.size, st.align ? st.align : 1, {}};
+                shape.fields.reserve(st.fields.size());
+                for (const auto& f : st.fields) {
+                    int32_t child_sh = 0;
+                    if (mut_self) {
+                        (void)symbols_.intern(f.name);
+                        child_sh = value_shapes_[static_cast<size_t>(mut_self->intern_value(f.value))];
+                    } else {
+                        child_sh = shape_of_value(f.value);
+                    }
+                    const AstShape* csh = shapes_.layout(child_sh);
+                    shape.fields.push_back(AstField{f.name, f.offset, csh ? *csh : AstShape{}, f.mutability});
+                }
+                return shapes_.intern(shape);
+            },
+        },
+        av.data);
+}
+
 int32_t AstIndex::intern_value(const AstValue& av) {
     if (auto it = value_id_by_ptr_.find(&av); it != value_id_by_ptr_.end()) return it->second;
     std::string key = value_key(av, /*intern_children=*/true);
@@ -46,54 +104,7 @@ int32_t AstIndex::intern_value(const AstValue& av) {
     value_id_by_ptr_.emplace(&av, vid);
     values_.push_back(&av);
     value_shapes_.push_back(0);
-
-    int32_t tshape = std::visit(
-        Utility::Overloaded{
-            [&](const RawBytes& rb) -> int32_t {
-                return shapes_.intern(AstShape{rb.bytes.size(), rb.align ? rb.align : 1, {}});
-            },
-            [&](const SymbolVal& sv) -> int32_t {
-                (void)symbols_.intern(sv.name);
-                return SH_SYMBOL;
-            },
-            [&](const ShapeVal& sv) -> int32_t {
-                (void)shapes_.intern(sv.shape);
-                return SH_POINTER;
-            },
-            [&](const AstProtoVal& pv) -> int32_t {
-                ast_proto_ids_.push_back(vid);
-                if (pv.ast) {
-                    ast_proto_id_by_root_.emplace(pv.ast.get(), vid);
-                    visit_expr(pv.ast);
-                }
-                return SH_PROTOTYPE;
-            },
-            [&](const IntrinsicVal& iv) -> int32_t {
-                intrinsic_id_by_key_.emplace(intrinsic_spec_key(iv.spec, symbols_), vid);
-                return SH_PROTOTYPE;
-            },
-            [&](const FfiExternVal& fv) -> int32_t {
-                (void)shapes_.intern(fv.ret);
-                return SH_PROTOTYPE;
-            },
-            [&](const FfiBindPtrVal&) -> int32_t {
-                return SH_PROTOTYPE;
-            },
-            [&](const StructVal& st) -> int32_t {
-                AstShape shape{st.size, st.align ? st.align : 1, {}};
-                shape.fields.reserve(st.fields.size());
-                for (const auto& f : st.fields) {
-                    (void)symbols_.intern(f.name);
-                    int32_t cid = intern_value(f.value);
-                    const AstShape* csh = shapes_.layout(value_shapes_[static_cast<size_t>(cid)]);
-                    shape.fields.push_back(AstField{f.name, f.offset, csh ? *csh : AstShape{}, f.mutability});
-                }
-                return shapes_.intern(shape);
-            },
-        },
-        av.data);
-
-    value_shapes_[static_cast<size_t>(vid)] = tshape;
+    value_shapes_[static_cast<size_t>(vid)] = compute_value_shape(av, vid);
     return vid;
 }
 
@@ -144,10 +155,6 @@ std::optional<int32_t> AstIndex::intrinsic_proto_id(const AstIntrinsicSpec& spec
     return it != intrinsic_id_by_key_.end() ? std::optional<int32_t>(it->second) : std::nullopt;
 }
 
-const Expr* AstIndex::expr(int32_t eid) const noexcept {
-    return (eid > 0 && static_cast<size_t>(eid) < exprs_.size()) ? exprs_[static_cast<size_t>(eid)] : nullptr;
-}
-
 const AstValue* AstIndex::value(int32_t vid) const noexcept {
     return (vid > 0 && static_cast<size_t>(vid) < values_.size()) ? values_[static_cast<size_t>(vid)] : nullptr;
 }
@@ -157,31 +164,8 @@ int32_t AstIndex::value_shape(int32_t vid) const noexcept {
 }
 
 int32_t AstIndex::shape_of_value(const AstValue& av) const {
-    if (auto vid = value_id(av)) {
-        return value_shape(*vid);
-    }
-    return std::visit(
-        Utility::Overloaded{
-            [&](const RawBytes& v) -> int32_t {
-                return shapes_.intern(AstShape{v.bytes.size(), v.align ? v.align : 1, {}});
-            },
-            [&](const SymbolVal&) -> int32_t { return SH_SYMBOL; },
-            [&](const ShapeVal&) -> int32_t { return SH_POINTER; },
-            [&](const AstProtoVal&) -> int32_t { return SH_PROTOTYPE; },
-            [&](const IntrinsicVal&) -> int32_t { return SH_PROTOTYPE; },
-            [&](const FfiExternVal&) -> int32_t { return SH_PROTOTYPE; },
-            [&](const FfiBindPtrVal&) -> int32_t { return SH_PROTOTYPE; },
-            [&](const StructVal& v) -> int32_t {
-                AstShape sh{v.size, v.align ? v.align : 1, {}};
-                sh.fields.reserve(v.fields.size());
-                for (const auto& f : v.fields) {
-                    const AstShape* csh = shapes_.layout(shape_of_value(f.value));
-                    sh.fields.push_back(AstField{f.name, f.offset, csh ? *csh : AstShape{}, f.mutability});
-                }
-                return shapes_.intern(sh);
-            },
-        },
-        av.data);
+    if (auto vid = value_id(av)) return value_shape(*vid);
+    return compute_value_shape(av, 0);
 }
 
 const Expr* AstIndex::proto_root(int32_t pid) const noexcept {
@@ -190,21 +174,6 @@ const Expr* AstIndex::proto_root(int32_t pid) const noexcept {
     if (!av) return nullptr;
     const auto* pv = std::get_if<AstProtoVal>(&av->data);
     return pv ? pv->ast.get() : nullptr;
-}
-
-bool AstIndex::is_proto(int32_t vid) const noexcept {
-    if (vid == 0) return true;
-    const AstValue* av = value(vid);
-    return av && (std::holds_alternative<AstProtoVal>(av->data) ||
-                  std::holds_alternative<IntrinsicVal>(av->data) ||
-                  std::holds_alternative<FfiExternVal>(av->data) ||
-                  std::holds_alternative<FfiBindPtrVal>(av->data));
-}
-
-bool AstIndex::is_ast_proto(int32_t vid) const noexcept {
-    if (vid == 0) return true;
-    const AstValue* av = value(vid);
-    return av && std::holds_alternative<AstProtoVal>(av->data);
 }
 
 } // namespace reverSilly::Lang::Ast

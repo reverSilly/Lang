@@ -25,20 +25,15 @@ class AstIndex {
 public:
     static std::shared_ptr<AstIndex> build(const ExprPtr& root);
 
-    const ExprPtr& root() const noexcept { return root_; }
-
     std::optional<int32_t> expr_id(const Expr* e) const noexcept;
     std::optional<int32_t> ast_proto_id(const Expr* proto_root) const noexcept;
     std::optional<int32_t> value_id(const AstValue& av) const;
     std::optional<int32_t> intrinsic_proto_id(const AstIntrinsicSpec& spec) const;
 
-    const Expr* expr(int32_t eid) const noexcept;
     const AstValue* value(int32_t vid) const noexcept; // vid=0 -> nullptr (root proto)
     int32_t value_shape(int32_t vid) const noexcept;
     int32_t shape_of_value(const AstValue& av) const;
     const Expr* proto_root(int32_t pid) const noexcept;
-    bool is_proto(int32_t vid) const noexcept;
-    bool is_ast_proto(int32_t vid) const noexcept;
 
     Utility::SymbolPool& symbols_mut() noexcept { return symbols_; }
     const Utility::SymbolPool& symbols() const noexcept { return symbols_; }
@@ -47,12 +42,11 @@ public:
 
     size_t expr_count() const noexcept { return exprs_.size() > 0 ? exprs_.size() - 1 : 0; }
     size_t value_count() const noexcept { return values_.size() > 0 ? values_.size() - 1 : 0; }
-    const std::vector<const Expr*>& all_exprs() const noexcept { return exprs_; }
-    const std::vector<const AstValue*>& all_values() const noexcept { return values_; }
     const std::vector<int32_t>& ast_proto_ids() const noexcept { return ast_proto_ids_; }
 
 private:
     std::string value_key(const AstValue& av, bool intern_children) const;
+    int32_t compute_value_shape(const AstValue& av, int32_t vid) const;
     int32_t intern_value(const AstValue& av);
     int32_t visit_expr(const ExprPtr& expr);
 
