@@ -107,14 +107,24 @@ void test_symmetric_value_pooling_and_inlining() {
     assert(text.find("ffi_bind_ptr(slot=fn_ptr, cc=\"c\"") != std::string::npos);
     assert(text.find("#break(raw8(42))") != std::string::npos);
 
-    // Symmetric pooling: pair_shape (x2), shared_body proto (x3), mod_struct (x2) -> 3 pooled @vN entries.
+    // DAG pooling: pair_shape (x2), shared_body proto (x2: Root + pooled mod_struct), mod_struct (x2) -> 3 pooled @vN entries.
+    // Explicit clone (cloned_body) has a distinct Expr* identity and stays inline.
     assert(text.find("pooled_values=3)") != std::string::npos);
     assert(count_substr(text, "! ref=2 ! shape(16, 8) { a@0:shape(8, 8), b@8[mut]:shape(8, 8) }") == 1);
-    assert(count_substr(text, "! ref=3 ! proto {") == 1);
+    assert(count_substr(text, "! ref=2 ! proto {") == 1);
     assert(count_substr(text, "} ! end @v") == 1);
     assert(count_substr(text, "! ref=2 ! struct(size=16, align=8)") == 1);
-    // Single-use proto stays inline in Root.
+    // Single-use protos (including distinct clone) stay inline in Root.
     assert(text.find("proto { sym(inline_only) }") != std::string::npos);
+
+    // Canonical AstIndex alignment: pooled @vN labels match AstIndex::value_id() 1:1.
+    auto idx = Ast::AstIndex::build(root);
+    Ast::AstPrintOptions idx_opts;
+    idx_opts.index = idx.get();
+    std::string canonical = Ast::to_text(root, idx_opts);
+    auto shared_pid = idx->ast_proto_id(shared_body.get());
+    assert(shared_pid.has_value() && *shared_pid > 0);
+    assert(canonical.find("@v" + std::to_string(*shared_pid) + " = ! ref=2 ! proto {") != std::string::npos);
 }
 
 void test_annotate_expr_hook() {
@@ -131,21 +141,6 @@ void test_annotate_expr_hook() {
     };
     std::string text = Ast::to_text(blk, opts);
     assert(text.find("#block(proto { sym(ok) }, raw1(0x00)) /* StaticFrame */") != std::string::npos);
-}
-
-void test_canonical_index_labels() {
-    auto shared = Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::This, std::vector<Ast::ExprPtr>{});
-    auto r = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue{Ast::AstProtoVal{shared}}),
-        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue{Ast::AstProtoVal{shared}}),
-    });
-    auto idx = Ast::AstIndex::build(r);
-    auto pid = idx->ast_proto_id(shared.get());
-    assert(pid && *pid >= 1);
-    Ast::AstPrintOptions po;
-    po.index = idx.get();
-    std::string txt = Ast::to_text(r, po);
-    assert(txt.find("@v" + std::to_string(*pid) + " = ! ref=2 ! proto") != std::string::npos);
 }
 
 void test_capability_ast_to_text() {
@@ -183,7 +178,6 @@ void test_capability_ast_to_text() {
 int main() {
     test_symmetric_value_pooling_and_inlining();
     test_annotate_expr_hook();
-    test_canonical_index_labels();
     test_capability_ast_to_text();
     std::cout << "All AstPrinter tests passed!" << std::endl;
     return 0;

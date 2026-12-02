@@ -32,7 +32,7 @@ const HybridLowerer::StaticFrameLayout& HybridLowerer::get_or_create_static_fram
         StaticSlotLayout sl;
         sl.sym_id = sym_id;
         sl.shape_id = shape_id;
-        sl.name = std::string(analysis_.symbols.name(static_cast<uint32_t>(sym_id)));
+        sl.name = std::string(analysis_.index->symbols().name(static_cast<uint32_t>(sym_id)));
         sl.size = sh->size;
         sl.align = sh->align ? sh->align : 1;
         sl.mutability = 1;
@@ -181,7 +181,7 @@ std::optional<StaticPlace> HybridLowerer::try_step_static_field(
     if (!cur_sh) return std::nullopt;
     for (const auto& f : cur_sh->fields) {
         if (f.name == field_name) {
-            const int32_t child_sh_id = analysis_.shapes.intern(f.shape);
+            const int32_t child_sh_id = analysis_.index->shapes_mut().intern(f.shape);
             return StaticPlace{
                 base.frame_id,
                 base.byte_offset + f.offset,
@@ -228,16 +228,13 @@ llvm::Value* HybridLowerer::emit_read_slot_data_ptr(std::string_view slot_name) 
 }
 
 const Ast::AstValue* HybridLowerer::lookup_proto_val(int32_t proto_id) const {
-    if (proto_id <= 0 || static_cast<size_t>(proto_id) >= analysis_.proto_val_by_id.size()) {
-        return nullptr;
-    }
-    return analysis_.proto_val_by_id[static_cast<size_t>(proto_id)];
+    return analysis_.index ? analysis_.index->value(proto_id) : nullptr;
 }
 
 std::optional<int32_t> HybridLowerer::infer_expr_shape_in_frames(const Ast::Expr* e) {
     if (!e) return std::nullopt;
     if (const auto* ve = std::get_if<Ast::ValueExpr>(&e->node)) {
-        return shape_id_of_ast_value(ve->value);
+        return analysis_.index ? std::optional<int32_t>(analysis_.index->shape_of_value(ve->value)) : std::nullopt;
     }
     if (auto sh = analysis_.expr_static_shape(e)) {
         if (analysis_.shape_layout(*sh) != nullptr) {
@@ -265,9 +262,8 @@ std::optional<int32_t> HybridLowerer::infer_expr_shape_in_frames(const Ast::Expr
                 if (auto pid = analysis_.monomorphic_block_proto(b->args[0].get())) {
                     if (const Ast::AstValue* av = lookup_proto_val(*pid)) {
                         if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data); ap && ap->ast) {
-                            auto bit = analysis_.id_by_expr.find(b->args[0].get());
-                            if (bit != analysis_.id_by_expr.end()) {
-                                if (analysis_.frame_always_breaks_by_id(bit->second)) {
+                            if (auto bid = analysis_.index ? analysis_.index->expr_id(b->args[0].get()) : std::nullopt) {
+                                if (analysis_.frame_always_breaks_by_id(*bid)) {
                                     int32_t sh = infer_sf_proto_sret_shape(ap->ast.get(), /*is_block_body=*/true);
                                     if (sh > 0) return sh;
                                 }
@@ -536,7 +532,7 @@ LoweredVal HybridLowerer::emit_call_sf_proto(
 
 std::optional<LoweredVal> HybridLowerer::emit_static_block_call(
     const Ast::Expr* block_expr, const Ast::ExprPtr& body) {
-    const int32_t b_id = analysis_.id_by_expr.at(block_expr);
+    const int32_t b_id = *analysis_.index->expr_id(block_expr);
     const StaticFrameLayout& layout = get_or_create_static_frame_layout(b_id);
 
     auto* backing_ty = llvm::ArrayType::get(i8_ty_, layout.alloc_size);
@@ -609,7 +605,7 @@ std::optional<LoweredVal> HybridLowerer::emit_static_block_call(
                 closed_sh.fields.push_back(Ast::AstField{
                     ff.name, ff.offset, fsh ? *fsh : Ast::AstShape{}, ff.mutability});
             }
-            const int32_t closed_sh_id = analysis_.shapes.intern(closed_sh);
+            const int32_t closed_sh_id = analysis_.index->shapes_mut().intern(closed_sh);
             llvm::AllocaInst* dst_alloca = create_entry_alloca(llvm_type_for_shape(closed_sh_id), "sf.closed");
             dst_alloca->setAlignment(llvm::Align(ft->total_align));
             if (ft->total_size > 0) {
@@ -680,10 +676,10 @@ std::optional<LoweredVal> HybridLowerer::try_emit_static_block(
     if (auto pid = analysis_.monomorphic_block_proto(expr)) {
         if (const Ast::AstValue* av = lookup_proto_val(*pid)) {
             if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data); ap && ap->ast) {
-                auto bit = analysis_.id_by_expr.find(expr);
-                bool can_lower = (bit != analysis_.id_by_expr.end()) && analysis_.is_static_frame(expr);
-                if (can_lower && !analysis_.frame_always_breaks_by_id(bit->second)) {
-                    const auto* ft = analysis_.frame_fallthrough_plan(bit->second);
+                auto bid = analysis_.index ? analysis_.index->expr_id(expr) : std::nullopt;
+                bool can_lower = bid && analysis_.is_static_frame(expr);
+                if (can_lower && !analysis_.frame_always_breaks_by_id(*bid)) {
+                    const auto* ft = analysis_.frame_fallthrough_plan(*bid);
                     if (!ft || !ft->valid) can_lower = false;
                 }
                 if (can_lower) {
