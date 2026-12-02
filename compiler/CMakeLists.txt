@@ -138,7 +138,7 @@ endif()
 find_path(BOOST_PFR_INCLUDE_DIR NAMES boost/pfr.hpp)
 if(BOOST_PFR_INCLUDE_DIR)
     add_library(boost_pfr INTERFACE IMPORTED)
-    target_include_directories(boost_pfr SYSTEM INTERFACE ${BOOST_PFR_INCLUDE_DIR})
+    target_include_directories(boost_pfr INTERFACE ${BOOST_PFR_INCLUDE_DIR})
 else()
     FetchContent_Declare(
         boost_pfr
@@ -271,6 +271,10 @@ endif()
 add_executable(lang main.cpp)
 target_link_libraries(lang PRIVATE lang_compiler)
 target_compile_options(lang PRIVATE -Wall -Wextra)
+
+add_executable(lang_inspect tools/lang_inspect.cpp)
+target_link_libraries(lang_inspect PRIVATE lang_compiler)
+target_compile_options(lang_inspect PRIVATE -Wall -Wextra)
 
 enable_testing()
 
