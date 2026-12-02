@@ -12,6 +12,7 @@
 #include <llvm/IR/Module.h>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -60,6 +61,14 @@ public:
     void emit_entry(const Ast::ExprPtr& root);
 
 private:
+    struct TransparentStringHash {
+        using is_transparent = void;
+        size_t operator()(std::string_view sv) const noexcept {
+            return std::hash<std::string_view>{}(sv);
+        }
+    };
+    using SymNameMap = std::unordered_map<std::string, int32_t, TransparentStringHash, std::equal_to<>>;
+
     struct StaticSlotLayout {
         int32_t sym_id = 0;
         int32_t shape_id = 0;
@@ -89,19 +98,12 @@ private:
         llvm::Type* scalar_ty = nullptr;
     };
 
-    struct StaticFrameExit {
-        llvm::BasicBlock* from_bb = nullptr;
-        LoweredVal val;
-    };
-
     struct ActiveStaticFrame {
         int32_t frame_id = 0;
-        llvm::Value* frame_ptr = nullptr;    // ptr to %SF.<frame_id> struct
+        llvm::Value* frame_ptr = nullptr; // ptr to %SF.<frame_id> struct
         llvm::StructType* struct_ty = nullptr;
-        llvm::BasicBlock* exit_bb = nullptr; // non-null iff owned by current_fn_
-        std::vector<StaticFrameExit> pending_exits;
         std::unordered_map<int32_t, StaticSlotInfo> slots;
-        std::unordered_map<std::string, int32_t> sym_name_to_id;
+        SymNameMap sym_name_to_id;
     };
 
     struct StaticFallthroughField {
@@ -121,33 +123,35 @@ private:
         std::vector<StaticFallthroughField> fields;
     };
 
+    // Function-scoped lowering state (current_fn / rt_ctx_arg / out_is_break_arg
+    // are derived directly from builder_.GetInsertBlock()->getParent()).
+    struct FnContext {
+        llvm::Value* sub_brk_slot = nullptr; // lazily created via get_or_create_sub_brk_slot()
+        llvm::Value* entry_mark = nullptr;   // lazily created via get_or_create_entry_mark()
+        uint64_t scratch_ops_counter = 0;
+        int32_t sret_shape_id = 0;           // >0 iff current_fn() returns void via ptr %out_val (arg 2)
+        llvm::Value* sret_out_ptr = nullptr;
+        std::vector<ActiveStaticFrame> active_static_frames;
+    };
+
     struct FnScopeGuard {
         HybridLowerer& self;
         llvm::BasicBlock* saved_bb;
-        llvm::Value* saved_ctx;
-        llvm::Value* saved_brk_out;
-        llvm::Value* saved_sub_brk;
-        llvm::Value* saved_mark;
-        llvm::Function* saved_fn;
-        uint64_t saved_scratch_ops;
-        std::vector<ActiveStaticFrame> saved_static_frames;
-        std::unordered_set<uint64_t> saved_inline_protos;
+        FnContext saved_ctx;
 
-        FnScopeGuard(HybridLowerer& s, llvm::Function* fn);
+        FnScopeGuard(
+            HybridLowerer& s,
+            llvm::Function* fn,
+            bool init_break_flag = true,
+            int32_t sret_shape_id = 0);
         ~FnScopeGuard();
     };
 
-    struct ConstInitScopeGuard {
-        HybridLowerer& self;
-        llvm::BasicBlock* saved_bb;
-        llvm::Value* saved_ctx;
-        llvm::Value* saved_brk_out;
-        llvm::Value* saved_sub_brk;
-        llvm::Value* saved_mark;
-        llvm::Function* saved_fn;
-
-        ConstInitScopeGuard(HybridLowerer& s, llvm::Function* fn);
-        ~ConstInitScopeGuard();
+    struct ShapeStructFieldArg {
+        std::string_view name;
+        uint64_t offset = 0;
+        uint8_t mutability = 0;
+        llvm::Value* sub_shape = nullptr;
     };
 
     struct ConstRawSpec { uint64_t size = 0; uint64_t align = 1; };
@@ -180,9 +184,17 @@ private:
         ConstSpec spec;
     };
 
+    // Derived function-level accessors
+    llvm::Function* current_fn() const { return builder_.GetInsertBlock()->getParent(); }
+    llvm::Value* rt_ctx_arg() const { return current_fn()->getArg(0); }
+    llvm::Value* out_is_break_arg() const { return current_fn()->getArg(1); }
+    llvm::Value* get_or_create_sub_brk_slot();
+    llvm::Value* get_or_create_entry_mark();
+
     // Core lowering & LoweredVal boundary helpers (LlvmBackend.cpp)
     llvm::Function* create_proto_fn(const std::string& name, llvm::GlobalValue::LinkageTypes linkage);
     void emit_return(uint8_t is_break, llvm::Value* lang_val);
+    void emit_fn_return(uint8_t is_break, const LoweredVal& val, bool skip_sret_store = false);
     llvm::Function* emit_function(
         const std::string& name, llvm::GlobalValue::LinkageTypes linkage, const Ast::ExprPtr& body);
     llvm::IntegerType* int_ty_for_width(uint8_t width) const;
@@ -191,6 +203,7 @@ private:
     llvm::Type* scalar_ty_for_builtin_shape(int32_t shape_id) const;
     llvm::Type* llvm_type_for_shape(int32_t shape_id) const;
     int32_t shape_id_of_ast_value(const Ast::AstValue& av);
+    int32_t shape_id_of_intrinsic(const Ast::IntrinsicVal& iv) const;
     std::optional<int32_t> shape_id_of_lowered(const LoweredVal& lv);
     llvm::AllocaInst* create_entry_alloca(llvm::Type* ty, const char* name);
     llvm::FunctionCallee rt_fn(
@@ -211,7 +224,7 @@ private:
     void emit_trap_if(llvm::Value* cond_i1, const char* msg);
     llvm::Function* get_or_emit_ast_proto_fn(const Ast::ExprPtr& ast);
     llvm::Function* resolve_direct_proto_fn(int32_t proto_id);
-    LoweredVal emit_check_sub_break(llvm::Value* res_lang_val);
+    LoweredVal emit_check_sub_break(LoweredVal res);
     LoweredVal emit_direct_proto_and_check_break(llvm::Function* fn);
     LoweredVal emit_eval_proto_and_check_break(llvm::Value* proto_val);
     llvm::Function* try_monomorphic_target(const Ast::Expr* expr, int branch_idx = 0);
@@ -234,6 +247,8 @@ private:
     llvm::Value* emit_make_unit();
     llvm::Value* emit_make_sym(std::string_view text);
     llvm::Value* emit_make_raw1(uint8_t v);
+    llvm::Value* emit_make_shape_struct(
+        uint64_t size, uint64_t align, llvm::ArrayRef<ShapeStructFieldArg> fields, const char* prefix);
     llvm::Value* lower_shape(const Ast::AstShape& s);
     uint32_t intern_const_value(const Ast::AstValue& av);
     void finalize_const_table_and_emit_init();
@@ -242,12 +257,9 @@ private:
     LoweredVal emit_intrinsic_body(const Ast::IntrinsicVal& iv);
     llvm::Function* get_or_emit_intrinsic_fn(const Ast::IntrinsicVal& iv);
 
-    // Static frame elimination, StaticPlace & recursive specialization (LlvmStaticFrame.cpp)
+    // Unified static-frame proto lowering, StaticPlace & sret (LlvmStaticFrame.cpp)
     const StaticFrameLayout& get_or_create_static_frame_layout(int32_t frame_id);
-    ActiveStaticFrame bind_static_frame_from_ptr(
-        const StaticFrameLayout& layout,
-        llvm::Value* frame_ptr,
-        llvm::BasicBlock* exit_bb);
+    ActiveStaticFrame bind_static_frame_from_ptr(const StaticFrameLayout& layout, llvm::Value* frame_ptr);
     ActiveStaticFrame* find_active_static_frame(int32_t frame_id);
     const ActiveStaticFrame* find_active_static_frame(int32_t frame_id) const;
     int find_active_static_frame_index(int32_t frame_id) const;
@@ -256,7 +268,6 @@ private:
     TypedVal emit_load_static_place(const StaticPlace& place);
     void emit_store_static_place(const StaticPlace& place, const LoweredVal& val);
     std::optional<StaticPlace> try_step_static_field(const StaticPlace& base, std::string_view field_name);
-    void emit_break_current(LoweredVal val);
     llvm::Value* emit_read_slot_val(std::string_view slot_name);
     llvm::Value* emit_read_slot_scalar(std::string_view slot_name, llvm::Type* ty);
     llvm::Value* emit_read_slot_data_ptr(std::string_view slot_name);
@@ -269,23 +280,42 @@ private:
     bool is_static_slot_field_expr(
         const Ast::Expr* ptr_e, bool allow_subfields, const std::vector<int32_t>& frame_stack) const;
     StaticFallthroughPlan build_fallthrough_plan(int32_t frame_id, const Ast::Expr* body) const;
-    bool can_inline_static_block(
+    int compute_max_parent_hops(
+        const Ast::Expr* e, int block_depth_offset, std::unordered_set<uint64_t>& visited);
+    std::optional<int32_t> infer_expr_shape_in_frames(
+        const Ast::Expr* e, const std::vector<int32_t>& frame_stack);
+    void collect_proto_return_shapes(
+        const Ast::Expr* e,
+        const std::vector<int32_t>& frame_stack,
+        bool collect_normal,
+        std::unordered_set<int32_t>& out_shapes,
+        bool& has_unknown,
+        std::unordered_set<uint64_t>& visited);
+    int32_t infer_sf_proto_sret_shape(
+        const Ast::Expr* body, const std::vector<int32_t>& frame_stack, bool is_block_body);
+    bool can_lower_static_block(
         const Ast::Expr* block_expr,
         const Ast::ExprPtr& body,
         const std::vector<int32_t>& outer_frames,
         std::unordered_set<uint64_t>& visiting_protos);
-    bool can_inline_static_block_body(
+    bool can_lower_static_block_body(
         const Ast::Expr* e,
         const std::vector<int32_t>& frame_stack,
         std::unordered_set<uint64_t>& visiting_protos);
     llvm::Function* get_or_emit_sf_proto_fn(
-        const std::vector<int32_t>& frame_ids,
-        const Ast::ExprPtr& body);
-    LoweredVal emit_call_sf_proto_and_check_break(llvm::Function* sf_fn);
-    std::optional<LoweredVal> emit_inline_static_block(const Ast::Expr* block_expr, const Ast::ExprPtr& body);
-    std::optional<LoweredVal> try_emit_inline_static_block(
+        const std::vector<int32_t>& captured_frame_ids,
+        const Ast::ExprPtr& body,
+        int32_t sret_shape_id,
+        bool is_block_body = false);
+    LoweredVal emit_call_sf_proto(
+        llvm::Function* sf_fn,
+        int32_t sret_shape_id,
+        llvm::ArrayRef<llvm::Value*> captured_sf_ptrs,
+        bool propagate_break);
+    std::optional<LoweredVal> emit_static_block_call(const Ast::Expr* block_expr, const Ast::ExprPtr& body);
+    std::optional<LoweredVal> try_emit_static_block(
         const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool unwrap_deref);
-    std::optional<LoweredVal> emit_inline_monomorphic_proto_in_static_frame(int32_t proto_id);
+    std::optional<LoweredVal> emit_monomorphic_proto_in_static_frame(int32_t proto_id);
 
     llvm::LLVMContext& ctx_;
     llvm::Module& mod_;
@@ -301,16 +331,10 @@ private:
     llvm::StructType* empty_struct_ty_;
     llvm::StructType* lang_val_ty_;
 
-    // Canonical constant AstValues for zero-IR returns (unit, raw1(1)).
     Ast::AstValue unit_ast_val_{Ast::RawBytes{1, {}}};
     Ast::AstValue true_raw1_ast_val_{Ast::RawBytes{1, {1}}};
 
-    llvm::Function* current_fn_ = nullptr;
-    llvm::Value* rt_ctx_arg_ = nullptr;
-    llvm::Value* out_is_break_arg_ = nullptr;
-    llvm::Value* sub_brk_slot_ = nullptr;
-    llvm::Value* entry_mark_ = nullptr;
-    uint64_t scratch_ops_counter_ = 0;
+    FnContext fn_ctx_;
     Analysis::AnalysisResult analysis_;
     uint64_t proto_counter_ = 0;
     uint64_t sf_fn_counter_ = 0;
@@ -331,8 +355,6 @@ private:
     std::unordered_map<std::string, llvm::Function*> intrinsic_fn_cache_;
     std::unordered_map<std::string, llvm::GlobalVariable*> bytes_global_cache_;
     std::unordered_map<std::string, llvm::GlobalVariable*> cstr_global_cache_;
-    std::vector<ActiveStaticFrame> active_static_frames_;
-    std::unordered_set<uint64_t> active_inline_protos_;
 };
 
 } // namespace reverSilly::Lang::Backend::Detail

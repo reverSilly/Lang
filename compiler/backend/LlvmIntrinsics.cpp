@@ -42,9 +42,9 @@ LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
                         llvm::Value* neg_one = llvm::ConstantInt::getSigned(ity, -1);
                         llvm::Value* is_ovf = builder_.CreateAnd(
                             builder_.CreateICmpEQ(a, int_min), builder_.CreateICmpEQ(b, neg_one));
-                        auto* ovf_bb = llvm::BasicBlock::Create(ctx_, "srem.ovf", current_fn_);
-                        auto* norm_bb = llvm::BasicBlock::Create(ctx_, "srem.norm", current_fn_);
-                        auto* merge_bb = llvm::BasicBlock::Create(ctx_, "srem.merge", current_fn_);
+                        auto* ovf_bb = llvm::BasicBlock::Create(ctx_, "srem.ovf", current_fn());
+                        auto* norm_bb = llvm::BasicBlock::Create(ctx_, "srem.norm", current_fn());
+                        auto* merge_bb = llvm::BasicBlock::Create(ctx_, "srem.merge", current_fn());
                         builder_.CreateCondBr(is_ovf, ovf_bb, norm_bb);
                         builder_.SetInsertPoint(ovf_bb);
                         builder_.CreateBr(merge_bb);

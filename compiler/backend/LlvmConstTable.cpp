@@ -161,32 +161,28 @@ llvm::Value* HybridLowerer::emit_make_raw1(uint8_t v) {
     return emit_load_const(intern_const_value(Ast::AstValue(std::move(rb))));
 }
 
-llvm::Value* HybridLowerer::lower_shape(const Ast::AstShape& s) {
-    if (s.fields.empty()) {
-        return builder_.CreateCall(
-            rt_fn("lang_rt_shape_leaf", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
-            {rt_ctx_arg_, llvm::ConstantInt::get(i64_ty_, s.size), llvm::ConstantInt::get(i64_ty_, s.align)});
-    }
-
-    const uint64_t n = static_cast<uint64_t>(s.fields.size());
+llvm::Value* HybridLowerer::emit_make_shape_struct(
+    uint64_t size,
+    uint64_t align,
+    llvm::ArrayRef<ShapeStructFieldArg> fields,
+    const char* prefix) {
+    const uint64_t n = static_cast<uint64_t>(fields.size());
     auto* names_ty = llvm::ArrayType::get(ptr_ty_, n);
     auto* u64s_ty = llvm::ArrayType::get(i64_ty_, n);
     auto* muts_ty = llvm::ArrayType::get(i8_ty_, n);
 
-    llvm::AllocaInst* names_arr = create_entry_alloca(names_ty, "sh.names");
-    llvm::AllocaInst* lens_arr = create_entry_alloca(u64s_ty, "sh.lens");
-    llvm::AllocaInst* offs_arr = create_entry_alloca(u64s_ty, "sh.offs");
-    llvm::AllocaInst* muts_arr = create_entry_alloca(muts_ty, "sh.muts");
-    llvm::AllocaInst* subs_arr = create_entry_alloca(u64s_ty, "sh.subs");
+    llvm::AllocaInst* names_arr = create_entry_alloca(names_ty, (std::string(prefix) + ".names").c_str());
+    llvm::AllocaInst* lens_arr = create_entry_alloca(u64s_ty, (std::string(prefix) + ".lens").c_str());
+    llvm::AllocaInst* offs_arr = create_entry_alloca(u64s_ty, (std::string(prefix) + ".offs").c_str());
+    llvm::AllocaInst* muts_arr = create_entry_alloca(muts_ty, (std::string(prefix) + ".muts").c_str());
+    llvm::AllocaInst* subs_arr = create_entry_alloca(u64s_ty, (std::string(prefix) + ".subs").c_str());
 
     llvm::Value* zero = llvm::ConstantInt::get(i64_ty_, 0);
     for (uint64_t i = 0; i < n; ++i) {
-        const auto& f = s.fields[static_cast<size_t>(i)];
+        const auto& f = fields[static_cast<size_t>(i)];
         llvm::Value* idx = llvm::ConstantInt::get(i64_ty_, i);
         llvm::Value* fn_ptr = emit_bytes_global(
-            reinterpret_cast<const uint8_t*>(f.name.data()), f.name.size(), ".sfname");
-        llvm::Value* sub_sh = lower_shape(f.shape);
-
+            reinterpret_cast<const uint8_t*>(f.name.data()), f.name.size(), ".fname");
         builder_.CreateStore(fn_ptr, builder_.CreateInBoundsGEP(names_ty, names_arr, {zero, idx}));
         builder_.CreateStore(
             llvm::ConstantInt::get(i64_ty_, f.name.size()),
@@ -197,7 +193,7 @@ llvm::Value* HybridLowerer::lower_shape(const Ast::AstShape& s) {
         builder_.CreateStore(
             llvm::ConstantInt::get(i8_ty_, f.mutability),
             builder_.CreateInBoundsGEP(muts_ty, muts_arr, {zero, idx}));
-        builder_.CreateStore(sub_sh, builder_.CreateInBoundsGEP(u64s_ty, subs_arr, {zero, idx}));
+        builder_.CreateStore(f.sub_shape, builder_.CreateInBoundsGEP(u64s_ty, subs_arr, {zero, idx}));
     }
 
     return builder_.CreateCall(
@@ -205,11 +201,25 @@ llvm::Value* HybridLowerer::lower_shape(const Ast::AstShape& s) {
             "lang_rt_make_shape_struct",
             i64_ty_,
             {ptr_ty_, i64_ty_, i64_ty_, i64_ty_, ptr_ty_, ptr_ty_, ptr_ty_, ptr_ty_, ptr_ty_}),
-        {rt_ctx_arg_,
-         llvm::ConstantInt::get(i64_ty_, s.size),
-         llvm::ConstantInt::get(i64_ty_, s.align),
+        {rt_ctx_arg(),
+         llvm::ConstantInt::get(i64_ty_, size),
+         llvm::ConstantInt::get(i64_ty_, align),
          llvm::ConstantInt::get(i64_ty_, n),
          names_arr, lens_arr, offs_arr, muts_arr, subs_arr});
+}
+
+llvm::Value* HybridLowerer::lower_shape(const Ast::AstShape& s) {
+    if (s.fields.empty()) {
+        return builder_.CreateCall(
+            rt_fn("lang_rt_shape_leaf", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
+            {rt_ctx_arg(), llvm::ConstantInt::get(i64_ty_, s.size), llvm::ConstantInt::get(i64_ty_, s.align)});
+    }
+    std::vector<ShapeStructFieldArg> args;
+    args.reserve(s.fields.size());
+    for (const auto& f : s.fields) {
+        args.push_back(ShapeStructFieldArg{f.name, f.offset, f.mutability, lower_shape(f.shape)});
+    }
+    return emit_make_shape_struct(s.size, s.align, args, "sh");
 }
 
 uint32_t HybridLowerer::intern_const_value(const Ast::AstValue& av) {
@@ -225,30 +235,36 @@ uint32_t HybridLowerer::intern_const_value(const Ast::AstValue& av) {
                 return register_const_entry(sid, n, v.align, n > 0, ro_ptr, ConstRawSpec{n, v.align});
             },
             [&](const Ast::SymbolVal& v) -> uint32_t {
-                return register_const_entry(sid, 4, 4, false, nullptr, ConstSymSpec{v.name});
+                const Ast::AstShape* sh = analysis_.shape_layout(Analysis::SH_SYMBOL);
+                return register_const_entry(sid, sh->size, sh->align, false, nullptr, ConstSymSpec{v.name});
             },
             [&](const Ast::ShapeVal& v) -> uint32_t {
-                return register_const_entry(sid, 24, 8, false, nullptr, ConstShapeSpec{v.shape});
+                const Ast::AstShape* sh = analysis_.shape_layout(Analysis::SH_POINTER);
+                return register_const_entry(sid, sh->size, sh->align, false, nullptr, ConstShapeSpec{v.shape});
             },
             [&](const Ast::AstProtoVal& v) -> uint32_t {
+                const Ast::AstShape* sh = analysis_.shape_layout(Analysis::SH_PROTOTYPE);
                 llvm::Function* pfn = get_or_emit_ast_proto_fn(v.ast);
-                return register_const_entry(sid, 8, 8, false, nullptr, ConstProtoSpec{pfn});
+                return register_const_entry(sid, sh->size, sh->align, false, nullptr, ConstProtoSpec{pfn});
             },
             [&](const Ast::IntrinsicVal& v) -> uint32_t {
+                const Ast::AstShape* sh = analysis_.shape_layout(Analysis::SH_PROTOTYPE);
                 if (const auto* rtop = std::get_if<Ast::AstRuntimeOp>(&v.spec)) {
-                    return register_const_entry(sid, 8, 8, false, nullptr, ConstRuntimeIntrSpec{rtop->op});
+                    return register_const_entry(sid, sh->size, sh->align, false, nullptr, ConstRuntimeIntrSpec{rtop->op});
                 }
                 llvm::Function* ifn = get_or_emit_intrinsic_fn(v);
-                return register_const_entry(sid, 8, 8, false, nullptr, ConstProtoSpec{ifn});
+                return register_const_entry(sid, sh->size, sh->align, false, nullptr, ConstProtoSpec{ifn});
             },
             [&](const Ast::FfiExternVal& v) -> uint32_t {
+                const Ast::AstShape* sh = analysis_.shape_layout(Analysis::SH_PROTOTYPE);
                 return register_const_entry(
-                    sid, 8, 8, false, nullptr,
+                    sid, sh->size, sh->align, false, nullptr,
                     ConstFfiExternSpec{v.lib_name, v.symbol_name, v.cc, v.args, v.ret});
             },
             [&](const Ast::FfiBindPtrVal& v) -> uint32_t {
+                const Ast::AstShape* sh = analysis_.shape_layout(Analysis::SH_PROTOTYPE);
                 return register_const_entry(
-                    sid, 8, 8, false, nullptr,
+                    sid, sh->size, sh->align, false, nullptr,
                     ConstFfiBindPtrSpec{v.fn_slot, v.cc, v.args, v.ret});
             },
             [&](const Ast::StructVal& v) -> uint32_t {
@@ -288,7 +304,7 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
     const_data_gv_->eraseFromParent();
     const_data_gv_ = final_data;
 
-    ConstInitScopeGuard guard(*this, const_init_fn_);
+    FnScopeGuard guard(*this, const_init_fn_, false);
     if (k == 0) {
         builder_.CreateRetVoid();
         return;
@@ -302,31 +318,31 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
 
     auto get_sym_sh = [&]() {
         if (!cached_sym_sh) {
-            cached_sym_sh = builder_.CreateCall(rt_fn("lang_rt_shape_symbol", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+            cached_sym_sh = builder_.CreateCall(rt_fn("lang_rt_shape_symbol", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
         }
         return cached_sym_sh;
     };
     auto get_proto_sh = [&]() {
         if (!cached_proto_sh) {
-            cached_proto_sh = builder_.CreateCall(rt_fn("lang_rt_shape_proto", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+            cached_proto_sh = builder_.CreateCall(rt_fn("lang_rt_shape_proto", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
         }
         return cached_proto_sh;
     };
     auto get_meta_sh = [&]() {
         if (!cached_meta_sh) {
-            cached_meta_sh = builder_.CreateCall(rt_fn("lang_rt_shape_meta", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+            cached_meta_sh = builder_.CreateCall(rt_fn("lang_rt_shape_meta", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
         }
         return cached_meta_sh;
     };
     auto get_ptr_sh = [&]() {
         if (!cached_ptr_sh) {
-            cached_ptr_sh = builder_.CreateCall(rt_fn("lang_rt_shape_pointer", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+            cached_ptr_sh = builder_.CreateCall(rt_fn("lang_rt_shape_pointer", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
         }
         return cached_ptr_sh;
     };
     auto get_unit_sh = [&]() {
         if (!cached_unit_sh) {
-            cached_unit_sh = builder_.CreateCall(rt_fn("lang_rt_shape_unit", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+            cached_unit_sh = builder_.CreateCall(rt_fn("lang_rt_shape_unit", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
         }
         return cached_unit_sh;
     };
@@ -354,7 +370,7 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                     else {
                         sh = builder_.CreateCall(
                             rt_fn("lang_rt_shape_leaf", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
-                            {rt_ctx_arg_, llvm::ConstantInt::get(i64_ty_, sp.size),
+                            {rt_ctx_arg(), llvm::ConstantInt::get(i64_ty_, sp.size),
                              llvm::ConstantInt::get(i64_ty_, sp.align)});
                     }
                     store_shape(e.id, sh);
@@ -364,7 +380,7 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                         reinterpret_cast<const uint8_t*>(sp.name.data()), sp.name.size(), ".sym");
                     llvm::Value* sym_id = builder_.CreateCall(
                         rt_fn("lang_rt_intern_sym", i32_ty_, {ptr_ty_, ptr_ty_, i64_ty_}),
-                        {rt_ctx_arg_, str_ptr, llvm::ConstantInt::get(i64_ty_, sp.name.size())});
+                        {rt_ctx_arg(), str_ptr, llvm::ConstantInt::get(i64_ty_, sp.name.size())});
                     builder_.CreateStore(sym_id, data_slot_ptr(e.data_off));
                     store_shape(e.id, get_sym_sh());
                 },
@@ -385,14 +401,14 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                         std::string_view(sp.fn->getName().data(), sp.fn->getName().size()), ".pname");
                     llvm::Value* paddr = builder_.CreateCall(
                         rt_fn("lang_rt_register_aot_proto", i64_ty_, {ptr_ty_, ptr_ty_, ptr_ty_}),
-                        {rt_ctx_arg_, name_ptr, sp.fn});
+                        {rt_ctx_arg(), name_ptr, sp.fn});
                     builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
                     store_shape(e.id, get_proto_sh());
                 },
                 [&](const ConstRuntimeIntrSpec& sp) {
                     llvm::Value* paddr = builder_.CreateCall(
                         rt_fn("lang_rt_make_runtime_intrinsic", i64_ty_, {ptr_ty_, i8_ty_}),
-                        {rt_ctx_arg_, llvm::ConstantInt::get(i8_ty_, static_cast<uint8_t>(sp.op))});
+                        {rt_ctx_arg(), llvm::ConstantInt::get(i8_ty_, static_cast<uint8_t>(sp.op))});
                     builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
                     store_shape(e.id, get_proto_sh());
                 },
@@ -410,7 +426,7 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                             "lang_rt_make_ffi_extern",
                             i64_ty_,
                             {ptr_ty_, ptr_ty_, i64_ty_, ptr_ty_, i64_ty_, i64_ty_, i64_ty_, ptr_ty_, i64_ty_}),
-                        {rt_ctx_arg_,
+                        {rt_ctx_arg(),
                          lib_ptr, llvm::ConstantInt::get(i64_ty_, sp.lib.size()),
                          sym_ptr, llvm::ConstantInt::get(i64_ty_, sp.sym.size()),
                          args_sh, ret_sh,
@@ -430,7 +446,7 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                             "lang_rt_make_ffi_bind_ptr",
                             i64_ty_,
                             {ptr_ty_, ptr_ty_, i64_ty_, i64_ty_, i64_ty_, ptr_ty_, i64_ty_}),
-                        {rt_ctx_arg_,
+                        {rt_ctx_arg(),
                          slot_ptr, llvm::ConstantInt::get(i64_ty_, sp.fn_slot.size()),
                          args_sh, ret_sh,
                          cc_ptr, llvm::ConstantInt::get(i64_ty_, sp.cc.size())});
@@ -451,34 +467,20 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                             ? get_unit_sh()
                             : builder_.CreateCall(
                                   rt_fn("lang_rt_shape_leaf", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
-                                  {rt_ctx_arg_, llvm::ConstantInt::get(i64_ty_, sp.size),
+                                  {rt_ctx_arg(), llvm::ConstantInt::get(i64_ty_, sp.size),
                                    llvm::ConstantInt::get(i64_ty_, sp.align)});
                         store_shape(e.id, sh);
                         return;
                     }
 
-                    auto* names_ty = llvm::ArrayType::get(ptr_ty_, n);
-                    auto* u64s_ty = llvm::ArrayType::get(i64_ty_, n);
-                    auto* muts_ty = llvm::ArrayType::get(i8_ty_, n);
-
-                    llvm::AllocaInst* names_arr = create_entry_alloca(names_ty, "st.names");
-                    llvm::AllocaInst* lens_arr = create_entry_alloca(u64s_ty, "st.lens");
-                    llvm::AllocaInst* offs_arr = create_entry_alloca(u64s_ty, "st.offs");
-                    llvm::AllocaInst* muts_arr = create_entry_alloca(muts_ty, "st.muts");
-                    llvm::AllocaInst* subs_arr = create_entry_alloca(u64s_ty, "st.subs");
-
-                    llvm::Value* zero = llvm::ConstantInt::get(i64_ty_, 0);
-                    for (uint64_t i = 0; i < n; ++i) {
-                        const auto& f = sp.fields[static_cast<size_t>(i)];
+                    std::vector<ShapeStructFieldArg> field_args;
+                    field_args.reserve(sp.fields.size());
+                    for (const auto& f : sp.fields) {
                         const ConstEntry& child = const_entries_[f.child_id];
-                        llvm::Value* idx = llvm::ConstantInt::get(i64_ty_, i);
-                        llvm::Value* fn_ptr = emit_bytes_global(
-                            reinterpret_cast<const uint8_t*>(f.name.data()), f.name.size(), ".fname");
                         llvm::Value* child_sh = builder_.CreateLoad(
                             i64_ty_,
                             builder_.CreateInBoundsGEP(
                                 i64_ty_, const_shapes_gv_, llvm::ConstantInt::get(i64_ty_, f.child_id)));
-
                         if (child.size > 0) {
                             llvm::Value* dst_ptr = data_slot_ptr(e.data_off + f.offset);
                             llvm::Value* src_ptr = child.is_rodata
@@ -488,31 +490,9 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                                 dst_ptr, llvm::MaybeAlign(1), src_ptr, llvm::MaybeAlign(1),
                                 llvm::ConstantInt::get(i64_ty_, child.size));
                         }
-
-                        builder_.CreateStore(fn_ptr, builder_.CreateInBoundsGEP(names_ty, names_arr, {zero, idx}));
-                        builder_.CreateStore(
-                            llvm::ConstantInt::get(i64_ty_, f.name.size()),
-                            builder_.CreateInBoundsGEP(u64s_ty, lens_arr, {zero, idx}));
-                        builder_.CreateStore(
-                            llvm::ConstantInt::get(i64_ty_, f.offset),
-                            builder_.CreateInBoundsGEP(u64s_ty, offs_arr, {zero, idx}));
-                        builder_.CreateStore(
-                            llvm::ConstantInt::get(i8_ty_, f.mutability),
-                            builder_.CreateInBoundsGEP(muts_ty, muts_arr, {zero, idx}));
-                        builder_.CreateStore(child_sh, builder_.CreateInBoundsGEP(u64s_ty, subs_arr, {zero, idx}));
+                        field_args.push_back(ShapeStructFieldArg{f.name, f.offset, f.mutability, child_sh});
                     }
-
-                    llvm::Value* st_sh = builder_.CreateCall(
-                        rt_fn(
-                            "lang_rt_make_shape_struct",
-                            i64_ty_,
-                            {ptr_ty_, i64_ty_, i64_ty_, i64_ty_, ptr_ty_, ptr_ty_, ptr_ty_, ptr_ty_, ptr_ty_}),
-                        {rt_ctx_arg_,
-                         llvm::ConstantInt::get(i64_ty_, sp.size),
-                         llvm::ConstantInt::get(i64_ty_, sp.align),
-                         llvm::ConstantInt::get(i64_ty_, n),
-                         names_arr, lens_arr, offs_arr, muts_arr, subs_arr});
-                    store_shape(e.id, st_sh);
+                    store_shape(e.id, emit_make_shape_struct(sp.size, sp.align, field_args, "st"));
                 },
             },
             e.spec);
