@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../ast/Ast.h"
+#include "../ast/AstIndex.h"
 #include "../ast/AstInterner.h"
 #include "../utility/SymbolPool.h"
 
@@ -57,6 +58,7 @@ struct ExtractedFacts {
     //   - shapes:     1-based ShapeId -> full Ast::AstShape (1..9 built-in, 10+ composite)
     //   - expr_by_id: 1-based ExprId -> canonical Expr* (index 0 unused; 0 is root FrameId)
     //   - proto_val_by_id: 0 = root entry (nullptr), 1+ = canonical AstValue*
+    std::shared_ptr<Ast::AstIndex> index;
     Utility::SymbolPool symbols;
     Ast::ShapeInterner shapes;
     std::vector<const Ast::Expr*> expr_by_id;
@@ -84,6 +86,8 @@ struct AnalysisResult {
     bool available = false; // true iff compiled with LANG_HAS_SOUFFLE
     AnalysisStats stats;
 
+    // Canonical shared AstIndex (ExprId / ValueId==ProtoId / ShapeId / SymbolId).
+    std::shared_ptr<const Ast::AstIndex> index;
     // Indexed by canonical 1-based ExprId (mapped via id_by_expr).
     std::unordered_map<const Ast::Expr*, int32_t> id_by_expr;
     Utility::SymbolPool symbols;
