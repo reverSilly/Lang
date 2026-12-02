@@ -1,5 +1,6 @@
 #include "LlvmLowerer.h"
 
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -19,6 +20,7 @@
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
 
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -35,6 +37,7 @@ HybridLowerer::HybridLowerer(llvm::LLVMContext& ctx, llvm::Module& mod)
       i64_ty_(llvm::Type::getInt64Ty(ctx)),
       f32_ty_(llvm::Type::getFloatTy(ctx)),
       f64_ty_(llvm::Type::getDoubleTy(ctx)),
+      empty_struct_ty_(llvm::StructType::get(ctx)),
       lang_val_ty_(llvm::StructType::create(ctx, {i64_ty_, i64_ty_}, "LangVal")) {}
 
 void HybridLowerer::emit_entry(const Ast::ExprPtr& root) {
@@ -43,8 +46,6 @@ void HybridLowerer::emit_entry(const Ast::ExprPtr& root) {
     }
     analysis_ = Analysis::analyze_ast(root);
 
-    // Create module-private constant table placeholders & init function upfront.
-    // Replaced with exact-sized [K x i64] / [TOTAL_BYTES x i8] globals after lowering.
     const_ctx_gv_ = new llvm::GlobalVariable(
         mod_, ptr_ty_, false, llvm::GlobalValue::InternalLinkage,
         llvm::ConstantPointerNull::get(ptr_ty_), ".lang_const_ctx");
@@ -61,7 +62,6 @@ void HybridLowerer::emit_entry(const Ast::ExprPtr& root) {
     {
         FnScopeGuard guard(*this, main_fn);
 
-        // Idempotent module-level constant interning guard (safe for repeated calls & dynamic loading)
         llvm::Value* cur_ctx = builder_.CreateLoad(ptr_ty_, const_ctx_gv_, "const.ctx");
         llvm::Value* need_init = builder_.CreateICmpNE(cur_ctx, rt_ctx_arg_, "const.need_init");
         auto* init_bb = llvm::BasicBlock::Create(ctx_, "const.init", main_fn);
@@ -75,9 +75,9 @@ void HybridLowerer::emit_entry(const Ast::ExprPtr& root) {
 
         builder_.SetInsertPoint(ready_bb);
 
-        llvm::Value* result = lower_expr(root);
-        if (result != nullptr && !builder_.GetInsertBlock()->getTerminator()) {
-            emit_return(0, result);
+        std::optional<LoweredVal> result = lower_expr(root);
+        if (result.has_value() && !builder_.GetInsertBlock()->getTerminator()) {
+            emit_return(0, materialize_dyn(*result));
         }
     }
 
@@ -92,10 +92,12 @@ HybridLowerer::FnScopeGuard::FnScopeGuard(HybridLowerer& s, llvm::Function* fn)
       saved_sub_brk(s.sub_brk_slot_),
       saved_mark(s.entry_mark_),
       saved_fn(s.current_fn_),
+      saved_scratch_ops(s.scratch_ops_counter_),
       saved_static_frames(std::move(s.active_static_frames_)),
       saved_inline_protos(std::move(s.active_inline_protos_)) {
     self.active_static_frames_.clear();
     self.active_inline_protos_.clear();
+    self.scratch_ops_counter_ = 0;
     self.current_fn_ = fn;
     self.rt_ctx_arg_ = fn->getArg(0);
     self.out_is_break_arg_ = fn->getArg(1);
@@ -118,6 +120,7 @@ HybridLowerer::FnScopeGuard::~FnScopeGuard() {
     self.sub_brk_slot_ = saved_sub_brk;
     self.entry_mark_ = saved_mark;
     self.current_fn_ = saved_fn;
+    self.scratch_ops_counter_ = saved_scratch_ops;
     self.active_static_frames_ = std::move(saved_static_frames);
     self.active_inline_protos_ = std::move(saved_inline_protos);
 }
@@ -159,10 +162,10 @@ llvm::Function* HybridLowerer::create_proto_fn(
     return fn;
 }
 
-void HybridLowerer::emit_return(uint8_t is_break, llvm::Value* val) {
+void HybridLowerer::emit_return(uint8_t is_break, llvm::Value* lang_val) {
     llvm::Value* committed = builder_.CreateCall(
         rt_fn("lang_rt_scratch_commit", lang_val_ty_, {ptr_ty_, i64_ty_, lang_val_ty_}),
-        {rt_ctx_arg_, entry_mark_, val});
+        {rt_ctx_arg_, entry_mark_, lang_val});
     builder_.CreateStore(llvm::ConstantInt::get(i8_ty_, is_break), out_is_break_arg_);
     builder_.CreateRet(committed);
 }
@@ -173,14 +176,14 @@ llvm::Function* HybridLowerer::emit_function(
     const Ast::ExprPtr& body) {
     llvm::Function* fn = create_proto_fn(name, linkage);
     FnScopeGuard guard(*this, fn);
-    llvm::Value* result = lower_expr(body);
-    if (result != nullptr && !builder_.GetInsertBlock()->getTerminator()) {
-        emit_return(0, result);
+    std::optional<LoweredVal> result = lower_expr(body);
+    if (result.has_value() && !builder_.GetInsertBlock()->getTerminator()) {
+        emit_return(0, materialize_dyn(*result));
     }
     return fn;
 }
 
-llvm::IntegerType* HybridLowerer::int_ty_for_width(uint8_t width) {
+llvm::IntegerType* HybridLowerer::int_ty_for_width(uint8_t width) const {
     switch (width) {
         case 1: return i8_ty_;
         case 2: return i16_ty_;
@@ -191,13 +194,100 @@ llvm::IntegerType* HybridLowerer::int_ty_for_width(uint8_t width) {
     }
 }
 
-llvm::Type* HybridLowerer::float_ty_for_width(uint8_t width) {
+llvm::Type* HybridLowerer::float_ty_for_width(uint8_t width) const {
     switch (width) {
         case 4: return f32_ty_;
         case 8: return f64_ty_;
         default:
             throw std::runtime_error("LlvmBackend: unsupported float byte width " + std::to_string(width));
     }
+}
+
+int32_t HybridLowerer::raw_shape_id_for_width(uint8_t width) const {
+    switch (width) {
+        case 1: return Analysis::SH_RAW1;
+        case 2: return Analysis::SH_RAW2;
+        case 4: return Analysis::SH_RAW4;
+        case 8: return Analysis::SH_RAW8;
+        default:
+            throw std::runtime_error("LlvmBackend: unsupported raw width " + std::to_string(width));
+    }
+}
+
+llvm::Type* HybridLowerer::scalar_ty_for_builtin_shape(int32_t shape_id) const {
+    switch (shape_id) {
+        case Analysis::SH_RAW1:      return i8_ty_;
+        case Analysis::SH_RAW2:      return i16_ty_;
+        case Analysis::SH_RAW4:
+        case Analysis::SH_SYMBOL:    return i32_ty_;
+        case Analysis::SH_RAW8:
+        case Analysis::SH_PROTOTYPE:
+        case Analysis::SH_HANDLE:    return i64_ty_;
+        default:                     return nullptr;
+    }
+}
+
+llvm::Type* HybridLowerer::llvm_type_for_shape(int32_t shape_id) const {
+    const Ast::AstShape* sh = analysis_.shape_layout(shape_id);
+    if (!sh || sh->size == 0) {
+        return empty_struct_ty_;
+    }
+    if (llvm::Type* sty = scalar_ty_for_builtin_shape(shape_id)) {
+        return sty;
+    }
+    const uint64_t align = sh->align ? sh->align : 1;
+    if (align >= 8 && (sh->size % 8 == 0)) return llvm::ArrayType::get(i64_ty_, sh->size / 8);
+    if (align >= 4 && (sh->size % 4 == 0)) return llvm::ArrayType::get(i32_ty_, sh->size / 4);
+    if (align >= 2 && (sh->size % 2 == 0)) return llvm::ArrayType::get(i16_ty_, sh->size / 2);
+    return llvm::ArrayType::get(i8_ty_, sh->size);
+}
+
+int32_t HybridLowerer::shape_id_of_ast_value(const Ast::AstValue& av) {
+    return std::visit(
+        Utility::Overloaded{
+            [&](const Ast::RawBytes& v) -> int32_t {
+                const uint64_t n = v.bytes.size();
+                const uint64_t a = v.align ? v.align : 1;
+                if (n == 0 && a == 1) return Analysis::SH_UNIT;
+                if (n == 1 && a == 1) return Analysis::SH_RAW1;
+                if (n == 2 && a == 2) return Analysis::SH_RAW2;
+                if (n == 4 && a == 4) return Analysis::SH_RAW4;
+                if (n == 8 && a == 8) return Analysis::SH_RAW8;
+                return analysis_.shapes.intern(Ast::AstShape{n, a, {}});
+            },
+            [&](const Ast::SymbolVal&) -> int32_t { return Analysis::SH_SYMBOL; },
+            [&](const Ast::ShapeVal&) -> int32_t { return Analysis::SH_POINTER; },
+            [&](const Ast::AstProtoVal&) -> int32_t { return Analysis::SH_PROTOTYPE; },
+            [&](const Ast::IntrinsicVal&) -> int32_t { return Analysis::SH_PROTOTYPE; },
+            [&](const Ast::FfiExternVal&) -> int32_t { return Analysis::SH_PROTOTYPE; },
+            [&](const Ast::FfiBindPtrVal&) -> int32_t { return Analysis::SH_PROTOTYPE; },
+            [&](const Ast::StructVal& v) -> int32_t {
+                Ast::AstShape sh;
+                sh.size = v.size;
+                sh.align = v.align ? v.align : 1;
+                sh.fields.reserve(v.fields.size());
+                for (const auto& f : v.fields) {
+                    const int32_t cid = shape_id_of_ast_value(f.value);
+                    const Ast::AstShape* csh = analysis_.shape_layout(cid);
+                    sh.fields.push_back(Ast::AstField{f.name, f.offset, csh ? *csh : Ast::AstShape{}, f.mutability});
+                }
+                return analysis_.shapes.intern(sh);
+            },
+        },
+        av.data);
+}
+
+std::optional<int32_t> HybridLowerer::shape_id_of_lowered(const LoweredVal& lv) {
+    return std::visit(
+        Utility::Overloaded{
+            [&](const ConstAstVal& c) -> std::optional<int32_t> {
+                return c.val ? std::optional<int32_t>(shape_id_of_ast_value(*c.val)) : std::nullopt;
+            },
+            [&](const TypedVal& t) -> std::optional<int32_t> { return t.shape_id; },
+            [&](const StaticPlace&) -> std::optional<int32_t> { return std::nullopt; },
+            [&](const DynVal&) -> std::optional<int32_t> { return std::nullopt; },
+        },
+        lv);
 }
 
 llvm::AllocaInst* HybridLowerer::create_entry_alloca(llvm::Type* ty, const char* name) {
@@ -228,14 +318,15 @@ llvm::Value* HybridLowerer::scratch_data_ptr(llvm::Value* offset) {
     return builder_.CreateInBoundsGEP(i8_ty_, scratch_base_ptr(), offset);
 }
 
-llvm::Value* HybridLowerer::emit_read_scalar(llvm::Value* val, llvm::Type* ty) {
-    llvm::Value* off = builder_.CreateExtractValue(val, {1});
+llvm::Value* HybridLowerer::emit_read_scalar(llvm::Value* lang_val, llvm::Type* ty) {
+    llvm::Value* off = builder_.CreateExtractValue(lang_val, {1});
     llvm::Value* ptr = scratch_data_ptr(off);
     return builder_.CreateLoad(ty, ptr);
 }
 
 llvm::Value* HybridLowerer::emit_push_scalar(
     llvm::Value* shape_addr, llvm::Value* scalar_val, uint64_t size, uint64_t align) {
+    ++scratch_ops_counter_;
     llvm::Value* off = builder_.CreateCall(
         rt_fn("lang_rt_scratch_alloc", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
         {rt_ctx_arg_, llvm::ConstantInt::get(i64_ty_, size), llvm::ConstantInt::get(i64_ty_, align)});
@@ -246,6 +337,7 @@ llvm::Value* HybridLowerer::emit_push_scalar(
 
 llvm::Value* HybridLowerer::emit_push_bytes(
     llvm::Value* shape_addr, llvm::Value* src_ptr, uint64_t size, uint64_t align) {
+    ++scratch_ops_counter_;
     llvm::Value* off = builder_.CreateCall(
         rt_fn("lang_rt_scratch_push", i64_ty_, {ptr_ty_, ptr_ty_, i64_ty_, i64_ty_}),
         {rt_ctx_arg_, src_ptr, llvm::ConstantInt::get(i64_ty_, size), llvm::ConstantInt::get(i64_ty_, align)});
@@ -280,6 +372,187 @@ llvm::Value* HybridLowerer::emit_builtin_shape_addr(int32_t shape_id) {
     }
 }
 
+llvm::Value* HybridLowerer::emit_runtime_shape_addr(int32_t shape_id) {
+    if (llvm::Value* builtin_sh = emit_builtin_shape_addr(shape_id)) {
+        return builtin_sh;
+    }
+    const Ast::AstShape* sh = analysis_.shape_layout(shape_id);
+    if (!sh) {
+        throw std::runtime_error("LlvmBackend: unknown ShapeId " + std::to_string(shape_id));
+    }
+    // Intern ShapeVal into the module constant table and load its cached ShapeLayout* directly
+    // from .lang_const_data (offset 0 of the 24-byte PointerLayout) without touching scratch.
+    uint32_t cid = intern_const_value(Ast::AstValue(Ast::ShapeVal{*sh}));
+    const ConstEntry& e = const_entries_[cid];
+    llvm::Value* sh_slot = builder_.CreateInBoundsGEP(
+        i8_ty_, const_data_gv_, llvm::ConstantInt::get(i64_ty_, e.data_off));
+    return builder_.CreateLoad(i64_ty_, sh_slot, "sh.cached");
+}
+
+llvm::Value* HybridLowerer::emit_read_i8(const LoweredVal& lv) {
+    return std::visit(
+        Utility::Overloaded{
+            [&](const ConstAstVal& c) -> llvm::Value* {
+                if (const auto* rb = std::get_if<Ast::RawBytes>(&c.val->data); rb && rb->bytes.size() == 1) {
+                    return llvm::ConstantInt::get(i8_ty_, rb->bytes[0]);
+                }
+                return emit_read_scalar(materialize_dyn(lv), i8_ty_);
+            },
+            [&](const TypedVal& t) -> llvm::Value* {
+                return builder_.CreateLoad(i8_ty_, t.ptr);
+            },
+            [&](const StaticPlace&) -> llvm::Value* {
+                return emit_read_scalar(materialize_dyn(lv), i8_ty_);
+            },
+            [&](const DynVal& d) -> llvm::Value* {
+                return emit_read_scalar(d.lang_val, i8_ty_);
+            },
+        },
+        lv);
+}
+
+TypedVal HybridLowerer::emit_typed_scalar(int32_t shape_id, llvm::Value* scalar_val) {
+    llvm::AllocaInst* slot = create_entry_alloca(llvm_type_for_shape(shape_id), "tv");
+    builder_.CreateStore(scalar_val, slot);
+    return TypedVal{shape_id, slot};
+}
+
+void HybridLowerer::emit_store_lowered_to_ptr(
+    llvm::Value* dst_ptr, int32_t expected_shape_id, const LoweredVal& val) {
+    const Ast::AstShape* sh = analysis_.shape_layout(expected_shape_id);
+    if (!sh || sh->size == 0) {
+        return;
+    }
+    const uint64_t size = sh->size;
+    const uint64_t align = sh->align ? sh->align : 1;
+    llvm::Type* scalar_ty = scalar_ty_for_builtin_shape(expected_shape_id);
+
+    std::visit(
+        Utility::Overloaded{
+            [&](const ConstAstVal& c) {
+                if (const auto* rb = std::get_if<Ast::RawBytes>(&c.val->data);
+                    rb && rb->bytes.size() == size) {
+                    if (scalar_ty && (size == 1 || size == 2 || size == 4 || size == 8)) {
+                        uint64_t bits = 0;
+                        std::memcpy(&bits, rb->bytes.data(), size);
+                        builder_.CreateStore(llvm::ConstantInt::get(scalar_ty, bits), dst_ptr);
+                        return;
+                    }
+                    llvm::Value* ro = emit_bytes_global(rb->bytes.data(), size, ".raw");
+                    builder_.CreateMemCpy(
+                        dst_ptr, llvm::MaybeAlign(static_cast<unsigned>(align)),
+                        ro, llvm::MaybeAlign(1),
+                        llvm::ConstantInt::get(i64_ty_, size));
+                    return;
+                }
+                uint32_t cid = intern_const_value(*c.val);
+                const ConstEntry& e = const_entries_[cid];
+                llvm::Value* src_ptr = e.is_rodata
+                    ? e.rodata_ptr
+                    : builder_.CreateInBoundsGEP(
+                          i8_ty_, const_data_gv_, llvm::ConstantInt::get(i64_ty_, e.data_off));
+                if (scalar_ty) {
+                    llvm::Value* sv = builder_.CreateLoad(scalar_ty, src_ptr);
+                    builder_.CreateStore(sv, dst_ptr);
+                } else {
+                    builder_.CreateMemCpy(
+                        dst_ptr, llvm::MaybeAlign(static_cast<unsigned>(align)),
+                        src_ptr, llvm::MaybeAlign(1),
+                        llvm::ConstantInt::get(i64_ty_, size));
+                }
+            },
+            [&](const TypedVal& t) {
+                if (scalar_ty) {
+                    llvm::Value* sv = builder_.CreateLoad(scalar_ty, t.ptr);
+                    builder_.CreateStore(sv, dst_ptr);
+                } else {
+                    builder_.CreateMemCpy(
+                        dst_ptr, llvm::MaybeAlign(static_cast<unsigned>(align)),
+                        t.ptr, llvm::MaybeAlign(static_cast<unsigned>(align)),
+                        llvm::ConstantInt::get(i64_ty_, size));
+                }
+            },
+            [&](const StaticPlace& p) {
+                if (p.is_frame) {
+                    throw std::runtime_error("LlvmBackend: cannot store static frame reference into typed slot");
+                }
+                llvm::Value* ptr = emit_static_place_ptr(p);
+                llvm::Value* addr_i64 = builder_.CreatePtrToInt(ptr, i64_ty_);
+                llvm::Value* target_sh = emit_runtime_shape_addr(p.target_shape_id);
+                builder_.CreateStore(addr_i64, dst_ptr);
+                builder_.CreateStore(
+                    target_sh,
+                    builder_.CreateInBoundsGEP(i8_ty_, dst_ptr, llvm::ConstantInt::get(i64_ty_, 8)));
+                builder_.CreateStore(
+                    llvm::ConstantInt::get(i64_ty_, p.mutability),
+                    builder_.CreateInBoundsGEP(i8_ty_, dst_ptr, llvm::ConstantInt::get(i64_ty_, 16)));
+            },
+            [&](const DynVal& d) {
+                if (scalar_ty) {
+                    llvm::Value* sv = emit_read_scalar(d.lang_val, scalar_ty);
+                    builder_.CreateStore(sv, dst_ptr);
+                } else {
+                    llvm::Value* off = builder_.CreateExtractValue(d.lang_val, {1});
+                    llvm::Value* src_ptr = scratch_data_ptr(off);
+                    builder_.CreateMemCpy(
+                        dst_ptr, llvm::MaybeAlign(static_cast<unsigned>(align)),
+                        src_ptr, llvm::MaybeAlign(1),
+                        llvm::ConstantInt::get(i64_ty_, size));
+                }
+            },
+        },
+        val);
+}
+
+llvm::Value* HybridLowerer::materialize_dyn(const LoweredVal& val) {
+    return std::visit(
+        Utility::Overloaded{
+            [&](const DynVal& d) -> llvm::Value* {
+                return d.lang_val;
+            },
+            [&](const ConstAstVal& c) -> llvm::Value* {
+                return emit_load_const(intern_const_value(*c.val));
+            },
+            [&](const TypedVal& t) -> llvm::Value* {
+                const Ast::AstShape* sh = analysis_.shape_layout(t.shape_id);
+                llvm::Value* sh_addr = emit_runtime_shape_addr(t.shape_id);
+                if (!sh || sh->size == 0) {
+                    return make_lang_val(sh_addr, llvm::ConstantInt::get(i64_ty_, 0));
+                }
+                const uint64_t align = sh->align ? sh->align : 1;
+                if (llvm::Type* sty = scalar_ty_for_builtin_shape(t.shape_id)) {
+                    llvm::Value* sv = builder_.CreateLoad(sty, t.ptr);
+                    return emit_push_scalar(sh_addr, sv, sh->size, align);
+                }
+                return emit_push_bytes(sh_addr, t.ptr, sh->size, align);
+            },
+            [&](const StaticPlace& p) -> llvm::Value* {
+                if (p.is_frame) {
+                    throw std::runtime_error("LlvmBackend: cannot materialize static frame reference as dynamic pointer");
+                }
+                ++scratch_ops_counter_;
+                llvm::Value* ptr = emit_static_place_ptr(p);
+                llvm::Value* addr_i64 = builder_.CreatePtrToInt(ptr, i64_ty_);
+                llvm::Value* target_sh = emit_runtime_shape_addr(p.target_shape_id);
+                llvm::Value* off = builder_.CreateCall(
+                    rt_fn("lang_rt_scratch_alloc", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
+                    {rt_ctx_arg_, llvm::ConstantInt::get(i64_ty_, 24), llvm::ConstantInt::get(i64_ty_, 8)});
+                llvm::Value* dst = scratch_data_ptr(off);
+                builder_.CreateStore(addr_i64, dst);
+                builder_.CreateStore(
+                    target_sh,
+                    builder_.CreateInBoundsGEP(i8_ty_, dst, llvm::ConstantInt::get(i64_ty_, 8)));
+                builder_.CreateStore(
+                    llvm::ConstantInt::get(i64_ty_, p.mutability),
+                    builder_.CreateInBoundsGEP(i8_ty_, dst, llvm::ConstantInt::get(i64_ty_, 16)));
+                llvm::Value* ptr_sh = builder_.CreateCall(
+                    rt_fn("lang_rt_shape_pointer", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+                return make_lang_val(ptr_sh, off);
+            },
+        },
+        val);
+}
+
 void HybridLowerer::emit_trap_if(llvm::Value* cond_i1, const char* msg) {
     auto* trap_bb = llvm::BasicBlock::Create(ctx_, "trap", current_fn_);
     auto* ok_bb = llvm::BasicBlock::Create(ctx_, "ok", current_fn_);
@@ -298,16 +571,14 @@ llvm::Function* HybridLowerer::get_or_emit_ast_proto_fn(const Ast::ExprPtr& ast)
     if (auto it = ast_proto_fn_cache_.find(body_id); it != ast_proto_fn_cache_.end()) {
         return it->second;
     }
-    // Forward-declare and insert into cache BEFORE lowering body so self- and
-    // mutual-recursive monomorphic calls resolve cleanly without infinite recursion.
     std::string fn_name = "lang_proto_" + std::to_string(proto_counter_++);
     llvm::Function* pfn = create_proto_fn(fn_name, llvm::Function::InternalLinkage);
     ast_proto_fn_cache_.emplace(body_id, pfn);
     {
         FnScopeGuard guard(*this, pfn);
-        llvm::Value* result = lower_expr(ast);
-        if (result != nullptr && !builder_.GetInsertBlock()->getTerminator()) {
-            emit_return(0, result);
+        std::optional<LoweredVal> result = lower_expr(ast);
+        if (result.has_value() && !builder_.GetInsertBlock()->getTerminator()) {
+            emit_return(0, materialize_dyn(*result));
         }
     }
     return pfn;
@@ -331,7 +602,7 @@ llvm::Function* HybridLowerer::resolve_direct_proto_fn(int32_t proto_id) {
     return nullptr;
 }
 
-llvm::Value* HybridLowerer::emit_check_sub_break(llvm::Value* res) {
+LoweredVal HybridLowerer::emit_check_sub_break(llvm::Value* res_lang_val) {
     llvm::Value* brk = builder_.CreateLoad(i8_ty_, sub_brk_slot_);
     llvm::Value* is_brk = builder_.CreateICmpNE(brk, llvm::ConstantInt::get(i8_ty_, 0), "is.brk");
 
@@ -340,18 +611,20 @@ llvm::Value* HybridLowerer::emit_check_sub_break(llvm::Value* res) {
     builder_.CreateCondBr(is_brk, brk_bb, cont_bb);
 
     builder_.SetInsertPoint(brk_bb);
-    emit_break_current(res);
+    emit_break_current(DynVal{res_lang_val});
 
     builder_.SetInsertPoint(cont_bb);
-    return res;
+    return DynVal{res_lang_val};
 }
 
-llvm::Value* HybridLowerer::emit_direct_proto_and_check_break(llvm::Function* fn) {
+LoweredVal HybridLowerer::emit_direct_proto_and_check_break(llvm::Function* fn) {
+    ++scratch_ops_counter_;
     llvm::Value* res = builder_.CreateCall(fn, {rt_ctx_arg_, sub_brk_slot_});
     return emit_check_sub_break(res);
 }
 
-llvm::Value* HybridLowerer::emit_eval_proto_and_check_break(llvm::Value* proto_val) {
+LoweredVal HybridLowerer::emit_eval_proto_and_check_break(llvm::Value* proto_val) {
+    ++scratch_ops_counter_;
     llvm::Value* res = builder_.CreateCall(
         rt_fn("lang_rt_eval_proto", lang_val_ty_, {ptr_ty_, lang_val_ty_, ptr_ty_}),
         {rt_ctx_arg_, proto_val, sub_brk_slot_});
@@ -371,325 +644,433 @@ llvm::Function* HybridLowerer::try_monomorphic_target(const Ast::Expr* expr, int
     return pid ? resolve_direct_proto_fn(*pid) : nullptr;
 }
 
-llvm::Value* HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr) {
+std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr) {
     using K = Ast::BuiltinKind;
 
+    // Static-frame native lowering for frame/slot/field/deref/write/drop/bind primitives.
     if (!active_static_frames_.empty()) {
-        if (b.kind == K::Parent && resolve_active_static_frame_idx(expr) == -2) {
-            return builder_.CreateCall(rt_fn("lang_rt_this", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg_});
+        if (b.kind == K::This) {
+            return StaticPlace{active_static_frames_.back().frame_id, 0, 0, 0, 1, /*is_frame=*/true};
         }
-        if (b.kind == K::Bind) {
-            auto eit = analysis_.id_by_expr.find(b.args[0].get());
-            const int32_t sym_id = analysis_.expr_const_syms.at(eit->second);
-            StaticSlotInfo& slot = active_static_frames_.back().slots.at(sym_id);
-            const auto& alloc_b = std::get<Ast::BuiltinExpr>(b.args[1]->node);
-            if (alloc_b.kind == K::AllocateVal) {
-                llvm::Value* v = lower_expr(alloc_b.args[0]);
-                if (!v) return nullptr;
-                if (!std::holds_alternative<Ast::ValueExpr>(alloc_b.args[1]->node)) {
-                    if (!lower_expr(alloc_b.args[1])) return nullptr;
+        if (b.kind == K::Parent) {
+            auto base = lower_expr(b.args[0]);
+            if (!base) return std::nullopt;
+            if (const auto* sp = std::get_if<StaticPlace>(&*base); sp && sp->is_frame) {
+                int idx = find_active_static_frame_index(sp->frame_id);
+                if (idx > 0) {
+                    return StaticPlace{
+                        active_static_frames_[static_cast<size_t>(idx - 1)].frame_id,
+                        0, 0, 0, 1, /*is_frame=*/true};
                 }
-                emit_store_static_slot(slot, v);
-            } else {
-                llvm::Value* sh_ptr_val = lower_expr(alloc_b.args[0]);
-                if (!sh_ptr_val) return nullptr;
-                if (!std::holds_alternative<Ast::ValueExpr>(alloc_b.args[1]->node)) {
-                    if (!lower_expr(alloc_b.args[1])) return nullptr;
+                if (idx == 0) {
+                    ++scratch_ops_counter_;
+                    return DynVal{builder_.CreateCall(rt_fn("lang_rt_this", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg_})};
                 }
-                if (slot.size > 0) {
-                    llvm::Value* target_sh = emit_read_scalar(sh_ptr_val, i64_ty_);
-                    builder_.CreateStore(target_sh, slot.shape_ptr);
-                    if (slot.scalar_ty) {
-                        builder_.CreateStore(llvm::Constant::getNullValue(slot.scalar_ty), slot.data_ptr);
-                    } else {
-                        builder_.CreateMemSet(
-                            slot.data_ptr, llvm::ConstantInt::get(i8_ty_, 0),
-                            llvm::ConstantInt::get(i64_ty_, slot.size),
-                            llvm::MaybeAlign(static_cast<unsigned>(slot.align)));
+            }
+            ++scratch_ops_counter_;
+            return DynVal{builder_.CreateCall(
+                rt_fn("lang_rt_parent", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
+                {rt_ctx_arg_, materialize_dyn(*base)})};
+        }
+        if (b.kind == K::Field) {
+            auto base = lower_expr(b.args[0]);
+            if (!base) return std::nullopt;
+            auto sym = lower_expr(b.args[1]);
+            if (!sym) return std::nullopt;
+            if (const auto* sp = std::get_if<StaticPlace>(&*base)) {
+                std::optional<std::string_view> field_name;
+                if (const auto* cv = std::get_if<ConstAstVal>(&*sym); cv && cv->val) {
+                    if (const auto* sv = std::get_if<Ast::SymbolVal>(&cv->val->data)) {
+                        field_name = sv->name;
+                    }
+                }
+                if (!field_name) {
+                    field_name = analysis_.expr_const_symbol(b.args[1].get());
+                }
+                if (field_name) {
+                    if (auto stepped = try_step_static_field(*sp, *field_name)) {
+                        return *stepped;
                     }
                 }
             }
-            return emit_make_raw1(1);
+            ++scratch_ops_counter_;
+            return DynVal{builder_.CreateCall(
+                rt_fn("lang_rt_field", lang_val_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
+                {rt_ctx_arg_, materialize_dyn(*base), materialize_dyn(*sym)})};
         }
-        if (b.kind == K::Deref) {
-            if (auto ft = resolve_static_field_chain(b.args[0].get())) {
-                return emit_load_static_field(*ft);
-            }
-        }
-        if (b.kind == K::Write) {
-            if (auto ft = resolve_static_field_chain(b.args[0].get())) {
-                llvm::Value* v = lower_expr(b.args[1]);
-                if (!v) return nullptr;
-                emit_store_static_field(*ft, v);
-                return emit_make_unit();
-            }
-        }
-        if (b.kind == K::Drop) {
-            if (resolve_static_slot_target(b.args[0].get()) != nullptr) {
-                return emit_make_unit();
+        if (b.kind == K::Bind) {
+            auto eit = analysis_.id_by_expr.find(b.args[0].get());
+            if (eit != analysis_.id_by_expr.end()) {
+                auto sit = analysis_.expr_const_syms.find(eit->second);
+                auto& cur_slots = active_static_frames_.back().slots;
+                if (sit != analysis_.expr_const_syms.end()) {
+                    auto slot_it = cur_slots.find(sit->second);
+                    const auto* alloc_b = std::get_if<Ast::BuiltinExpr>(&b.args[1]->node);
+                    if (slot_it != cur_slots.end() && alloc_b &&
+                        (alloc_b->kind == K::AllocateVal || alloc_b->kind == K::Allocate)) {
+                        StaticSlotInfo& slot = slot_it->second;
+                        if (alloc_b->kind == K::AllocateVal) {
+                            auto v = lower_expr(alloc_b->args[0]);
+                            if (!v) return std::nullopt;
+                            auto m = lower_expr(alloc_b->args[1]);
+                            if (!m) return std::nullopt;
+                            if (const auto* mv = std::get_if<ConstAstVal>(&*m); mv && mv->val) {
+                                if (const auto* rb = std::get_if<Ast::RawBytes>(&mv->val->data);
+                                    rb && rb->bytes.size() == 1) {
+                                    slot.mutability = rb->bytes[0] ? 1 : 0;
+                                }
+                            }
+                            emit_store_lowered_to_ptr(slot.data_ptr, slot.shape_id, *v);
+                        } else {
+                            auto sh_v = lower_expr(alloc_b->args[0]);
+                            if (!sh_v) return std::nullopt;
+                            auto m = lower_expr(alloc_b->args[1]);
+                            if (!m) return std::nullopt;
+                            if (const auto* mv = std::get_if<ConstAstVal>(&*m); mv && mv->val) {
+                                if (const auto* rb = std::get_if<Ast::RawBytes>(&mv->val->data);
+                                    rb && rb->bytes.size() == 1) {
+                                    slot.mutability = rb->bytes[0] ? 1 : 0;
+                                }
+                            }
+                            if (slot.size > 0) {
+                                if (slot.scalar_ty) {
+                                    builder_.CreateStore(llvm::Constant::getNullValue(slot.scalar_ty), slot.data_ptr);
+                                } else {
+                                    builder_.CreateMemSet(
+                                        slot.data_ptr, llvm::ConstantInt::get(i8_ty_, 0),
+                                        llvm::ConstantInt::get(i64_ty_, slot.size),
+                                        llvm::MaybeAlign(static_cast<unsigned>(slot.align)));
+                                }
+                            }
+                        }
+                        return ConstAstVal{&true_raw1_ast_val_};
+                    }
+                }
             }
         }
     }
 
+    // Fused #deref(#block(...)) static frame elimination.
     if (b.kind == K::Deref) {
         if (const auto* inner_b = std::get_if<Ast::BuiltinExpr>(&b.args[0]->node);
             inner_b && inner_b->kind == K::Block) {
-            if (llvm::Value* res = try_emit_inline_static_block(*inner_b, b.args[0].get(), /*unwrap_deref=*/true)) {
+            if (auto res = try_emit_inline_static_block(*inner_b, b.args[0].get(), /*unwrap_deref=*/true)) {
                 return res;
             }
         }
+        auto ptr_val = lower_expr(b.args[0]);
+        if (!ptr_val) return std::nullopt;
+        if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val); sp && !sp->is_frame) {
+            return emit_load_static_place(*sp);
+        }
+        ++scratch_ops_counter_;
+        return DynVal{builder_.CreateCall(
+            rt_fn("lang_rt_deref", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
+            {rt_ctx_arg_, materialize_dyn(*ptr_val)})};
+    }
+
+    if (b.kind == K::Write) {
+        auto ptr_val = lower_expr(b.args[0]);
+        if (!ptr_val) return std::nullopt;
+        auto rhs_val = lower_expr(b.args[1]);
+        if (!rhs_val) return std::nullopt;
+        if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val); sp && !sp->is_frame) {
+            emit_store_static_place(*sp, *rhs_val);
+            return ConstAstVal{&unit_ast_val_};
+        }
+        builder_.CreateCall(
+            rt_fn("lang_rt_write", void_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
+            {rt_ctx_arg_, materialize_dyn(*ptr_val), materialize_dyn(*rhs_val)});
+        return ConstAstVal{&unit_ast_val_};
+    }
+
+    if (b.kind == K::Drop) {
+        auto ptr_val = lower_expr(b.args[0]);
+        if (!ptr_val) return std::nullopt;
+        if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val);
+            sp && !sp->is_frame && sp->byte_offset == 0) {
+            return ConstAstVal{&unit_ast_val_};
+        }
+        builder_.CreateCall(
+            rt_fn("lang_rt_drop", void_ty_, {ptr_ty_, lang_val_ty_}),
+            {rt_ctx_arg_, materialize_dyn(*ptr_val)});
+        return ConstAstVal{&unit_ast_val_};
     }
 
     if (b.kind == K::Evaluate) {
         if (!active_static_frames_.empty()) {
             if (auto pid = analysis_.monomorphic_eval_proto(expr)) {
-                if (!std::holds_alternative<Ast::ValueExpr>(b.args[0]->node)) {
-                    if (!lower_expr(b.args[0])) return nullptr;
-                }
+                if (!lower_expr(b.args[0])) return std::nullopt;
                 return emit_inline_monomorphic_proto_in_static_frame(*pid);
             }
         }
         if (llvm::Function* direct_fn = try_monomorphic_target(expr)) {
-            if (!std::holds_alternative<Ast::ValueExpr>(b.args[0]->node)) {
-                if (!lower_expr(b.args[0])) return nullptr;
-            }
+            if (!lower_expr(b.args[0])) return std::nullopt;
             return emit_direct_proto_and_check_break(direct_fn);
         }
     } else if (b.kind == K::Block) {
-        if (llvm::Value* res = try_emit_inline_static_block(b, expr, /*unwrap_deref=*/false)) {
+        if (auto res = try_emit_inline_static_block(b, expr, /*unwrap_deref=*/false)) {
             return res;
         }
         if (llvm::Function* direct_fn = try_monomorphic_target(expr)) {
-            if (!std::holds_alternative<Ast::ValueExpr>(b.args[0]->node)) {
-                if (!lower_expr(b.args[0])) return nullptr;
-            }
-            llvm::Value* mut_val = lower_expr(b.args[1]);
-            if (!mut_val) return nullptr;
-            llvm::Value* is_mut = emit_read_scalar(mut_val, i8_ty_);
-            return builder_.CreateCall(
+            if (!lower_expr(b.args[0])) return std::nullopt;
+            auto mut_val = lower_expr(b.args[1]);
+            if (!mut_val) return std::nullopt;
+            llvm::Value* is_mut = emit_read_i8(*mut_val);
+            ++scratch_ops_counter_;
+            return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_block_fn", lang_val_ty_, {ptr_ty_, ptr_ty_, i8_ty_}),
-                {rt_ctx_arg_, direct_fn, is_mut});
+                {rt_ctx_arg_, direct_fn, is_mut})};
         }
     } else if (b.kind == K::Branch) {
-        llvm::Value* cond_val = lower_expr(b.args[0]);
-        if (!cond_val) return nullptr;
-        llvm::Value* cond_i8 = emit_read_scalar(cond_val, i8_ty_);
+        auto cond_val = lower_expr(b.args[0]);
+        if (!cond_val) return std::nullopt;
+        llvm::Value* cond_i8 = emit_read_i8(*cond_val);
         llvm::Value* cond_i1 = builder_.CreateICmpNE(cond_i8, llvm::ConstantInt::get(i8_ty_, 0), "br.cond");
 
         auto* then_bb = llvm::BasicBlock::Create(ctx_, "br.then", current_fn_);
         auto* else_bb = llvm::BasicBlock::Create(ctx_, "br.else", current_fn_);
-        auto* merge_bb = llvm::BasicBlock::Create(ctx_, "br.merge", current_fn_);
         builder_.CreateCondBr(cond_i1, then_bb, else_bb);
 
-        auto lower_branch_arm = [&](const Ast::ExprPtr& arm_expr, int branch_idx) -> llvm::Value* {
+        auto lower_branch_arm = [&](const Ast::ExprPtr& arm_expr, int branch_idx) -> std::optional<LoweredVal> {
             if (!active_static_frames_.empty()) {
                 if (auto pid = analysis_.monomorphic_branch_proto(expr, branch_idx)) {
-                    if (!std::holds_alternative<Ast::ValueExpr>(arm_expr->node)) {
-                        if (!lower_expr(arm_expr)) return nullptr;
-                    }
+                    if (!lower_expr(arm_expr)) return std::nullopt;
                     return emit_inline_monomorphic_proto_in_static_frame(*pid);
                 }
             }
             if (llvm::Function* direct_fn = try_monomorphic_target(expr, branch_idx)) {
-                if (!std::holds_alternative<Ast::ValueExpr>(arm_expr->node)) {
-                    if (!lower_expr(arm_expr)) return nullptr;
-                }
+                if (!lower_expr(arm_expr)) return std::nullopt;
                 return emit_direct_proto_and_check_break(direct_fn);
             }
-            llvm::Value* pv = lower_expr(arm_expr);
-            if (!pv) return nullptr;
-            return emit_eval_proto_and_check_break(pv);
+            auto pv = lower_expr(arm_expr);
+            if (!pv) return std::nullopt;
+            return emit_eval_proto_and_check_break(materialize_dyn(*pv));
         };
 
         builder_.SetInsertPoint(then_bb);
-        llvm::Value* then_val = lower_branch_arm(b.args[1], 1);
+        auto then_val = lower_branch_arm(b.args[1], 1);
         llvm::BasicBlock* then_end = builder_.GetInsertBlock();
-        bool then_falls_to_merge = false;
-        if (then_val && !then_end->getTerminator()) {
-            builder_.CreateBr(merge_bb);
-            then_falls_to_merge = true;
-        }
+        bool then_live = then_val.has_value() && !then_end->getTerminator();
 
         builder_.SetInsertPoint(else_bb);
-        llvm::Value* else_val = lower_branch_arm(b.args[2], 2);
+        auto else_val = lower_branch_arm(b.args[2], 2);
         llvm::BasicBlock* else_end = builder_.GetInsertBlock();
-        bool else_falls_to_merge = false;
-        if (else_val && !else_end->getTerminator()) {
-            builder_.CreateBr(merge_bb);
-            else_falls_to_merge = true;
+        bool else_live = else_val.has_value() && !else_end->getTerminator();
+
+        if (!then_live && !else_live) {
+            return std::nullopt;
         }
+        if (then_live && !else_live) {
+            builder_.SetInsertPoint(then_end);
+            return *then_val;
+        }
+        if (!then_live && else_live) {
+            builder_.SetInsertPoint(else_end);
+            return *else_val;
+        }
+
+        auto* merge_bb = llvm::BasicBlock::Create(ctx_, "br.merge", current_fn_);
+
+        // Join rule 1: identical StaticPlace on both arms.
+        if (const auto* tp = std::get_if<StaticPlace>(&*then_val)) {
+            if (const auto* ep = std::get_if<StaticPlace>(&*else_val); ep && *tp == *ep) {
+                builder_.SetInsertPoint(then_end);
+                builder_.CreateBr(merge_bb);
+                builder_.SetInsertPoint(else_end);
+                builder_.CreateBr(merge_bb);
+                builder_.SetInsertPoint(merge_bb);
+                return *tp;
+            }
+        }
+
+        // Join rule 2: same static ShapeId on both arms -> typed alloca merge (zero boxing).
+        auto then_sh = shape_id_of_lowered(*then_val);
+        auto else_sh = shape_id_of_lowered(*else_val);
+        if (then_sh && else_sh && *then_sh == *else_sh) {
+            const int32_t sh_id = *then_sh;
+            llvm::AllocaInst* res_alloca = create_entry_alloca(llvm_type_for_shape(sh_id), "br.res");
+            builder_.SetInsertPoint(then_end);
+            emit_store_lowered_to_ptr(res_alloca, sh_id, *then_val);
+            builder_.CreateBr(merge_bb);
+            builder_.SetInsertPoint(else_end);
+            emit_store_lowered_to_ptr(res_alloca, sh_id, *else_val);
+            builder_.CreateBr(merge_bb);
+            builder_.SetInsertPoint(merge_bb);
+            return TypedVal{sh_id, res_alloca};
+        }
+
+        // Join rule 3 (boundary): heterogeneous arms -> materialize both to DynVal and PHI.
+        builder_.SetInsertPoint(then_end);
+        llvm::Value* tv = materialize_dyn(*then_val);
+        llvm::BasicBlock* t_from = builder_.GetInsertBlock();
+        builder_.CreateBr(merge_bb);
+
+        builder_.SetInsertPoint(else_end);
+        llvm::Value* ev = materialize_dyn(*else_val);
+        llvm::BasicBlock* e_from = builder_.GetInsertBlock();
+        builder_.CreateBr(merge_bb);
 
         builder_.SetInsertPoint(merge_bb);
         llvm::PHINode* phi = builder_.CreatePHI(lang_val_ty_, 2, "br.res");
-        if (then_falls_to_merge) {
-            phi->addIncoming(then_val, then_end);
-        }
-        if (else_falls_to_merge) {
-            phi->addIncoming(else_val, else_end);
-        }
-        if (phi->getNumIncomingValues() == 0) {
-            phi->eraseFromParent();
-            builder_.CreateUnreachable();
-            return nullptr;
-        }
-        return phi;
+        phi->addIncoming(tv, t_from);
+        phi->addIncoming(ev, e_from);
+        return DynVal{phi};
+    } else if (b.kind == K::Break) {
+        auto v = lower_expr(b.args[0]);
+        if (!v) return std::nullopt;
+        emit_break_current(std::move(*v));
+        return std::nullopt;
     }
 
-    std::vector<llvm::Value*> args;
+    // Generic dynamic fallback: evaluate remaining arguments left-to-right.
+    std::vector<LoweredVal> args;
     args.reserve(b.args.size());
     for (const auto& arg_expr : b.args) {
-        llvm::Value* av = lower_expr(arg_expr);
-        if (!av) {
-            return nullptr;
-        }
-        args.push_back(av);
+        auto av = lower_expr(arg_expr);
+        if (!av) return std::nullopt;
+        args.push_back(std::move(*av));
     }
 
     switch (b.kind) {
         case K::This:
-            return builder_.CreateCall(rt_fn("lang_rt_this", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg_});
+            ++scratch_ops_counter_;
+            return DynVal{builder_.CreateCall(rt_fn("lang_rt_this", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg_})};
         case K::Caller:
-            return builder_.CreateCall(rt_fn("lang_rt_caller", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg_});
+            ++scratch_ops_counter_;
+            return DynVal{builder_.CreateCall(rt_fn("lang_rt_caller", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg_})};
         case K::In:
-            return builder_.CreateCall(rt_fn("lang_rt_in", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg_});
+            ++scratch_ops_counter_;
+            return DynVal{builder_.CreateCall(rt_fn("lang_rt_in", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg_})};
 
         case K::Parent:
-            return builder_.CreateCall(
+            ++scratch_ops_counter_;
+            return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_parent", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, args[0]});
+                {rt_ctx_arg_, materialize_dyn(args[0])})};
         case K::Field:
-            return builder_.CreateCall(
+            ++scratch_ops_counter_;
+            return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_field", lang_val_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, args[0], args[1]});
+                {rt_ctx_arg_, materialize_dyn(args[0]), materialize_dyn(args[1])})};
         case K::Shape:
-            return builder_.CreateCall(
+            ++scratch_ops_counter_;
+            return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_shape", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, args[0]});
+                {rt_ctx_arg_, materialize_dyn(args[0])})};
 
         case K::Allocate: {
-            llvm::Value* is_mut = emit_read_scalar(args[1], i8_ty_);
-            return builder_.CreateCall(
+            llvm::Value* sh_v = materialize_dyn(args[0]);
+            llvm::Value* is_mut = emit_read_i8(args[1]);
+            ++scratch_ops_counter_;
+            return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_alloc", lang_val_ty_, {ptr_ty_, lang_val_ty_, i8_ty_}),
-                {rt_ctx_arg_, args[0], is_mut});
+                {rt_ctx_arg_, sh_v, is_mut})};
         }
         case K::AllocateVal: {
-            llvm::Value* is_mut = emit_read_scalar(args[1], i8_ty_);
-            return builder_.CreateCall(
+            llvm::Value* val_v = materialize_dyn(args[0]);
+            llvm::Value* is_mut = emit_read_i8(args[1]);
+            ++scratch_ops_counter_;
+            return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_alloc_val", lang_val_ty_, {ptr_ty_, lang_val_ty_, i8_ty_}),
-                {rt_ctx_arg_, args[0], is_mut});
+                {rt_ctx_arg_, val_v, is_mut})};
         }
         case K::Touch:
-            builder_.CreateCall(rt_fn("lang_rt_touch", void_ty_, {ptr_ty_, lang_val_ty_}), {rt_ctx_arg_, args[0]});
-            return emit_make_unit();
-        case K::Bind:
-            return builder_.CreateCall(
-                rt_fn("lang_rt_bind", lang_val_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, args[0], args[1]});
-        case K::Drop:
-            builder_.CreateCall(rt_fn("lang_rt_drop", void_ty_, {ptr_ty_, lang_val_ty_}), {rt_ctx_arg_, args[0]});
-            return emit_make_unit();
-
-        case K::Deref:
-            return builder_.CreateCall(
-                rt_fn("lang_rt_deref", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, args[0]});
-        case K::Write:
             builder_.CreateCall(
-                rt_fn("lang_rt_write", void_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, args[0], args[1]});
-            return emit_make_unit();
+                rt_fn("lang_rt_touch", void_ty_, {ptr_ty_, lang_val_ty_}),
+                {rt_ctx_arg_, materialize_dyn(args[0])});
+            return ConstAstVal{&unit_ast_val_};
+        case K::Bind:
+            ++scratch_ops_counter_;
+            return DynVal{builder_.CreateCall(
+                rt_fn("lang_rt_bind", lang_val_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
+                {rt_ctx_arg_, materialize_dyn(args[0]), materialize_dyn(args[1])})};
 
         case K::Evaluate:
-            return emit_eval_proto_and_check_break(args[0]);
+            return emit_eval_proto_and_check_break(materialize_dyn(args[0]));
         case K::Block: {
-            llvm::Value* is_mut = emit_read_scalar(args[1], i8_ty_);
-            return builder_.CreateCall(
+            llvm::Value* pv = materialize_dyn(args[0]);
+            llvm::Value* is_mut = emit_read_i8(args[1]);
+            ++scratch_ops_counter_;
+            return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_block", lang_val_ty_, {ptr_ty_, lang_val_ty_, i8_ty_}),
-                {rt_ctx_arg_, args[0], is_mut});
+                {rt_ctx_arg_, pv, is_mut})};
         }
-        case K::Branch: {
-            llvm::Value* cond_i8 = emit_read_scalar(args[0], i8_ty_);
-            llvm::Value* cond_i1 = builder_.CreateICmpNE(cond_i8, llvm::ConstantInt::get(i8_ty_, 0), "br.cond");
-
-            auto* then_bb = llvm::BasicBlock::Create(ctx_, "br.then", current_fn_);
-            auto* else_bb = llvm::BasicBlock::Create(ctx_, "br.else", current_fn_);
-            auto* merge_bb = llvm::BasicBlock::Create(ctx_, "br.merge", current_fn_);
-            builder_.CreateCondBr(cond_i1, then_bb, else_bb);
-
-            builder_.SetInsertPoint(then_bb);
-            llvm::Value* then_val = emit_eval_proto_and_check_break(args[1]);
-            llvm::BasicBlock* then_end = builder_.GetInsertBlock();
-            builder_.CreateBr(merge_bb);
-
-            builder_.SetInsertPoint(else_bb);
-            llvm::Value* else_val = emit_eval_proto_and_check_break(args[2]);
-            llvm::BasicBlock* else_end = builder_.GetInsertBlock();
-            builder_.CreateBr(merge_bb);
-
-            builder_.SetInsertPoint(merge_bb);
-            llvm::PHINode* phi = builder_.CreatePHI(lang_val_ty_, 2, "br.res");
-            phi->addIncoming(then_val, then_end);
-            phi->addIncoming(else_val, else_end);
-            return phi;
-        }
-        case K::Break:
-            emit_break_current(args[0]);
-            return nullptr;
 
         case K::Destroy:
-            return builder_.CreateCall(
+            ++scratch_ops_counter_;
+            return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_destroy", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, args[0]});
+                {rt_ctx_arg_, materialize_dyn(args[0])})};
         case K::CoroRootFrame:
-            return builder_.CreateCall(
+            ++scratch_ops_counter_;
+            return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_coro_root_frame", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, args[0]});
+                {rt_ctx_arg_, materialize_dyn(args[0])})};
 
         case K::New:
         case K::Resume:
             throw std::runtime_error(
-                "LlvmBackend (Step 0c): coroutine #new/#resume lowering lands in Slice 3");
+                "LlvmBackend: coroutine #new/#resume lowering is not yet implemented");
+
+        case K::Deref:
+        case K::Write:
+        case K::Drop:
+        case K::Branch:
+        case K::Break:
+            break;
     }
-    throw std::runtime_error("LlvmBackend: unknown BuiltinKind");
+    throw std::runtime_error("LlvmBackend: unhandled BuiltinKind");
 }
 
-llvm::Value* HybridLowerer::lower_expr(const Ast::ExprPtr& expr) {
+std::optional<LoweredVal> HybridLowerer::lower_expr(const Ast::ExprPtr& expr) {
     if (!expr) {
         throw std::runtime_error("LlvmBackend: null ExprPtr");
     }
     return std::visit(
-        [&](const auto& node) -> llvm::Value* {
-            using T = std::decay_t<decltype(node)>;
-            if constexpr (std::is_same_v<T, Ast::ValueExpr>) {
-                return lower_value(node.value);
-            } else if constexpr (std::is_same_v<T, Ast::SequenceExpr>) {
+        Utility::Overloaded{
+            [&](const Ast::ValueExpr& node) -> std::optional<LoweredVal> {
+                return ConstAstVal{&node.value};
+            },
+            [&](const Ast::SequenceExpr& node) -> std::optional<LoweredVal> {
                 if (node.items.empty()) {
-                    return emit_make_unit();
+                    return ConstAstVal{&unit_ast_val_};
                 }
-                llvm::Value* last = nullptr;
+                std::optional<LoweredVal> last;
                 for (size_t i = 0; i < node.items.size(); ++i) {
                     const bool is_last = (i + 1 == node.items.size());
-                    llvm::Value* stmt_mark = nullptr;
-                    if (!is_last) {
-                        stmt_mark = builder_.CreateCall(
-                            rt_fn("lang_rt_scratch_mark", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
-                    }
-                    llvm::Value* v = lower_expr(node.items[i]);
+                    const uint64_t before_scratch_ops = scratch_ops_counter_;
+                    llvm::BasicBlock* start_bb = builder_.GetInsertBlock();
+                    llvm::Instruction* before_inst = start_bb->empty() ? nullptr : &start_bb->back();
+
+                    auto v = lower_expr(node.items[i]);
                     if (!v) {
-                        return nullptr;
+                        return std::nullopt;
                     }
                     if (!is_last) {
-                        builder_.CreateCall(
-                            rt_fn("lang_rt_scratch_reset", void_ty_, {ptr_ty_, i64_ty_}),
-                            {rt_ctx_arg_, stmt_mark});
+                        // Emit scratch mark/reset ONLY if this non-final statement touched scratch.
+                        if (scratch_ops_counter_ != before_scratch_ops) {
+                            llvm::IRBuilder<> mark_builder(ctx_);
+                            if (before_inst) {
+                                mark_builder.SetInsertPoint(start_bb, std::next(before_inst->getIterator()));
+                            } else {
+                                mark_builder.SetInsertPoint(start_bb, start_bb->begin());
+                            }
+                            llvm::Value* stmt_mark = mark_builder.CreateCall(
+                                rt_fn("lang_rt_scratch_mark", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+                            builder_.CreateCall(
+                                rt_fn("lang_rt_scratch_reset", void_ty_, {ptr_ty_, i64_ty_}),
+                                {rt_ctx_arg_, stmt_mark});
+                        }
                     } else {
-                        last = v;
+                        last = std::move(*v);
                     }
                 }
                 return last;
-            } else if constexpr (std::is_same_v<T, Ast::BuiltinExpr>) {
+            },
+            [&](const Ast::BuiltinExpr& node) -> std::optional<LoweredVal> {
                 return lower_builtin(node, expr.get());
-            }
+            },
         },
         expr->node);
 }
