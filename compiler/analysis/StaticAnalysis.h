@@ -34,18 +34,23 @@ struct ExtractedFacts {
     std::vector<std::pair<int32_t, int32_t>> expr_builtin;
     std::vector<std::tuple<int32_t, int32_t, int32_t>> expr_arg;
     std::vector<std::pair<int32_t, int32_t>> expr_seq_last;
+    std::vector<std::tuple<int32_t, int32_t, int32_t>> expr_seq_item;
+    std::vector<std::pair<int32_t, int32_t>> expr_seq_len;
+    std::vector<std::pair<int32_t, int32_t>> expr_arg_count;
 
     std::vector<std::pair<int32_t, int32_t>> expr_const_val;
     std::vector<std::pair<int32_t, int32_t>> val_type_shape;
     std::vector<std::pair<int32_t, int32_t>> val_sym;
     std::vector<std::pair<int32_t, int32_t>> val_proto;
     std::vector<std::pair<int32_t, int32_t>> val_shape;
+    std::vector<std::pair<int32_t, int32_t>> val_raw1;
     std::vector<std::tuple<int32_t, int32_t, int32_t>> struct_field;
     std::vector<std::tuple<int32_t, int32_t, int32_t>> shape_field;
 
     std::vector<int32_t> is_ast_proto;
     std::vector<std::pair<int32_t, int32_t>> proto_return_shape;
     std::vector<int32_t> proto_may_escape_this;
+    std::vector<std::pair<int32_t, int32_t>> intrinsic_reads_slot;
 
     // Unified compile-time interners & reverse lookup tables:
     //   - symbols:    1-based SymbolId -> symbol text (0 = invalid sentinel)
@@ -85,19 +90,42 @@ struct AnalysisResult {
     Ast::ShapeInterner shapes;
     std::vector<const Ast::AstValue*> proto_val_by_id;
 
+    struct StaticFallthroughField {
+        int32_t sym_id = 0;
+        int32_t shape_id = 0;
+        std::string name;
+        uint64_t offset = 0;
+        uint64_t size = 0;
+        uint64_t align = 1;
+        uint8_t mutability = 0;
+    };
+
+    struct StaticFallthroughPlan {
+        bool valid = false;
+        uint64_t total_size = 0;
+        uint64_t total_align = 1;
+        std::vector<StaticFallthroughField> fields;
+    };
+
     std::unordered_set<int32_t> static_frames;
+    std::unordered_set<int32_t> frame_always_breaks;
+    std::unordered_map<int32_t, int32_t> frame_static_parents;    // child_frame_id -> unique parent_frame_id
     std::unordered_map<int32_t, int32_t> monomorphic_evals;       // expr_id -> proto_id
     std::unordered_map<int32_t, int32_t> monomorphic_blocks;      // expr_id -> proto_id
     std::unordered_map<int32_t, int32_t> monomorphic_branch_then; // branch_expr_id -> proto_id (arg 1)
     std::unordered_map<int32_t, int32_t> monomorphic_branch_else; // branch_expr_id -> proto_id (arg 2)
     std::unordered_map<int32_t, int32_t> expr_const_syms;         // expr_id -> sym_id
+    std::unordered_map<int32_t, uint8_t> expr_const_raw1s;        // expr_id -> 0/1
     std::unordered_map<int32_t, int32_t> expr_static_shapes;      // expr_id -> shape_id
     std::unordered_map<int32_t, int32_t> expr_const_shape_vals;   // expr_id -> shape_id
     std::unordered_map<int32_t, int32_t> expr_static_frames;      // expr_id -> target_frame_id
     std::unordered_map<int32_t, std::pair<int32_t, int32_t>> expr_static_slots; // expr_id -> (target_frame_id, sym_id)
     std::unordered_map<int32_t, std::vector<std::pair<int32_t, int32_t>>> frame_static_slots; // frame -> [(sym_id, shape_id)]
+    std::unordered_map<int32_t, StaticFallthroughPlan> frame_fallthrough_plans; // frame_id -> deterministic fallthrough plan
 
     bool is_static_frame(const Ast::Expr* block_expr) const;
+    bool frame_always_breaks_by_id(int32_t frame_id) const;
+    const StaticFallthroughPlan* frame_fallthrough_plan(int32_t frame_id) const;
     std::optional<int32_t> monomorphic_eval_proto(const Ast::Expr* eval_expr) const;
     std::optional<int32_t> monomorphic_block_proto(const Ast::Expr* block_expr) const;
     std::optional<int32_t> monomorphic_branch_proto(const Ast::Expr* branch_expr, int32_t branch_idx) const;
