@@ -202,7 +202,7 @@ LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
 }
 
 llvm::Function* HybridLowerer::get_or_emit_intrinsic_fn(const Ast::IntrinsicVal& iv) {
-    const std::string spec_key = Ast::intrinsic_spec_key(iv.spec, analysis_.symbols);
+    const std::string spec_key = Ast::intrinsic_spec_key(iv.spec, analysis_.index->symbols_mut());
     if (auto it = intrinsic_fn_cache_.find(spec_key); it != intrinsic_fn_cache_.end()) {
         return it->second;
     }

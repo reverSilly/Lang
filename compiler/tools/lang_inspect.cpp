@@ -124,9 +124,11 @@ struct ProtoMeta {
     std::string snippet;
 };
 
-std::string make_snippet(const Ast::ExprPtr& ast, size_t max_len = 110) {
+std::string make_snippet(const Ast::ExprPtr& ast, const Ast::AstIndex* idx = nullptr, size_t max_len = 110) {
     if (!ast) return "<null>";
-    std::string s = Ast::to_text(ast);
+    Ast::AstPrintOptions po;
+    po.index = idx;
+    std::string s = Ast::to_text(ast, po);
     const std::string marker = "! --- Root ---";
     if (auto pos = s.find(marker); pos != std::string::npos) {
         s = s.substr(pos + marker.size());
@@ -235,9 +237,9 @@ std::map<int32_t, ProtoMeta> compute_proto_meta(const Analysis::ExtractedFacts& 
         m.block_refs = block_refs[p];
         m.shallow_exprs = shallow[p];
         m.transitive_exprs = trans;
-        if (p > 0 && static_cast<size_t>(p) < facts.proto_val_by_id.size() && facts.proto_val_by_id[p]) {
-            if (auto* pv = std::get_if<Ast::AstProtoVal>(&facts.proto_val_by_id[p]->data)) {
-                m.snippet = make_snippet(pv->ast);
+        if (const Ast::AstValue* av = facts.index->value(p)) {
+            if (auto* pv = std::get_if<Ast::AstProtoVal>(&av->data)) {
+                m.snippet = make_snippet(pv->ast, facts.index.get());
             }
         }
         meta[p] = std::move(m);
@@ -291,8 +293,8 @@ void dump_facts(const fs::path& dir,
     {
         std::ofstream f(dir / "sym_table.tsv");
         f << "sym_id\tname\n";
-        for (uint32_t sid = 1; sid <= facts.symbols.size(); ++sid) {
-            f << sid << "\t" << facts.symbols.name(sid) << "\n";
+        for (uint32_t sid = 1; sid <= facts.index->symbols().size(); ++sid) {
+            f << sid << "\t" << facts.index->symbols().name(sid) << "\n";
         }
     }
     {
@@ -369,8 +371,8 @@ int main(int argc, char** argv) {
                 po.annotate_expr = [&](const Ast::Expr* e) { return res.describe_expr(e); };
                 po.index = facts.index.get();
                 std::cout << Ast::to_text(root_ast, po) << "\n";
-            } else if (pid > 0 && static_cast<size_t>(pid) < facts.proto_val_by_id.size() && facts.proto_val_by_id[pid]) {
-                if (auto* pv = std::get_if<Ast::AstProtoVal>(&facts.proto_val_by_id[pid]->data)) {
+            } else if (const Ast::AstValue* av = facts.index->value(pid)) {
+                if (auto* pv = std::get_if<Ast::AstProtoVal>(&av->data)) {
                     if (auto mit = meta.find(pid); mit != meta.end()) {
                         std::cout << "refs=" << mit->second.refs
                                   << " shallow=" << mit->second.shallow_exprs

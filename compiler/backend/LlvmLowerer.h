@@ -192,7 +192,6 @@ private:
     int32_t raw_shape_id_for_width(uint8_t width) const;
     llvm::Type* scalar_ty_for_builtin_shape(int32_t shape_id) const;
     llvm::Type* llvm_type_for_shape(int32_t shape_id) const;
-    int32_t shape_id_of_ast_value(const Ast::AstValue& av);
     int32_t shape_id_of_intrinsic(const Ast::IntrinsicVal& iv) const;
     std::optional<int32_t> shape_id_of_lowered(const LoweredVal& lv);
     llvm::AllocaInst* create_entry_alloca(llvm::Type* ty, const char* name);

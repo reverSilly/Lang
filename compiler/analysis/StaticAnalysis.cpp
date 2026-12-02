@@ -34,17 +34,11 @@ class FactExtractor {
 public:
     ExtractedFacts run(const Ast::ExprPtr& root) {
         out_.index = Ast::AstIndex::build(root);
-        if (!root) {
-            out_.expr_by_id.push_back(nullptr);
-            out_.proto_val_by_id.push_back(nullptr);
-            return std::move(out_);
-        }
+        if (!root) return std::move(out_);
 
         Ast::AstIndex& idx = *out_.index;
         out_.is_ast_proto = idx.ast_proto_ids();
 
-        // Emit value-level EDB facts for every canonical ValueId (1..value_count).
-        // ValueId also serves directly as ProtoId (0 = root entry, vid >= 1 = prototype ValueId).
         for (size_t vid_sz = 1; vid_sz <= idx.value_count(); ++vid_sz) {
             const int32_t vid = static_cast<int32_t>(vid_sz);
             const Ast::AstValue* av = idx.value(vid);
@@ -53,9 +47,7 @@ public:
 
             std::visit(Overloaded{
                 [&](const Ast::RawBytes& rb) {
-                    if (rb.bytes.size() == 1) {
-                        out_.val_raw1.emplace_back(vid, rb.bytes[0] ? 1 : 0);
-                    }
+                    if (rb.bytes.size() == 1) out_.val_raw1.emplace_back(vid, rb.bytes[0] ? 1 : 0);
                 },
                 [&](const Ast::SymbolVal& sv) {
                     out_.val_sym.emplace_back(vid, intern_sym(sv.name));
@@ -82,40 +74,22 @@ public:
                 },
                 [&](const Ast::StructVal& st) {
                     for (const auto& f : st.fields) {
-                        int32_t child_v = idx.value_id(f.value).value_or(0);
-                        out_.struct_field.emplace_back(vid, intern_sym(f.name), child_v);
+                        out_.struct_field.emplace_back(vid, intern_sym(f.name), idx.value_id(f.value).value_or(0));
                     }
                 },
             }, av->data);
         }
 
-        // Emit proto_root, in_proto, and per-expression EDB facts using canonical ExprIds.
         for (int32_t pid : idx.ast_proto_ids()) {
             const Ast::Expr* proot = idx.proto_root(pid);
             if (!proot) continue;
-            int32_t root_eid = visit_expr(proot, pid);
-            out_.proto_root.emplace_back(pid, root_eid);
+            out_.proto_root.emplace_back(pid, visit_expr(proot, pid));
         }
 
-        // Emit shape_field(sh, field_sym, field_sh) for every interned shape (including built-ins).
         for (size_t sid = 1; sid < idx.shapes().all().size(); ++sid) {
             const auto fields = idx.shapes().all()[sid].fields;
             for (const auto& f : fields) {
-                int32_t fsh = intern_shape(f.shape);
-                out_.shape_field.emplace_back(static_cast<int32_t>(sid), intern_sym(f.name), fsh);
-            }
-        }
-
-        // Mirror canonical tables onto ExtractedFacts for downstream callers.
-        for (uint32_t sid = 1; sid <= idx.symbols().size(); ++sid) {
-            (void)out_.symbols.intern(idx.symbols().name(sid));
-        }
-        out_.shapes = idx.shapes();
-        out_.expr_by_id = idx.all_exprs();
-        out_.proto_val_by_id = idx.all_values();
-        for (size_t eid = 1; eid < out_.expr_by_id.size(); ++eid) {
-            if (out_.expr_by_id[eid]) {
-                out_.id_by_expr.emplace(out_.expr_by_id[eid], static_cast<int32_t>(eid));
+                out_.shape_field.emplace_back(static_cast<int32_t>(sid), intern_sym(f.name), intern_shape(f.shape));
             }
         }
         return std::move(out_);
@@ -181,29 +155,21 @@ private:
 
         uint64_t own_key = (static_cast<uint64_t>(static_cast<uint32_t>(eid)) << 32) |
                            static_cast<uint32_t>(owner_proto);
-        if (!seen_in_proto_.insert(own_key).second) {
-            return eid;
-        }
+        if (!seen_in_proto_.insert(own_key).second) return eid;
         out_.in_proto.emplace_back(eid, owner_proto);
 
-        const bool first_emit = emitted_exprs_.insert(eid).second;
-        if (!first_emit) {
+        if (!emitted_exprs_.insert(eid).second) {
             std::visit(Overloaded{
                 [](const Ast::ValueExpr&) {},
-                [&](const Ast::BuiltinExpr& b) {
-                    for (const auto& a : b.args) visit_expr(a.get(), owner_proto);
-                },
-                [&](const Ast::SequenceExpr& s) {
-                    for (const auto& x : s.items) visit_expr(x.get(), owner_proto);
-                },
+                [&](const Ast::BuiltinExpr& b) { for (const auto& a : b.args) visit_expr(a.get(), owner_proto); },
+                [&](const Ast::SequenceExpr& s) { for (const auto& x : s.items) visit_expr(x.get(), owner_proto); },
             }, expr->node);
             return eid;
         }
 
         std::visit(Overloaded{
             [&](const Ast::ValueExpr& v) {
-                int32_t vid = out_.index->value_id(v.value).value_or(0);
-                out_.expr_const_val.emplace_back(eid, vid);
+                out_.expr_const_val.emplace_back(eid, out_.index->value_id(v.value).value_or(0));
             },
             [&](const Ast::BuiltinExpr& b) {
                 out_.expr_builtin.emplace_back(eid, static_cast<int32_t>(b.kind));
@@ -211,8 +177,7 @@ private:
                 if (b.kind == Ast::BuiltinKind::Block) ++out_.total_block_sites;
                 if (b.kind == Ast::BuiltinKind::Evaluate) ++out_.total_eval_sites;
                 for (size_t i = 0; i < b.args.size(); ++i) {
-                    int32_t aid = visit_expr(b.args[i].get(), owner_proto);
-                    out_.expr_arg.emplace_back(eid, static_cast<int32_t>(i), aid);
+                    out_.expr_arg.emplace_back(eid, static_cast<int32_t>(i), visit_expr(b.args[i].get(), owner_proto));
                 }
             },
             [&](const Ast::SequenceExpr& s) {
@@ -222,9 +187,7 @@ private:
                     last_id = visit_expr(s.items[i].get(), owner_proto);
                     out_.expr_seq_item.emplace_back(eid, static_cast<int32_t>(i), last_id);
                 }
-                if (last_id >= 0) {
-                    out_.expr_seq_last.emplace_back(eid, last_id);
-                }
+                if (last_id >= 0) out_.expr_seq_last.emplace_back(eid, last_id);
             },
         }, expr->node);
         return eid;
@@ -234,6 +197,16 @@ private:
     std::unordered_set<uint64_t> seen_in_proto_;
     std::unordered_set<int32_t> emitted_exprs_;
 };
+
+template <typename Map>
+std::optional<typename Map::mapped_type> lookup_by_expr(
+    const std::shared_ptr<Ast::AstIndex>& index, const Map& tbl, const Ast::Expr* e) {
+    if (!index) return std::nullopt;
+    auto eid = index->expr_id(e);
+    if (!eid) return std::nullopt;
+    auto it = tbl.find(*eid);
+    return it != tbl.end() ? std::optional(it->second) : std::nullopt;
+}
 
 } // namespace
 
@@ -250,8 +223,8 @@ ExtractedFacts extract_facts(const Ast::ExprPtr& root) {
 }
 
 bool AnalysisResult::is_static_frame(const Ast::Expr* block_expr) const {
-    auto it = id_by_expr.find(block_expr);
-    return it != id_by_expr.end() && static_frames.contains(it->second);
+    auto eid = index ? index->expr_id(block_expr) : std::nullopt;
+    return eid && static_frames.contains(*eid);
 }
 
 bool AnalysisResult::frame_always_breaks_by_id(int32_t frame_id) const {
@@ -264,68 +237,42 @@ const AnalysisResult::StaticFallthroughPlan* AnalysisResult::frame_fallthrough_p
 }
 
 std::optional<int32_t> AnalysisResult::monomorphic_eval_proto(const Ast::Expr* eval_expr) const {
-    auto it = id_by_expr.find(eval_expr);
-    if (it == id_by_expr.end()) return std::nullopt;
-    auto mit = monomorphic_evals.find(it->second);
-    return (mit != monomorphic_evals.end()) ? std::optional<int32_t>(mit->second) : std::nullopt;
+    return lookup_by_expr(index, monomorphic_evals, eval_expr);
 }
 
 std::optional<int32_t> AnalysisResult::monomorphic_block_proto(const Ast::Expr* block_expr) const {
-    auto it = id_by_expr.find(block_expr);
-    if (it == id_by_expr.end()) return std::nullopt;
-    auto mit = monomorphic_blocks.find(it->second);
-    return (mit != monomorphic_blocks.end()) ? std::optional<int32_t>(mit->second) : std::nullopt;
+    return lookup_by_expr(index, monomorphic_blocks, block_expr);
 }
 
 std::optional<int32_t> AnalysisResult::monomorphic_branch_proto(const Ast::Expr* branch_expr, int32_t branch_idx) const {
-    auto it = id_by_expr.find(branch_expr);
-    if (it == id_by_expr.end()) return std::nullopt;
-    const auto& tbl = (branch_idx == 1) ? monomorphic_branch_then : monomorphic_branch_else;
     if (branch_idx != 1 && branch_idx != 2) return std::nullopt;
-    auto mit = tbl.find(it->second);
-    return (mit != tbl.end()) ? std::optional<int32_t>(mit->second) : std::nullopt;
+    return lookup_by_expr(index, branch_idx == 1 ? monomorphic_branch_then : monomorphic_branch_else, branch_expr);
 }
 
 std::optional<std::string_view> AnalysisResult::expr_const_symbol(const Ast::Expr* expr) const {
-    auto it = id_by_expr.find(expr);
-    if (it == id_by_expr.end()) return std::nullopt;
-    auto sit = expr_const_syms.find(it->second);
-    if (sit == expr_const_syms.end()) return std::nullopt;
-    const int32_t sid = sit->second;
-    if (sid <= 0 || static_cast<size_t>(sid) > symbols.size()) return std::nullopt;
-    return symbols.name(static_cast<Utility::SymbolId>(sid));
+    auto sid = lookup_by_expr(index, expr_const_syms, expr);
+    if (!sid || *sid <= 0 || static_cast<size_t>(*sid) > index->symbols().size()) return std::nullopt;
+    return index->symbols().name(static_cast<Utility::SymbolId>(*sid));
 }
 
 std::optional<int32_t> AnalysisResult::expr_static_shape(const Ast::Expr* expr) const {
-    auto it = id_by_expr.find(expr);
-    if (it == id_by_expr.end()) return std::nullopt;
-    auto sit = expr_static_shapes.find(it->second);
-    return (sit != expr_static_shapes.end()) ? std::optional<int32_t>(sit->second) : std::nullopt;
+    return lookup_by_expr(index, expr_static_shapes, expr);
 }
 
 std::optional<int32_t> AnalysisResult::expr_const_shape_val(const Ast::Expr* expr) const {
-    auto it = id_by_expr.find(expr);
-    if (it == id_by_expr.end()) return std::nullopt;
-    auto sit = expr_const_shape_vals.find(it->second);
-    return (sit != expr_const_shape_vals.end()) ? std::optional<int32_t>(sit->second) : std::nullopt;
+    return lookup_by_expr(index, expr_const_shape_vals, expr);
 }
 
 std::optional<int32_t> AnalysisResult::expr_static_frame(const Ast::Expr* expr) const {
-    auto it = id_by_expr.find(expr);
-    if (it == id_by_expr.end()) return std::nullopt;
-    auto fit = expr_static_frames.find(it->second);
-    return (fit != expr_static_frames.end()) ? std::optional<int32_t>(fit->second) : std::nullopt;
+    return lookup_by_expr(index, expr_static_frames, expr);
 }
 
 std::optional<std::pair<int32_t, int32_t>> AnalysisResult::expr_static_slot(const Ast::Expr* expr) const {
-    auto it = id_by_expr.find(expr);
-    if (it == id_by_expr.end()) return std::nullopt;
-    auto sit = expr_static_slots.find(it->second);
-    return (sit != expr_static_slots.end()) ? std::optional<std::pair<int32_t, int32_t>>(sit->second) : std::nullopt;
+    return lookup_by_expr(index, expr_static_slots, expr);
 }
 
 const Ast::AstShape* AnalysisResult::shape_layout(int32_t shape_id) const noexcept {
-    return shapes.layout(shape_id);
+    return index ? index->shapes().layout(shape_id) : nullptr;
 }
 
 std::string AnalysisResult::describe_expr(const Ast::Expr* expr) const {
@@ -343,16 +290,12 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
     if (!root) return res;
 
     ExtractedFacts facts = extract_facts(root);
-    res.stats.unique_exprs = facts.expr_by_id.size() > 0 ? facts.expr_by_id.size() - 1 : 0;
-    res.stats.unique_values = facts.val_type_shape.size();
-    res.stats.unique_shapes = facts.shapes.size();
+    res.index = facts.index;
+    res.stats.unique_exprs = res.index->expr_count();
+    res.stats.unique_values = res.index->value_count();
+    res.stats.unique_shapes = res.index->shapes().size();
     res.stats.total_block_sites = facts.total_block_sites;
     res.stats.total_eval_sites = facts.total_eval_sites;
-    res.index = facts.index;
-    res.id_by_expr = std::move(facts.id_by_expr);
-    res.symbols = std::move(facts.symbols);
-    res.shapes = std::move(facts.shapes);
-    res.proto_val_by_id = std::move(facts.proto_val_by_id);
 
 #if !defined(LANG_HAS_SOUFFLE)
     res.available = false;
@@ -420,95 +363,70 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
     prog->run();
 
     for (auto& t : *rel("static_frame")) {
-        souffle::RamSigned f = 0;
-        t >> f;
+        souffle::RamSigned f = 0; t >> f;
         res.static_frames.insert(static_cast<int32_t>(f));
     }
     for (auto& t : *rel("monomorphic_eval")) {
-        souffle::RamSigned ev = 0, p = 0;
-        t >> ev >> p;
+        souffle::RamSigned ev = 0, p = 0; t >> ev >> p;
         res.monomorphic_evals.emplace(static_cast<int32_t>(ev), static_cast<int32_t>(p));
     }
     for (auto& t : *rel("monomorphic_block")) {
-        souffle::RamSigned b = 0, p = 0;
-        t >> b >> p;
+        souffle::RamSigned b = 0, p = 0; t >> b >> p;
         res.monomorphic_blocks.emplace(static_cast<int32_t>(b), static_cast<int32_t>(p));
     }
     for (auto& t : *rel("expr_const_sym")) {
-        souffle::RamSigned e = 0, s = 0;
-        t >> e >> s;
+        souffle::RamSigned e = 0, s = 0; t >> e >> s;
         res.expr_const_syms.emplace(static_cast<int32_t>(e), static_cast<int32_t>(s));
     }
     for (auto& t : *rel("expr_static_shape")) {
-        souffle::RamSigned e = 0, sh = 0;
-        t >> e >> sh;
+        souffle::RamSigned e = 0, sh = 0; t >> e >> sh;
         res.expr_static_shapes.emplace(static_cast<int32_t>(e), static_cast<int32_t>(sh));
     }
     for (auto& t : *rel("expr_const_shape_val")) {
-        souffle::RamSigned e = 0, sh = 0;
-        t >> e >> sh;
+        souffle::RamSigned e = 0, sh = 0; t >> e >> sh;
         res.expr_const_shape_vals.emplace(static_cast<int32_t>(e), static_cast<int32_t>(sh));
     }
     for (auto& t : *rel("monomorphic_branch")) {
-        souffle::RamSigned br = 0, idx = 0, p = 0;
-        t >> br >> idx >> p;
-        if (idx == 1) {
-            res.monomorphic_branch_then.emplace(static_cast<int32_t>(br), static_cast<int32_t>(p));
-        } else if (idx == 2) {
-            res.monomorphic_branch_else.emplace(static_cast<int32_t>(br), static_cast<int32_t>(p));
-        }
+        souffle::RamSigned br = 0, idx = 0, p = 0; t >> br >> idx >> p;
+        if (idx == 1) res.monomorphic_branch_then.emplace(static_cast<int32_t>(br), static_cast<int32_t>(p));
+        else if (idx == 2) res.monomorphic_branch_else.emplace(static_cast<int32_t>(br), static_cast<int32_t>(p));
     }
     for (auto& t : *rel("expr_static_frame")) {
-        souffle::RamSigned e = 0, tf = 0;
-        t >> e >> tf;
+        souffle::RamSigned e = 0, tf = 0; t >> e >> tf;
         res.expr_static_frames.emplace(static_cast<int32_t>(e), static_cast<int32_t>(tf));
     }
     for (auto& t : *rel("expr_static_slot")) {
-        souffle::RamSigned e = 0, tf = 0, sym = 0;
-        t >> e >> tf >> sym;
+        souffle::RamSigned e = 0, tf = 0, sym = 0; t >> e >> tf >> sym;
         res.expr_static_slots.emplace(
             static_cast<int32_t>(e), std::make_pair(static_cast<int32_t>(tf), static_cast<int32_t>(sym)));
     }
     for (auto& t : *rel("frame_static_slot")) {
-        souffle::RamSigned f = 0, s = 0, sh = 0;
-        t >> f >> s >> sh;
+        souffle::RamSigned f = 0, s = 0, sh = 0; t >> f >> s >> sh;
         res.frame_static_slots[static_cast<int32_t>(f)].emplace_back(
             static_cast<int32_t>(s), static_cast<int32_t>(sh));
     }
     for (auto& t : *rel("frame_always_breaks")) {
-        souffle::RamSigned f = 0;
-        t >> f;
+        souffle::RamSigned f = 0; t >> f;
         res.frame_always_breaks.insert(static_cast<int32_t>(f));
     }
     for (auto& t : *rel("frame_static_parent")) {
-        souffle::RamSigned cf = 0, pf = 0;
-        t >> cf >> pf;
+        souffle::RamSigned cf = 0, pf = 0; t >> cf >> pf;
         res.frame_static_parents.emplace(static_cast<int32_t>(cf), static_cast<int32_t>(pf));
     }
     for (auto& t : *rel("expr_const_raw1")) {
-        souffle::RamSigned e = 0, b = 0;
-        t >> e >> b;
+        souffle::RamSigned e = 0, b = 0; t >> e >> b;
         res.expr_const_raw1s.emplace(static_cast<int32_t>(e), static_cast<uint8_t>(b ? 1 : 0));
     }
 
     // Build deterministic fallthrough closure plans for static frames that may fall through.
-    // Souffle already proved no #bind/#drop executes conditionally inside #branch and all
-    // bind symbols, shapes, and mutabilities are statically determined.
     std::vector<int32_t> invalid_ft_frames;
     for (int32_t fid : res.static_frames) {
         if (res.frame_always_breaks.contains(fid)) continue;
         auto mbit = res.monomorphic_blocks.find(fid);
-        if (mbit == res.monomorphic_blocks.end()) {
-            invalid_ft_frames.push_back(fid);
-            continue;
-        }
-        const int32_t pid = mbit->second;
-        if (pid <= 0 || static_cast<size_t>(pid) >= res.proto_val_by_id.size() || !res.proto_val_by_id[pid]) {
-            invalid_ft_frames.push_back(fid);
-            continue;
-        }
-        const auto* ap = std::get_if<Ast::AstProtoVal>(&res.proto_val_by_id[pid]->data);
-        if (!ap || !ap->ast) {
+        const Ast::Expr* body_root = (mbit != res.monomorphic_blocks.end())
+            ? res.index->proto_root(mbit->second)
+            : nullptr;
+        if (!body_root) {
             invalid_ft_frames.push_back(fid);
             continue;
         }
@@ -532,30 +450,23 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
             const auto* b = std::get_if<Ast::BuiltinExpr>(&e->node);
             if (!b) return;
             using K = Ast::BuiltinKind;
-            if (b->kind == K::Block) return; // nested #block manages its own frame
-            if (b->kind == K::Branch) {
-                // Only cond executes unconditionally; Souffle proved no #bind/#drop inside arms.
-                self(self, b->args[0].get());
-                return;
-            }
+            if (b->kind == K::Block) return;
+            if (b->kind == K::Branch) { self(self, b->args[0].get()); return; }
             if (b->kind == K::Bind) {
                 self(self, b->args[0].get());
                 self(self, b->args[1].get());
-                auto eit = res.id_by_expr.find(b->args[0].get());
-                auto sit = (eit != res.id_by_expr.end()) ? res.expr_const_syms.find(eit->second) : res.expr_const_syms.end();
-                if (sit == res.expr_const_syms.end()) { ok = false; return; }
-                int32_t sym_id = sit->second;
-                auto shit = slot_shapes.find(sym_id);
+                auto sym_id = lookup_by_expr(res.index, res.expr_const_syms, b->args[0].get());
+                if (!sym_id) { ok = false; return; }
+                auto shit = slot_shapes.find(*sym_id);
                 if (shit == slot_shapes.end()) { ok = false; return; }
                 const auto* alloc_b = std::get_if<Ast::BuiltinExpr>(&b->args[1]->node);
                 if (!alloc_b || (alloc_b->kind != K::AllocateVal && alloc_b->kind != K::Allocate)) { ok = false; return; }
-                auto meit = res.id_by_expr.find(alloc_b->args[1].get());
-                auto mit = (meit != res.id_by_expr.end()) ? res.expr_const_raw1s.find(meit->second) : res.expr_const_raw1s.end();
-                if (mit == res.expr_const_raw1s.end()) { ok = false; return; }
+                auto mut = lookup_by_expr(res.index, res.expr_const_raw1s, alloc_b->args[1].get());
+                if (!mut) { ok = false; return; }
                 for (const auto& lb : live_binds) {
-                    if (lb.sym_id == sym_id) { ok = false; return; } // duplicate bind without drop
+                    if (lb.sym_id == *sym_id) { ok = false; return; }
                 }
-                live_binds.push_back(LiveBind{sym_id, shit->second, mit->second});
+                live_binds.push_back(LiveBind{*sym_id, shit->second, *mut});
                 return;
             }
             if (b->kind == K::Drop) {
@@ -568,12 +479,10 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
             if (b->kind == K::Evaluate) {
                 self(self, b->args[0].get());
                 if (auto epid = res.monomorphic_eval_proto(e)) {
-                    if (*epid > 0 && static_cast<size_t>(*epid) < res.proto_val_by_id.size() && res.proto_val_by_id[*epid]) {
-                        if (const auto* eap = std::get_if<Ast::AstProtoVal>(&res.proto_val_by_id[*epid]->data); eap && eap->ast) {
-                            if (visiting_evals.insert(*epid).second) {
-                                self(self, eap->ast.get());
-                                visiting_evals.erase(*epid);
-                            }
+                    if (const Ast::Expr* eroot = res.index->proto_root(*epid)) {
+                        if (visiting_evals.insert(*epid).second) {
+                            self(self, eroot);
+                            visiting_evals.erase(*epid);
                         }
                     }
                 }
@@ -582,7 +491,7 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
             for (const auto& arg : b->args) self(self, arg.get());
         };
 
-        walk(walk, ap->ast.get());
+        walk(walk, body_root);
         if (!ok) {
             invalid_ft_frames.push_back(fid);
             continue;
@@ -600,7 +509,7 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
             plan.fields.push_back(AnalysisResult::StaticFallthroughField{
                 lb.sym_id,
                 lb.shape_id,
-                std::string(res.symbols.name(static_cast<uint32_t>(lb.sym_id))),
+                std::string(res.index->symbols().name(static_cast<uint32_t>(lb.sym_id))),
                 cur_off,
                 sh->size,
                 f_align,
@@ -621,7 +530,6 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
         res.frame_fallthrough_plans.emplace(fid, std::move(plan));
     }
 
-    // Disqualify any frame with invalid fallthrough plan (and its static ancestors).
     while (!invalid_ft_frames.empty()) {
         int32_t bad = invalid_ft_frames.back();
         invalid_ft_frames.pop_back();

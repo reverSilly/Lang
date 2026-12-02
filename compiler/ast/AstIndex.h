@@ -13,40 +13,33 @@
 
 namespace reverSilly::Lang::Ast {
 
-// Canonical, deterministic DAG index for a standalone Core AST.
-// Shared across StaticAnalysis (Souffle), AstPrinter, LlvmBackend, and lang_inspect
-// so ExprId, ValueId (which also serves as ProtoId), ShapeId, and SymbolId match 1:1.
-//
-// ID conventions:
-//   - ExprId:   1-based by `const Expr*` pointer identity (0 reserved for root frame).
-//   - ValueId:  1-based (0 reserved for root entry prototype).
-//               Serves as ProtoId directly for prototype values (AstProtoVal, IntrinsicVal,
-//               FfiExternVal, FfiBindPtrVal); AstProtoVal is keyed by `ast.get()` pointer
-//               identity so explicit AST clones obtain distinct IDs, while pure value
-//               constants deduplicate structurally via `ast_value_key`.
+// Canonical DAG index for a standalone Core AST shared across StaticAnalysis,
+// AstPrinter, LlvmBackend, and lang_inspect:
+//   - ExprId:   1-based by `const Expr*` pointer identity (0 = root frame).
+//   - ValueId:  1-based (0 = root entry proto). Serves directly as ProtoId;
+//               AstProtoVal is keyed by `ast.get()` pointer identity, pure values
+//               deduplicate structurally via `ast_value_key`.
 //   - ShapeId:  1-based via ShapeInterner (1..9 = BuiltinShapeId).
-//   - SymbolId: 1-based via SymbolPool (0 invalid).
+//   - SymbolId: 1-based via SymbolPool (0 = invalid).
 class AstIndex {
 public:
     static std::shared_ptr<AstIndex> build(const ExprPtr& root);
 
     const ExprPtr& root() const noexcept { return root_; }
 
-    // --- Reverse lookups (entity -> canonical ID) ---
     std::optional<int32_t> expr_id(const Expr* e) const noexcept;
     std::optional<int32_t> ast_proto_id(const Expr* proto_root) const noexcept;
     std::optional<int32_t> value_id(const AstValue& av) const;
     std::optional<int32_t> intrinsic_proto_id(const AstIntrinsicSpec& spec) const;
 
-    // --- Forward lookups (canonical ID -> entity / metadata) ---
     const Expr* expr(int32_t eid) const noexcept;
-    const AstValue* value(int32_t vid) const noexcept; // vid=0 returns nullptr (root proto)
+    const AstValue* value(int32_t vid) const noexcept; // vid=0 -> nullptr (root proto)
     int32_t value_shape(int32_t vid) const noexcept;
+    int32_t shape_of_value(const AstValue& av) const;
     const Expr* proto_root(int32_t pid) const noexcept;
     bool is_proto(int32_t vid) const noexcept;
     bool is_ast_proto(int32_t vid) const noexcept;
 
-    // --- Pools & counts ---
     Utility::SymbolPool& symbols_mut() noexcept { return symbols_; }
     const Utility::SymbolPool& symbols() const noexcept { return symbols_; }
     ShapeInterner& shapes_mut() noexcept { return shapes_; }
@@ -59,29 +52,24 @@ public:
     const std::vector<int32_t>& ast_proto_ids() const noexcept { return ast_proto_ids_; }
 
 private:
-    friend class AstIndexBuilder;
+    std::string value_key(const AstValue& av, bool intern_children) const;
+    int32_t intern_value(const AstValue& av);
+    int32_t visit_expr(const ExprPtr& expr);
 
     ExprPtr root_;
     mutable Utility::SymbolPool symbols_;
     mutable ShapeInterner shapes_;
 
-    // 1-based dense tables (index 0 = root sentinel).
     std::vector<const Expr*> exprs_;
     std::vector<const AstValue*> values_;
     std::vector<int32_t> value_shapes_;
-    std::vector<uint8_t> value_is_proto_;
-    std::vector<uint8_t> value_is_ast_proto_;
-    std::vector<const Expr*> proto_roots_; // indexed by ValueId (0 = root)
-    std::vector<int32_t> ast_proto_ids_;   // includes 0 (root) + all AstProtoVal ValueIds
+    std::vector<int32_t> ast_proto_ids_;
 
-    // Reverse lookup maps.
     std::unordered_map<const Expr*, int32_t> expr_id_by_ptr_;
     std::unordered_map<const Expr*, int32_t> ast_proto_id_by_root_;
     std::unordered_map<const AstValue*, int32_t> value_id_by_ptr_;
     std::unordered_map<std::string, int32_t> value_id_by_key_;
     std::unordered_map<std::string, int32_t> intrinsic_id_by_key_;
-
-    std::string lookup_value_key(const AstValue& av) const;
 };
 
 } // namespace reverSilly::Lang::Ast

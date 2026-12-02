@@ -6,6 +6,7 @@
 #include "../utility/SymbolPool.h"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -53,17 +54,8 @@ struct ExtractedFacts {
     std::vector<int32_t> proto_may_escape_this;
     std::vector<std::pair<int32_t, int32_t>> intrinsic_reads_slot;
 
-    // Unified compile-time interners & reverse lookup tables:
-    //   - symbols:    1-based SymbolId -> symbol text (0 = invalid sentinel)
-    //   - shapes:     1-based ShapeId -> full Ast::AstShape (1..9 built-in, 10+ composite)
-    //   - expr_by_id: 1-based ExprId -> canonical Expr* (index 0 unused; 0 is root FrameId)
-    //   - proto_val_by_id: 0 = root entry (nullptr), 1+ = canonical AstValue*
+    // Single source of truth for ExprId, ValueId (== ProtoId), ShapeId, and SymbolId.
     std::shared_ptr<Ast::AstIndex> index;
-    Utility::SymbolPool symbols;
-    Ast::ShapeInterner shapes;
-    std::vector<const Ast::Expr*> expr_by_id;
-    std::vector<const Ast::AstValue*> proto_val_by_id;
-    std::unordered_map<const Ast::Expr*, int32_t> id_by_expr;
 
     size_t total_block_sites = 0;
     size_t total_eval_sites = 0;
@@ -86,13 +78,8 @@ struct AnalysisResult {
     bool available = false; // true iff compiled with LANG_HAS_SOUFFLE
     AnalysisStats stats;
 
-    // Canonical shared AstIndex (ExprId / ValueId==ProtoId / ShapeId / SymbolId).
-    std::shared_ptr<const Ast::AstIndex> index;
-    // Indexed by canonical 1-based ExprId (mapped via id_by_expr).
-    std::unordered_map<const Ast::Expr*, int32_t> id_by_expr;
-    Utility::SymbolPool symbols;
-    Ast::ShapeInterner shapes;
-    std::vector<const Ast::AstValue*> proto_val_by_id;
+    // Single source of truth for ExprId, ValueId (== ProtoId), ShapeId, and SymbolId.
+    std::shared_ptr<Ast::AstIndex> index;
 
     struct StaticFallthroughField {
         int32_t sym_id = 0;
