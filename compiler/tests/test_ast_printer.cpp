@@ -107,14 +107,24 @@ void test_symmetric_value_pooling_and_inlining() {
     assert(text.find("ffi_bind_ptr(slot=fn_ptr, cc=\"c\"") != std::string::npos);
     assert(text.find("#break(raw8(42))") != std::string::npos);
 
-    // Symmetric pooling: pair_shape (x2), shared_body proto (x3), mod_struct (x2) -> 3 pooled @vN entries.
+    // DAG pooling: pair_shape (x2), shared_body proto (x2: Root + pooled mod_struct), mod_struct (x2) -> 3 pooled @vN entries.
+    // Explicit clone (cloned_body) has a distinct Expr* identity and stays inline.
     assert(text.find("pooled_values=3)") != std::string::npos);
     assert(count_substr(text, "! ref=2 ! shape(16, 8) { a@0:shape(8, 8), b@8[mut]:shape(8, 8) }") == 1);
-    assert(count_substr(text, "! ref=3 ! proto {") == 1);
+    assert(count_substr(text, "! ref=2 ! proto {") == 1);
     assert(count_substr(text, "} ! end @v") == 1);
     assert(count_substr(text, "! ref=2 ! struct(size=16, align=8)") == 1);
-    // Single-use proto stays inline in Root.
+    // Single-use protos (including distinct clone) stay inline in Root.
     assert(text.find("proto { sym(inline_only) }") != std::string::npos);
+
+    // Canonical AstIndex alignment: pooled @vN labels match AstIndex::value_id() 1:1.
+    auto idx = Ast::AstIndex::build(root);
+    Ast::AstPrintOptions idx_opts;
+    idx_opts.index = idx.get();
+    std::string canonical = Ast::to_text(root, idx_opts);
+    auto shared_pid = idx->ast_proto_id(shared_body.get());
+    assert(shared_pid.has_value() && *shared_pid > 0);
+    assert(canonical.find("@v" + std::to_string(*shared_pid) + " = ! ref=2 ! proto {") != std::string::npos);
 }
 
 void test_annotate_expr_hook() {

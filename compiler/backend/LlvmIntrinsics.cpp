@@ -202,12 +202,15 @@ LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
 }
 
 llvm::Function* HybridLowerer::get_or_emit_intrinsic_fn(const Ast::IntrinsicVal& iv) {
-    const std::string spec_key = Ast::intrinsic_spec_key(iv.spec, analysis_.symbols);
+    const std::string spec_key = Ast::intrinsic_spec_key(iv.spec, analysis_.index->symbols_mut());
     if (auto it = intrinsic_fn_cache_.find(spec_key); it != intrinsic_fn_cache_.end()) {
         return it->second;
     }
 
-    std::string fn_name = "lang_intrinsic_" + std::to_string(proto_counter_++);
+    const int32_t pid = analysis_.index ? analysis_.index->intrinsic_proto_id(iv.spec).value_or(0) : 0;
+    std::string fn_name = (pid > 0)
+        ? ("lang_intrinsic_" + std::to_string(pid))
+        : ("lang_intrinsic_synth_" + std::to_string(synth_fn_counter_++));
     llvm::Function* fn = create_proto_fn(fn_name, llvm::Function::InternalLinkage);
     intrinsic_fn_cache_.emplace(spec_key, fn);
     {

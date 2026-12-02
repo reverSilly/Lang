@@ -232,41 +232,6 @@ llvm::Type* HybridLowerer::llvm_type_for_shape(int32_t shape_id) const {
     return llvm::ArrayType::get(i8_ty_, sh->size);
 }
 
-int32_t HybridLowerer::shape_id_of_ast_value(const Ast::AstValue& av) {
-    return std::visit(
-        Utility::Overloaded{
-            [&](const Ast::RawBytes& v) -> int32_t {
-                const uint64_t n = v.bytes.size();
-                const uint64_t a = v.align ? v.align : 1;
-                if (n == 0 && a == 1) return Analysis::SH_UNIT;
-                if (n == 1 && a == 1) return Analysis::SH_RAW1;
-                if (n == 2 && a == 2) return Analysis::SH_RAW2;
-                if (n == 4 && a == 4) return Analysis::SH_RAW4;
-                if (n == 8 && a == 8) return Analysis::SH_RAW8;
-                return analysis_.shapes.intern(Ast::AstShape{n, a, {}});
-            },
-            [&](const Ast::SymbolVal&) -> int32_t { return Analysis::SH_SYMBOL; },
-            [&](const Ast::ShapeVal&) -> int32_t { return Analysis::SH_POINTER; },
-            [&](const Ast::AstProtoVal&) -> int32_t { return Analysis::SH_PROTOTYPE; },
-            [&](const Ast::IntrinsicVal&) -> int32_t { return Analysis::SH_PROTOTYPE; },
-            [&](const Ast::FfiExternVal&) -> int32_t { return Analysis::SH_PROTOTYPE; },
-            [&](const Ast::FfiBindPtrVal&) -> int32_t { return Analysis::SH_PROTOTYPE; },
-            [&](const Ast::StructVal& v) -> int32_t {
-                Ast::AstShape sh;
-                sh.size = v.size;
-                sh.align = v.align ? v.align : 1;
-                sh.fields.reserve(v.fields.size());
-                for (const auto& f : v.fields) {
-                    const int32_t cid = shape_id_of_ast_value(f.value);
-                    const Ast::AstShape* csh = analysis_.shape_layout(cid);
-                    sh.fields.push_back(Ast::AstField{f.name, f.offset, csh ? *csh : Ast::AstShape{}, f.mutability});
-                }
-                return analysis_.shapes.intern(sh);
-            },
-        },
-        av.data);
-}
-
 int32_t HybridLowerer::shape_id_of_intrinsic(const Ast::IntrinsicVal& iv) const {
     return std::visit(
         Utility::Overloaded{
@@ -288,7 +253,7 @@ std::optional<int32_t> HybridLowerer::shape_id_of_lowered(const LoweredVal& lv) 
     return std::visit(
         Utility::Overloaded{
             [&](const ConstAstVal& c) -> std::optional<int32_t> {
-                return c.val ? std::optional<int32_t>(shape_id_of_ast_value(*c.val)) : std::nullopt;
+                return (c.val && analysis_.index) ? std::optional<int32_t>(analysis_.index->shape_of_value(*c.val)) : std::nullopt;
             },
             [&](const TypedVal& t) -> std::optional<int32_t> { return t.shape_id; },
             [&](const StaticPlace&) -> std::optional<int32_t> { return std::nullopt; },
@@ -383,15 +348,20 @@ llvm::Value* HybridLowerer::emit_runtime_shape_addr(int32_t shape_id) {
     if (llvm::Value* builtin_sh = emit_builtin_shape_addr(shape_id)) {
         return builtin_sh;
     }
-    const Ast::AstShape* sh = analysis_.shape_layout(shape_id);
-    if (!sh) {
-        throw std::runtime_error("LlvmBackend: unknown ShapeId " + std::to_string(shape_id));
+    uint32_t cid = 0;
+    if (auto it = runtime_shape_cid_cache_.find(shape_id); it != runtime_shape_cid_cache_.end()) {
+        cid = it->second;
+    } else {
+        const Ast::AstShape* sh = analysis_.shape_layout(shape_id);
+        if (!sh) {
+            throw std::runtime_error("LlvmBackend: unknown ShapeId " + std::to_string(shape_id));
+        }
+        cid = register_const_entry(0, 0, 1, false, nullptr, ConstStaticFrameShapeSpec{*sh});
+        runtime_shape_cid_cache_.emplace(shape_id, cid);
     }
-    uint32_t cid = intern_const_value(Ast::AstValue(Ast::ShapeVal{*sh}));
-    const ConstEntry& e = const_entries_[cid];
-    llvm::Value* sh_slot = builder_.CreateInBoundsGEP(
-        i8_ty_, const_data_gv_, llvm::ConstantInt::get(i64_ty_, e.data_off));
-    return builder_.CreateLoad(i64_ty_, sh_slot, "sh.cached");
+    llvm::Value* sh_ptr = builder_.CreateInBoundsGEP(
+        i64_ty_, const_shapes_gv_, llvm::ConstantInt::get(i64_ty_, cid));
+    return builder_.CreateLoad(i64_ty_, sh_ptr, "sh.cached");
 }
 
 llvm::Value* HybridLowerer::emit_read_i8(const LoweredVal& lv) {
@@ -570,13 +540,21 @@ void HybridLowerer::emit_trap_if(llvm::Value* cond_i1, const char* msg) {
 }
 
 llvm::Function* HybridLowerer::get_or_emit_ast_proto_fn(const Ast::ExprPtr& ast) {
-    const uint64_t body_id = expr_struct_id(ast);
-    if (auto it = ast_proto_fn_cache_.find(body_id); it != ast_proto_fn_cache_.end()) {
-        return it->second;
+    const int32_t pid = (analysis_.index && ast)
+        ? analysis_.index->ast_proto_id(ast.get()).value_or(0)
+        : 0;
+    if (pid > 0) {
+        if (auto it = ast_proto_fn_cache_.find(pid); it != ast_proto_fn_cache_.end()) {
+            return it->second;
+        }
     }
-    std::string fn_name = "lang_proto_" + std::to_string(proto_counter_++);
+    std::string fn_name = (pid > 0)
+        ? ("lang_proto_" + std::to_string(pid))
+        : ("lang_proto_synth_" + std::to_string(synth_fn_counter_++));
     llvm::Function* pfn = create_proto_fn(fn_name, llvm::Function::InternalLinkage);
-    ast_proto_fn_cache_.emplace(body_id, pfn);
+    if (pid > 0) {
+        ast_proto_fn_cache_.emplace(pid, pfn);
+    }
     {
         FnScopeGuard guard(*this, pfn);
         std::optional<LoweredVal> result = lower_expr(ast);
@@ -588,10 +566,7 @@ llvm::Function* HybridLowerer::get_or_emit_ast_proto_fn(const Ast::ExprPtr& ast)
 }
 
 llvm::Function* HybridLowerer::resolve_direct_proto_fn(int32_t proto_id) {
-    if (proto_id <= 0 || static_cast<size_t>(proto_id) >= analysis_.proto_val_by_id.size()) {
-        return nullptr;
-    }
-    const Ast::AstValue* av = analysis_.proto_val_by_id[static_cast<size_t>(proto_id)];
+    const Ast::AstValue* av = analysis_.index ? analysis_.index->value(proto_id) : nullptr;
     if (!av) return nullptr;
     if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data)) {
         return ap->ast ? get_or_emit_ast_proto_fn(ap->ast) : nullptr;
@@ -708,9 +683,8 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
                 {rt_ctx_arg(), materialize_dyn(*base), materialize_dyn(*sym)})};
         }
         if (b.kind == K::Bind) {
-            auto eit = analysis_.id_by_expr.find(b.args[0].get());
-            if (eit != analysis_.id_by_expr.end()) {
-                auto sit = analysis_.expr_const_syms.find(eit->second);
+            if (auto eid = analysis_.index ? analysis_.index->expr_id(b.args[0].get()) : std::nullopt) {
+                auto sit = analysis_.expr_const_syms.find(*eid);
                 auto& cur_slots = fn_ctx_.active_static_frames.back().slots;
                 if (sit != analysis_.expr_const_syms.end()) {
                     auto slot_it = cur_slots.find(sit->second);

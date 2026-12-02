@@ -192,7 +192,6 @@ private:
     int32_t raw_shape_id_for_width(uint8_t width) const;
     llvm::Type* scalar_ty_for_builtin_shape(int32_t shape_id) const;
     llvm::Type* llvm_type_for_shape(int32_t shape_id) const;
-    int32_t shape_id_of_ast_value(const Ast::AstValue& av);
     int32_t shape_id_of_intrinsic(const Ast::IntrinsicVal& iv) const;
     std::optional<int32_t> shape_id_of_lowered(const LoweredVal& lv);
     llvm::AllocaInst* create_entry_alloca(llvm::Type* ty, const char* name);
@@ -221,22 +220,16 @@ private:
     std::optional<LoweredVal> lower_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr);
     std::optional<LoweredVal> lower_expr(const Ast::ExprPtr& expr);
 
-    // Constant table, structural deduplication & shapes (LlvmConstTable.cpp)
-    uint64_t intern_struct_key(const std::string& key);
-    uint64_t value_struct_id(const Ast::AstValue& av);
-    uint64_t expr_struct_id(const Ast::ExprPtr& expr);
+    // Constant table & shapes (LlvmConstTable.cpp) — deduplicated via canonical AstIndex ValueIds
     llvm::Value* emit_bytes_global(const uint8_t* data, size_t len, const char* prefix);
     llvm::Value* emit_cstr_global(std::string_view text, const char* prefix);
     static uint64_t align_up(uint64_t off, uint64_t align);
     uint32_t register_const_entry(
-        uint64_t struct_id, uint64_t size, uint64_t align,
+        int32_t value_id, uint64_t size, uint64_t align,
         bool is_rodata, llvm::Value* rodata_ptr, ConstSpec spec);
     llvm::Value* emit_load_const(uint32_t cid);
-    uint32_t intern_const_unit();
     uint32_t intern_const_sym(std::string_view text);
-    llvm::Value* emit_make_unit();
     llvm::Value* emit_make_sym(std::string_view text);
-    llvm::Value* emit_make_raw1(uint8_t v);
     llvm::Value* emit_make_shape_struct(
         uint64_t size, uint64_t align, llvm::ArrayRef<ShapeStructFieldArg> fields, const char* prefix);
     llvm::Value* lower_shape(const Ast::AstShape& s);
@@ -304,9 +297,7 @@ private:
 
     FnContext fn_ctx_;
     Analysis::AnalysisResult analysis_;
-    uint64_t proto_counter_ = 0;
-    uint64_t sf_fn_counter_ = 0;
-    uint64_t next_struct_id_ = 1;
+    uint64_t synth_fn_counter_ = 0;
     uint64_t const_data_size_ = 0;
     uint64_t const_data_max_align_ = 8;
     llvm::GlobalVariable* const_ctx_gv_ = nullptr;
@@ -314,10 +305,11 @@ private:
     llvm::GlobalVariable* const_data_gv_ = nullptr;
     llvm::Function* const_init_fn_ = nullptr;
     std::vector<ConstEntry> const_entries_;
-    std::unordered_map<uint64_t, uint32_t> const_id_by_struct_id_;
-    std::unordered_map<const Ast::Expr*, uint64_t> expr_ptr_id_;
-    std::unordered_map<std::string, uint64_t> intern_key_id_;
-    std::unordered_map<uint64_t, llvm::Function*> ast_proto_fn_cache_;
+    std::unordered_map<int32_t, uint32_t> const_id_by_value_id_;
+    std::unordered_map<std::string, uint32_t> synth_sym_const_id_;
+    std::unordered_map<int32_t, uint32_t> runtime_shape_cid_cache_;
+    std::unordered_map<int32_t, llvm::Function*> ast_proto_fn_cache_;
+    std::unordered_map<int32_t, uint32_t> sf_proto_name_count_;
     std::unordered_map<std::string, llvm::Function*> sf_proto_fn_cache_;
     std::unordered_map<int32_t, StaticFrameLayout> sf_layout_cache_;
     std::unordered_map<int32_t, uint32_t> sf_shape_cid_cache_;

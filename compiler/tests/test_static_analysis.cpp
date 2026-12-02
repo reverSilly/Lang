@@ -65,8 +65,8 @@ void test_fact_extractor_and_static_frame() {
     assert(facts.total_block_sites == 1);
     assert(facts.total_eval_sites == 1);
     assert(facts.is_ast_proto.size() == 2); // root 0 + blk_body 1
-    assert(facts.id_by_expr.contains(blk.get()));
-    assert(facts.id_by_expr.contains(eval_add.get()));
+    assert(facts.index->expr_id(blk.get()).has_value());
+    assert(facts.index->expr_id(eval_add.get()).has_value());
 
     // 2. Full Souffle analysis
     Analysis::AnalysisResult res = Analysis::analyze_ast(blk);
@@ -290,7 +290,7 @@ void test_shape_interner_unification_and_layout() {
         });
 
     auto res = Analysis::analyze_ast(root_block);
-    assert(res.id_by_expr.at(root_block.get()) >= 1); // 1-based ExprId
+    assert(res.index->expr_id(root_block.get()).value_or(0) >= 1); // 1-based ExprId
     if (!res.available) return;
 
     assert(res.is_static_frame(root_block.get()));
@@ -365,12 +365,12 @@ void test_branch_static_slot_and_parent_disqualification() {
     auto br_e = res.monomorphic_branch_proto(br_expr.get(), 2);
     assert(br_t.has_value() && br_e.has_value() && *br_t != *br_e);
 
-    int32_t br_blk_id = res.id_by_expr.at(br_blk.get());
+    int32_t br_blk_id = *res.index->expr_id(br_blk.get());
     assert(res.expr_static_frame(this_expr.get()) == br_blk_id);
     auto slot_info = res.expr_static_slot(x_field.get());
     assert(slot_info.has_value());
     assert(slot_info->first == br_blk_id);
-    assert(res.symbols.name(static_cast<Utility::SymbolId>(slot_info->second)) == "x");
+    assert(res.index->symbols().name(static_cast<Utility::SymbolId>(slot_info->second)) == "x");
 
     // Transitive disqualification: inner_esc_blk uses #touch -> outer_blk must NOT be a StaticFrame!
     assert(!res.is_static_frame(inner_esc_blk.get()));
