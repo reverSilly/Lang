@@ -415,6 +415,80 @@ static void test_static_frame_elimination_ir() {
     std::string ft_ir(reinterpret_cast<const char*>(ft_res.bytes.data()), ft_res.bytes.size());
     assert(ft_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(ft_ir.find("call %LangVal @lang_rt_bind") == std::string::npos);
+
+    // 3. Step 1c-B2: self-recursive #evaluate / #branch loop inside a static frame
+    //    $#block(^(
+    //      i := 0 (mut); lim := 5; one := 1;
+    //      loop_p := ^(
+    //        #branch(#evaluate(lt_i64(i, lim)),
+    //          ^( #write(.i, #evaluate(add_i64(i, one))) ; #evaluate($.loop_p) ),
+    //          ^( #break($.i) ))
+    //      );
+    //      #evaluate($.loop_p)
+    //    ), false)
+    auto lt_intr = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::SLt, 8, "i", "lim"}}));
+    auto inc_intr = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "i", "one"}}));
+    auto deref_field = [&](const char* name) {
+        return Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{make_this_field(name)});
+    };
+    auto loop_step = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::BuiltinExpr>(K::Write, std::vector<Ast::ExprPtr>{
+            make_this_field("i"),
+            Ast::make_expr<Ast::BuiltinExpr>(K::Evaluate, std::vector<Ast::ExprPtr>{inc_intr}),
+        }),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Evaluate, std::vector<Ast::ExprPtr>{deref_field("loop_p")}),
+    });
+    auto loop_done = Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{deref_field("i")});
+    auto loop_body = Ast::make_expr<Ast::BuiltinExpr>(K::Branch, std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::BuiltinExpr>(K::Evaluate, std::vector<Ast::ExprPtr>{lt_intr}),
+        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{loop_step})),
+        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{loop_done})),
+    });
+    auto rec_blk_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind("i", make_raw8(0), 1),
+        make_bind("lim", make_raw8(5), 0),
+        make_bind("one", make_raw8(1), 0),
+        make_bind("loop_p", Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{loop_body})), 0),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Evaluate, std::vector<Ast::ExprPtr>{deref_field("loop_p")}),
+    });
+    auto rec_deref_blk = Ast::make_expr<Ast::BuiltinExpr>(
+        K::Deref, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(
+                K::Block, std::vector<Ast::ExprPtr>{
+                    Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{rec_blk_body})),
+                    make_raw1(0),
+                }),
+        });
+    Backend::LlvmEmitOptions o0_opts;
+    o0_opts.kind = Backend::LlvmEmitKind::Ir;
+    o0_opts.opt_level = 0;
+    Backend::LlvmEmitResult rec_o0 = Backend::emit_llvm(rec_deref_blk, o0_opts);
+    std::string rec_o0_ir(reinterpret_cast<const char*>(rec_o0.bytes.data()), rec_o0.bytes.size());
+    assert(rec_o0_ir.find("define internal %LangVal @lang_sf_proto_") != std::string::npos);
+    assert(rec_o0_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
+    assert(rec_o0_ir.find("call %LangVal @lang_rt_bind") == std::string::npos);
+
+    auto extract_fn_ir = [](const std::string& ir_text, std::string_view fn_sig) -> std::string {
+        size_t pos = ir_text.find(fn_sig);
+        assert(pos != std::string::npos);
+        size_t fn_end = ir_text.find("\n}\n", pos);
+        assert(fn_end != std::string::npos);
+        return ir_text.substr(pos, fn_end - pos + 3);
+    };
+    std::string sf_proto_ir = extract_fn_ir(rec_o0_ir, "define internal %LangVal @lang_sf_proto_");
+    assert(sf_proto_ir.find("@lang_rt_write") == std::string::npos);
+    assert(sf_proto_ir.find("@lang_rt_field") == std::string::npos);
+    assert(sf_proto_ir.find("@lang_rt_deref") == std::string::npos);
+    assert(sf_proto_ir.find("@lang_rt_block") == std::string::npos);
+
+    Backend::LlvmEmitResult rec_o2 = Backend::emit_llvm(rec_deref_blk, opts);
+    std::string rec_o2_ir(reinterpret_cast<const char*>(rec_o2.bytes.data()), rec_o2.bytes.size());
+    std::string main_o2_ir = extract_fn_ir(rec_o2_ir, "@lang_user_main(");
+    assert(main_o2_ir.find("@lang_rt_block") == std::string::npos);
+    assert(main_o2_ir.find("@lang_rt_bind") == std::string::npos);
+    assert(main_o2_ir.find("@lang_rt_write") == std::string::npos);
 }
 
 int main() {

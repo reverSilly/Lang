@@ -28,19 +28,39 @@ public:
     void emit_entry(const Ast::ExprPtr& root);
 
 private:
+    struct StaticSlotLayout {
+        int32_t sym_id = 0;
+        int32_t shape_id = 0;
+        std::string name;
+        uint64_t size = 0;
+        uint64_t align = 1;
+        llvm::Type* scalar_ty = nullptr;
+        uint32_t shape_field_idx = UINT32_MAX;
+        uint32_t data_field_idx = UINT32_MAX;
+    };
+
+    struct StaticFrameLayout {
+        int32_t frame_id = 0;
+        llvm::StructType* struct_ty = nullptr;
+        uint64_t max_align = 1;
+        std::vector<StaticSlotLayout> slots;
+    };
+
     struct StaticSlotInfo {
         int32_t sym_id = 0;
         int32_t shape_id = 0;
         uint64_t size = 0;
         uint64_t align = 1;
-        llvm::AllocaInst* data_alloca = nullptr;
-        llvm::AllocaInst* shape_alloca = nullptr;
+        llvm::Value* data_ptr = nullptr;
+        llvm::Value* shape_ptr = nullptr;
         llvm::Type* scalar_ty = nullptr;
     };
 
     struct ActiveStaticFrame {
         int32_t frame_id = 0;
-        llvm::BasicBlock* exit_bb = nullptr;
+        llvm::Value* frame_ptr = nullptr;       // ptr to %SF.<frame_id> struct
+        llvm::StructType* struct_ty = nullptr;
+        llvm::BasicBlock* exit_bb = nullptr;    // non-null iff owned by current_fn_
         llvm::PHINode* exit_phi = nullptr;
         std::unordered_map<int32_t, StaticSlotInfo> slots;
         std::unordered_map<std::string, int32_t> sym_name_to_id;
@@ -183,8 +203,14 @@ private:
     llvm::Value* emit_intrinsic_body(const Ast::IntrinsicVal& iv);
     llvm::Function* get_or_emit_intrinsic_fn(const Ast::IntrinsicVal& iv);
 
-    // Static frame elimination & slot SROA (LlvmStaticFrame.cpp)
+    // Static frame elimination, slot SROA & recursive specialization (LlvmStaticFrame.cpp)
     llvm::Type* scalar_ty_for_builtin_shape(int32_t shape_id) const;
+    const StaticFrameLayout& get_or_create_static_frame_layout(int32_t frame_id);
+    ActiveStaticFrame bind_static_frame_from_ptr(
+        const StaticFrameLayout& layout,
+        llvm::Value* frame_ptr,
+        llvm::BasicBlock* exit_bb,
+        llvm::PHINode* exit_phi);
     const StaticSlotInfo* find_current_static_slot_by_name(std::string_view slot_name) const;
     void emit_store_static_slot(const StaticSlotInfo& slot, llvm::Value* lang_val);
     llvm::Value* emit_load_static_slot(const StaticSlotInfo& slot);
@@ -215,6 +241,10 @@ private:
         const Ast::Expr* e,
         const std::vector<int32_t>& frame_stack,
         std::unordered_set<uint64_t>& visiting_protos);
+    llvm::Function* get_or_emit_sf_proto_fn(
+        const std::vector<int32_t>& frame_ids,
+        const Ast::ExprPtr& body);
+    llvm::Value* emit_call_sf_proto_and_check_break(llvm::Function* sf_fn);
     llvm::Value* emit_inline_static_block(const Ast::Expr* block_expr, const Ast::ExprPtr& body);
     llvm::Value* try_emit_inline_static_block(
         const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool unwrap_deref);
@@ -240,6 +270,7 @@ private:
     llvm::Value* entry_mark_ = nullptr;
     Analysis::AnalysisResult analysis_;
     uint64_t proto_counter_ = 0;
+    uint64_t sf_fn_counter_ = 0;
     uint64_t next_struct_id_ = 1;
     uint64_t const_data_size_ = 0;
     uint64_t const_data_max_align_ = 8;
@@ -252,6 +283,8 @@ private:
     std::unordered_map<const Ast::Expr*, uint64_t> expr_ptr_id_;
     std::unordered_map<std::string, uint64_t> intern_key_id_;
     std::unordered_map<uint64_t, llvm::Function*> ast_proto_fn_cache_;
+    std::unordered_map<std::string, llvm::Function*> sf_proto_fn_cache_;
+    std::unordered_map<int32_t, StaticFrameLayout> sf_layout_cache_;
     std::unordered_map<std::string, llvm::Function*> intrinsic_fn_cache_;
     std::unordered_map<std::string, llvm::GlobalVariable*> bytes_global_cache_;
     std::unordered_map<std::string, llvm::GlobalVariable*> cstr_global_cache_;

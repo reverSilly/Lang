@@ -123,6 +123,10 @@
 .decl ptr_alloc_val(f: number, e: number, alloc_e: number)
 .decl ptr_alloc_shape(f: number, e: number, sh: number)
 .decl ptr_field_shape(f: number, e: number, sh: number)
+.decl slot_ptr_slot(f: number, sym: number, target_f: number, target_sym: number)
+.decl slot_ptr_const_val(f: number, sym: number, v: number)
+.decl slot_ptr_field_shape(f: number, sym: number, sh: number)
+.decl slot_ptr_unknown(f: number, sym: number)
 
 // Constant AstValue propagation (expressions & frame slots)
 .decl expr_val(f: number, e: number, v: number)
@@ -452,6 +456,30 @@ slot_shape_val(f, sym, sh) :-
     expr_arg(alloc_e, 0, val_e),
     expr_shape_val(f, val_e, sh).
 
+slot_ptr_slot(f, sym, tf, tsym) :-
+    in_proto(b, p), proto_runs_in(p, f),
+    expr_builtin(b, K_BIND),
+    expr_arg(b, 0, sym_e), expr_val(f, sym_e, sv), val_sym(sv, sym),
+    expr_arg(b, 1, ptr_e), ptr_alloc_val(f, ptr_e, alloc_e),
+    expr_arg(alloc_e, 0, val_e),
+    ptr_slot(f, val_e, tf, tsym).
+
+slot_ptr_const_val(f, sym, v) :-
+    in_proto(b, p), proto_runs_in(p, f),
+    expr_builtin(b, K_BIND),
+    expr_arg(b, 0, sym_e), expr_val(f, sym_e, sv), val_sym(sv, sym),
+    expr_arg(b, 1, ptr_e), ptr_alloc_val(f, ptr_e, alloc_e),
+    expr_arg(alloc_e, 0, val_e),
+    ptr_const_val(f, val_e, v).
+
+slot_ptr_field_shape(f, sym, sh) :-
+    in_proto(b, p), proto_runs_in(p, f),
+    expr_builtin(b, K_BIND),
+    expr_arg(b, 0, sym_e), expr_val(f, sym_e, sv), val_sym(sv, sym),
+    expr_arg(b, 1, ptr_e), ptr_alloc_val(f, ptr_e, alloc_e),
+    expr_arg(alloc_e, 0, val_e),
+    ptr_field_shape(f, val_e, sh).
+
 slot_unknown_val(f, sym) :-
     in_proto(b, p), proto_runs_in(p, f),
     expr_builtin(b, K_BIND),
@@ -494,6 +522,12 @@ slot_unknown_val(target_f, sym) :-
     expr_arg(w, 0, dst_e),
     ptr_slot(f, dst_e, target_f, sym).
 
+slot_ptr_unknown(target_f, sym) :-
+    in_proto(w, p), proto_runs_in(p, f),
+    expr_builtin(w, K_WRITE),
+    expr_arg(w, 0, dst_e),
+    ptr_slot(f, dst_e, target_f, sym).
+
 // #deref(slot_ptr) reads slot_val / slot_type_shape / slot_shape_val
 expr_val(f, e, v) :-
     in_proto(e, p), proto_runs_in(p, f),
@@ -515,6 +549,37 @@ expr_shape_val(f, e, sh) :-
     expr_arg(e, 0, ptr_e),
     ptr_slot(f, ptr_e, target_f, sym),
     slot_shape_val(target_f, sym, sh).
+
+ptr_slot(f, e, tf2, tsym2) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, ptr_e),
+    ptr_slot(f, ptr_e, target_f, sym),
+    slot_ptr_slot(target_f, sym, tf2, tsym2).
+
+ptr_const_val(f, e, v) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, ptr_e),
+    ptr_slot(f, ptr_e, target_f, sym),
+    slot_ptr_const_val(target_f, sym, v).
+
+ptr_field_shape(f, e, sh) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, ptr_e),
+    ptr_slot(f, ptr_e, target_f, sym),
+    slot_ptr_field_shape(target_f, sym, sh).
+
+expr_unknown_val(f, e),
+expr_unknown_shape(f, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, ptr_e),
+    expr_builtin(ptr_e, K_DEREF),
+    expr_arg(ptr_e, 0, inner_p),
+    ptr_slot(f, inner_p, target_f, sym),
+    slot_ptr_unknown(target_f, sym).
 
 expr_unknown_val(f, e) :-
     in_proto(e, p), proto_runs_in(p, f),
