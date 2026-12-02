@@ -570,13 +570,21 @@ void HybridLowerer::emit_trap_if(llvm::Value* cond_i1, const char* msg) {
 }
 
 llvm::Function* HybridLowerer::get_or_emit_ast_proto_fn(const Ast::ExprPtr& ast) {
-    const uint64_t body_id = expr_struct_id(ast);
-    if (auto it = ast_proto_fn_cache_.find(body_id); it != ast_proto_fn_cache_.end()) {
-        return it->second;
+    const int32_t pid = (analysis_.index && ast)
+        ? analysis_.index->ast_proto_id(ast.get()).value_or(0)
+        : 0;
+    if (pid > 0) {
+        if (auto it = ast_proto_fn_cache_.find(pid); it != ast_proto_fn_cache_.end()) {
+            return it->second;
+        }
     }
-    std::string fn_name = "lang_proto_" + std::to_string(proto_counter_++);
+    std::string fn_name = (pid > 0)
+        ? ("lang_proto_" + std::to_string(pid))
+        : ("lang_proto_synth_" + std::to_string(synth_fn_counter_++));
     llvm::Function* pfn = create_proto_fn(fn_name, llvm::Function::InternalLinkage);
-    ast_proto_fn_cache_.emplace(body_id, pfn);
+    if (pid > 0) {
+        ast_proto_fn_cache_.emplace(pid, pfn);
+    }
     {
         FnScopeGuard guard(*this, pfn);
         std::optional<LoweredVal> result = lower_expr(ast);
