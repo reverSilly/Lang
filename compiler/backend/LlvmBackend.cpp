@@ -398,12 +398,12 @@ llvm::Value* HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b, const Ast::
                 }
                 if (slot.size > 0) {
                     llvm::Value* target_sh = emit_read_scalar(sh_ptr_val, i64_ty_);
-                    builder_.CreateStore(target_sh, slot.shape_alloca);
+                    builder_.CreateStore(target_sh, slot.shape_ptr);
                     if (slot.scalar_ty) {
-                        builder_.CreateStore(llvm::Constant::getNullValue(slot.scalar_ty), slot.data_alloca);
+                        builder_.CreateStore(llvm::Constant::getNullValue(slot.scalar_ty), slot.data_ptr);
                     } else {
                         builder_.CreateMemSet(
-                            slot.data_alloca, llvm::ConstantInt::get(i8_ty_, 0),
+                            slot.data_ptr, llvm::ConstantInt::get(i8_ty_, 0),
                             llvm::ConstantInt::get(i64_ty_, slot.size),
                             llvm::MaybeAlign(static_cast<unsigned>(slot.align)));
                     }

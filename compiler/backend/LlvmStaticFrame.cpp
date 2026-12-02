@@ -2,6 +2,8 @@
 
 #if defined(LANG_HAS_LLVM)
 
+#include <algorithm>
+
 namespace reverSilly::Lang::Backend::Detail {
 
 llvm::Type* HybridLowerer::scalar_ty_for_builtin_shape(int32_t shape_id) const {
@@ -17,6 +19,95 @@ llvm::Type* HybridLowerer::scalar_ty_for_builtin_shape(int32_t shape_id) const {
     }
 }
 
+const HybridLowerer::StaticFrameLayout& HybridLowerer::get_or_create_static_frame_layout(int32_t frame_id) {
+    if (auto it = sf_layout_cache_.find(frame_id); it != sf_layout_cache_.end()) {
+        return it->second;
+    }
+
+    StaticFrameLayout layout;
+    layout.frame_id = frame_id;
+    layout.max_align = 8;
+
+    std::vector<std::pair<int32_t, int32_t>> sorted_slots;
+    if (auto it = analysis_.frame_static_slots.find(frame_id); it != analysis_.frame_static_slots.end()) {
+        sorted_slots = it->second;
+    }
+    std::sort(sorted_slots.begin(), sorted_slots.end(), [](const auto& a, const auto& b) {
+        return a.first < b.first;
+    });
+
+    std::vector<llvm::Type*> struct_fields;
+    for (const auto& [sym_id, shape_id] : sorted_slots) {
+        const Ast::AstShape* sh = analysis_.shape_layout(shape_id);
+        if (!sh) continue;
+
+        StaticSlotLayout sl;
+        sl.sym_id = sym_id;
+        sl.shape_id = shape_id;
+        sl.name = std::string(analysis_.symbols.name(static_cast<uint32_t>(sym_id)));
+        sl.size = sh->size;
+        sl.align = sh->align ? sh->align : 1;
+        sl.scalar_ty = scalar_ty_for_builtin_shape(shape_id);
+        if (sl.align > layout.max_align) layout.max_align = sl.align;
+
+        if (sl.size > 0) {
+            sl.shape_field_idx = static_cast<uint32_t>(struct_fields.size());
+            struct_fields.push_back(i64_ty_);
+            sl.data_field_idx = static_cast<uint32_t>(struct_fields.size());
+            if (sl.scalar_ty) {
+                struct_fields.push_back(sl.scalar_ty);
+            } else if (sl.align >= 8 && (sl.size % 8 == 0)) {
+                struct_fields.push_back(llvm::ArrayType::get(i64_ty_, sl.size / 8));
+            } else if (sl.align >= 4 && (sl.size % 4 == 0)) {
+                struct_fields.push_back(llvm::ArrayType::get(i32_ty_, sl.size / 4));
+            } else if (sl.align >= 2 && (sl.size % 2 == 0)) {
+                struct_fields.push_back(llvm::ArrayType::get(i16_ty_, sl.size / 2));
+            } else {
+                struct_fields.push_back(llvm::ArrayType::get(i8_ty_, sl.size));
+            }
+        }
+        layout.slots.push_back(std::move(sl));
+    }
+
+    if (struct_fields.empty()) {
+        struct_fields.push_back(i8_ty_);
+    }
+    layout.struct_ty = llvm::StructType::create(ctx_, struct_fields, "SF." + std::to_string(frame_id));
+    auto [ins_it, _] = sf_layout_cache_.emplace(frame_id, std::move(layout));
+    return ins_it->second;
+}
+
+HybridLowerer::ActiveStaticFrame HybridLowerer::bind_static_frame_from_ptr(
+    const StaticFrameLayout& layout,
+    llvm::Value* frame_ptr,
+    llvm::BasicBlock* exit_bb,
+    llvm::PHINode* exit_phi) {
+    ActiveStaticFrame frame;
+    frame.frame_id = layout.frame_id;
+    frame.frame_ptr = frame_ptr;
+    frame.struct_ty = layout.struct_ty;
+    frame.exit_bb = exit_bb;
+    frame.exit_phi = exit_phi;
+
+    for (const auto& sl : layout.slots) {
+        StaticSlotInfo info;
+        info.sym_id = sl.sym_id;
+        info.shape_id = sl.shape_id;
+        info.size = sl.size;
+        info.align = sl.align;
+        info.scalar_ty = sl.scalar_ty;
+        if (sl.size > 0) {
+            info.shape_ptr = builder_.CreateStructGEP(
+                layout.struct_ty, frame_ptr, sl.shape_field_idx, ("sf.sh." + sl.name).c_str());
+            info.data_ptr = builder_.CreateStructGEP(
+                layout.struct_ty, frame_ptr, sl.data_field_idx, ("sf." + sl.name).c_str());
+        }
+        frame.sym_name_to_id.emplace(sl.name, sl.sym_id);
+        frame.slots.emplace(sl.sym_id, info);
+    }
+    return frame;
+}
+
 const HybridLowerer::StaticSlotInfo* HybridLowerer::find_current_static_slot_by_name(std::string_view slot_name) const {
     if (active_static_frames_.empty()) return nullptr;
     const auto& cur = active_static_frames_.back();
@@ -29,15 +120,15 @@ const HybridLowerer::StaticSlotInfo* HybridLowerer::find_current_static_slot_by_
 void HybridLowerer::emit_store_static_slot(const StaticSlotInfo& slot, llvm::Value* lang_val) {
     if (slot.size == 0) return;
     llvm::Value* sh = builder_.CreateExtractValue(lang_val, {0});
-    builder_.CreateStore(sh, slot.shape_alloca);
+    builder_.CreateStore(sh, slot.shape_ptr);
     if (slot.scalar_ty) {
         llvm::Value* sv = emit_read_scalar(lang_val, slot.scalar_ty);
-        builder_.CreateStore(sv, slot.data_alloca);
+        builder_.CreateStore(sv, slot.data_ptr);
     } else {
         llvm::Value* off = builder_.CreateExtractValue(lang_val, {1});
         llvm::Value* src_ptr = scratch_data_ptr(off);
         builder_.CreateMemCpy(
-            slot.data_alloca, llvm::MaybeAlign(static_cast<unsigned>(slot.align)),
+            slot.data_ptr, llvm::MaybeAlign(static_cast<unsigned>(slot.align)),
             src_ptr, llvm::MaybeAlign(1),
             llvm::ConstantInt::get(i64_ty_, slot.size));
     }
@@ -47,21 +138,23 @@ llvm::Value* HybridLowerer::emit_load_static_slot(const StaticSlotInfo& slot) {
     if (slot.size == 0) {
         return emit_make_unit();
     }
-    llvm::Value* sh = builder_.CreateLoad(i64_ty_, slot.shape_alloca);
+    llvm::Value* sh = builder_.CreateLoad(i64_ty_, slot.shape_ptr);
     if (slot.scalar_ty) {
-        llvm::Value* sv = builder_.CreateLoad(slot.scalar_ty, slot.data_alloca);
+        llvm::Value* sv = builder_.CreateLoad(slot.scalar_ty, slot.data_ptr);
         return emit_push_scalar(sh, sv, slot.size, slot.align);
     }
-    return emit_push_bytes(sh, slot.data_alloca, slot.size, slot.align);
+    return emit_push_bytes(sh, slot.data_ptr, slot.size, slot.align);
 }
 
 void HybridLowerer::emit_break_current(llvm::Value* val) {
     if (!active_static_frames_.empty()) {
         auto& cur = active_static_frames_.back();
-        llvm::BasicBlock* from_bb = builder_.GetInsertBlock();
-        cur.exit_phi->addIncoming(val, from_bb);
-        builder_.CreateBr(cur.exit_bb);
-        return;
+        if (cur.exit_bb != nullptr) {
+            llvm::BasicBlock* from_bb = builder_.GetInsertBlock();
+            cur.exit_phi->addIncoming(val, from_bb);
+            builder_.CreateBr(cur.exit_bb);
+            return;
+        }
     }
     emit_return(1, val);
 }
@@ -82,8 +175,8 @@ llvm::Value* HybridLowerer::emit_read_slot_val(std::string_view slot_name) {
 
 llvm::Value* HybridLowerer::emit_read_slot_scalar(std::string_view slot_name, llvm::Type* ty) {
     if (const StaticSlotInfo* slot = find_current_static_slot_by_name(slot_name)) {
-        if (slot->data_alloca) {
-            return builder_.CreateLoad(ty, slot->data_alloca);
+        if (slot->data_ptr) {
+            return builder_.CreateLoad(ty, slot->data_ptr);
         }
     }
     return emit_read_scalar(emit_read_slot_val(slot_name), ty);
@@ -91,8 +184,8 @@ llvm::Value* HybridLowerer::emit_read_slot_scalar(std::string_view slot_name, ll
 
 llvm::Value* HybridLowerer::emit_read_slot_data_ptr(std::string_view slot_name) {
     if (const StaticSlotInfo* slot = find_current_static_slot_by_name(slot_name)) {
-        if (slot->data_alloca) {
-            return slot->data_alloca;
+        if (slot->data_ptr) {
+            return slot->data_ptr;
         }
     }
     llvm::Value* v = emit_read_slot_val(slot_name);
@@ -217,9 +310,9 @@ llvm::Value* HybridLowerer::emit_load_static_field(const StaticFieldTarget& ft) 
         sh_addr = emit_read_scalar(sh_ptr_val, i64_ty_);
     }
     llvm::Value* field_ptr = (ft.byte_offset == 0)
-        ? static_cast<llvm::Value*>(ft.root_slot->data_alloca)
+        ? ft.root_slot->data_ptr
         : builder_.CreateInBoundsGEP(
-              i8_ty_, ft.root_slot->data_alloca, llvm::ConstantInt::get(i64_ty_, ft.byte_offset));
+              i8_ty_, ft.root_slot->data_ptr, llvm::ConstantInt::get(i64_ty_, ft.byte_offset));
     if (llvm::Type* sty = scalar_ty_for_builtin_shape(ft.leaf_shape_id)) {
         llvm::Value* sv = builder_.CreateLoad(sty, field_ptr);
         return emit_push_scalar(sh_addr, sv, ft.size, ft.align);
@@ -234,9 +327,9 @@ void HybridLowerer::emit_store_static_field(const StaticFieldTarget& ft, llvm::V
     }
     if (ft.size == 0) return;
     llvm::Value* field_ptr = (ft.byte_offset == 0)
-        ? static_cast<llvm::Value*>(ft.root_slot->data_alloca)
+        ? ft.root_slot->data_ptr
         : builder_.CreateInBoundsGEP(
-              i8_ty_, ft.root_slot->data_alloca, llvm::ConstantInt::get(i64_ty_, ft.byte_offset));
+              i8_ty_, ft.root_slot->data_ptr, llvm::ConstantInt::get(i64_ty_, ft.byte_offset));
     llvm::Value* off = builder_.CreateExtractValue(lang_val, {1});
     llvm::Value* src_ptr = scratch_data_ptr(off);
     builder_.CreateMemCpy(
@@ -265,7 +358,9 @@ bool HybridLowerer::always_breaks(const Ast::Expr* e, std::unordered_set<uint64_
         if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data)) {
             if (!ap->ast) return false;
             uint64_t sid = expr_struct_id(ap->ast);
-            if (!visited.insert(sid).second) return false;
+            // Greatest fixpoint: a recursive back-edge never falls through on its own;
+            // non-breaking exits must come from a non-recursive arm.
+            if (!visited.insert(sid).second) return true;
             bool ok = always_breaks(ap->ast.get(), visited);
             visited.erase(sid);
             return ok;
@@ -283,7 +378,7 @@ bool HybridLowerer::always_breaks(const Ast::Expr* e, std::unordered_set<uint64_
             const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data);
             if (!ap || !ap->ast) return false;
             uint64_t sid = expr_struct_id(ap->ast);
-            if (!visited.insert(sid).second) return false;
+            if (!visited.insert(sid).second) return true;
             bool ok = always_breaks(ap->ast.get(), visited);
             visited.erase(sid);
             return ok;
@@ -473,6 +568,8 @@ bool HybridLowerer::can_inline_static_block(
 
     uint64_t body_sid = expr_struct_id(body);
     if (active_inline_protos_.count(body_sid) || visiting_protos.count(body_sid)) {
+        // Recursive #block: only safe to lower as standalone @lang_sf_block_<N> when
+        // it does not sit inside a different outer static frame that it might traverse via #parent.
         return false;
     }
 
@@ -584,7 +681,9 @@ bool HybridLowerer::can_inline_static_block_body(
             if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data)) {
                 if (!ap->ast) return false;
                 uint64_t sid = expr_struct_id(ap->ast);
-                if (active_inline_protos_.count(sid) || visiting_protos.count(sid)) return false;
+                // Step 1c-B2: recursive #evaluate within the same static frame stack
+                // lowers via specialized @lang_sf_proto_<N>(ctx, out_brk, sf_0, ...).
+                if (active_inline_protos_.count(sid) || visiting_protos.count(sid)) return true;
                 visiting_protos.insert(sid);
                 bool ok = can_inline_static_block_body(ap->ast.get(), frame_stack, visiting_protos);
                 visiting_protos.erase(sid);
@@ -611,7 +710,8 @@ bool HybridLowerer::can_inline_static_block_body(
                 if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data)) {
                     if (!ap->ast) return false;
                     uint64_t sid = expr_struct_id(ap->ast);
-                    if (active_inline_protos_.count(sid) || visiting_protos.count(sid)) return false;
+                    // Step 1c-B2: recursive #branch arm lowers via @lang_sf_proto_<N>.
+                    if (active_inline_protos_.count(sid) || visiting_protos.count(sid)) return true;
                     visiting_protos.insert(sid);
                     bool ok = can_inline_static_block_body(ap->ast.get(), frame_stack, visiting_protos);
                     visiting_protos.erase(sid);
@@ -650,37 +750,82 @@ bool HybridLowerer::can_inline_static_block_body(
     }
 }
 
-llvm::Value* HybridLowerer::emit_inline_static_block(const Ast::Expr* block_expr, const Ast::ExprPtr& body) {
-    const int32_t b_id = analysis_.id_by_expr.at(block_expr);
-    ActiveStaticFrame frame;
-    frame.frame_id = b_id;
-    frame.exit_bb = llvm::BasicBlock::Create(ctx_, "sf.exit", current_fn_);
-    frame.exit_phi = llvm::PHINode::Create(lang_val_ty_, 2, "sf.res", frame.exit_bb);
+llvm::Function* HybridLowerer::get_or_emit_sf_proto_fn(
+    const std::vector<int32_t>& frame_ids,
+    const Ast::ExprPtr& body) {
+    const uint64_t body_sid = expr_struct_id(body);
+    std::string key;
+    for (int32_t fid : frame_ids) {
+        key += std::to_string(fid);
+        key.push_back(',');
+    }
+    key.push_back(':');
+    key += std::to_string(body_sid);
 
-    if (auto it = analysis_.frame_static_slots.find(b_id); it != analysis_.frame_static_slots.end()) {
-        for (const auto& [sym_id, shape_id] : it->second) {
-            const Ast::AstShape* sh = analysis_.shape_layout(shape_id);
-            if (!sh) continue;
-            std::string sname(analysis_.symbols.name(static_cast<uint32_t>(sym_id)));
-            StaticSlotInfo info;
-            info.sym_id = sym_id;
-            info.shape_id = shape_id;
-            info.size = sh->size;
-            info.align = sh->align ? sh->align : 1;
-            info.scalar_ty = scalar_ty_for_builtin_shape(shape_id);
-            if (info.scalar_ty) {
-                info.data_alloca = create_entry_alloca(info.scalar_ty, ("sf." + sname).c_str());
-                info.shape_alloca = create_entry_alloca(i64_ty_, ("sf.sh." + sname).c_str());
-            } else if (info.size > 0) {
-                auto* arr_ty = llvm::ArrayType::get(i8_ty_, info.size);
-                info.data_alloca = create_entry_alloca(arr_ty, ("sf." + sname).c_str());
-                info.data_alloca->setAlignment(llvm::Align(info.align));
-                info.shape_alloca = create_entry_alloca(i64_ty_, ("sf.sh." + sname).c_str());
-            }
-            frame.sym_name_to_id.emplace(std::move(sname), sym_id);
-            frame.slots.emplace(sym_id, info);
+    if (auto it = sf_proto_fn_cache_.find(key); it != sf_proto_fn_cache_.end()) {
+        return it->second;
+    }
+
+    std::vector<llvm::Type*> param_tys;
+    param_tys.reserve(2 + frame_ids.size());
+    param_tys.push_back(ptr_ty_); // ctx
+    param_tys.push_back(ptr_ty_); // out_is_break
+    for (size_t i = 0; i < frame_ids.size(); ++i) {
+        param_tys.push_back(ptr_ty_); // sf_i
+    }
+
+    auto* fn_ty = llvm::FunctionType::get(lang_val_ty_, param_tys, false);
+    std::string fn_name = "lang_sf_proto_" + std::to_string(sf_fn_counter_++);
+    auto* fn = llvm::Function::Create(fn_ty, llvm::Function::InternalLinkage, fn_name, &mod_);
+    fn->getArg(0)->setName("ctx");
+    fn->getArg(1)->setName("out_is_break");
+    for (size_t i = 0; i < frame_ids.size(); ++i) {
+        fn->getArg(static_cast<unsigned>(2 + i))->setName("sf_" + std::to_string(i));
+    }
+
+    // Insert into cache BEFORE lowering body so self-/mutual-recursive calls resolve cleanly.
+    sf_proto_fn_cache_.emplace(std::move(key), fn);
+
+    {
+        FnScopeGuard guard(*this, fn);
+        for (size_t i = 0; i < frame_ids.size(); ++i) {
+            const StaticFrameLayout& layout = get_or_create_static_frame_layout(frame_ids[i]);
+            llvm::Value* sf_ptr = fn->getArg(static_cast<unsigned>(2 + i));
+            active_static_frames_.push_back(bind_static_frame_from_ptr(layout, sf_ptr, nullptr, nullptr));
+        }
+        active_inline_protos_.insert(body_sid);
+        llvm::Value* result = lower_expr(body);
+        active_inline_protos_.erase(body_sid);
+        if (result != nullptr && !builder_.GetInsertBlock()->getTerminator()) {
+            emit_return(0, result);
         }
     }
+    return fn;
+}
+
+llvm::Value* HybridLowerer::emit_call_sf_proto_and_check_break(llvm::Function* sf_fn) {
+    std::vector<llvm::Value*> call_args;
+    call_args.reserve(2 + active_static_frames_.size());
+    call_args.push_back(rt_ctx_arg_);
+    call_args.push_back(sub_brk_slot_);
+    for (const auto& f : active_static_frames_) {
+        call_args.push_back(f.frame_ptr);
+    }
+    llvm::Value* res = builder_.CreateCall(sf_fn, call_args);
+    return emit_check_sub_break(res);
+}
+
+llvm::Value* HybridLowerer::emit_inline_static_block(const Ast::Expr* block_expr, const Ast::ExprPtr& body) {
+    const int32_t b_id = analysis_.id_by_expr.at(block_expr);
+    const StaticFrameLayout& layout = get_or_create_static_frame_layout(b_id);
+
+    llvm::AllocaInst* sf_alloca = create_entry_alloca(layout.struct_ty, ("sf.frame." + std::to_string(b_id)).c_str());
+    sf_alloca->setAlignment(llvm::Align(layout.max_align));
+
+    auto* exit_bb = llvm::BasicBlock::Create(ctx_, "sf.exit", current_fn_);
+    auto* exit_phi = llvm::PHINode::Create(lang_val_ty_, 2, "sf.res", exit_bb);
+
+    ActiveStaticFrame frame = bind_static_frame_from_ptr(layout, sf_alloca, exit_bb, exit_phi);
 
     const uint64_t body_sid = expr_struct_id(body);
     active_inline_protos_.insert(body_sid);
@@ -719,7 +864,7 @@ llvm::Value* HybridLowerer::emit_inline_static_block(const Ast::Expr* block_expr
                     llvm::Value* fn_ptr = emit_bytes_global(
                         reinterpret_cast<const uint8_t*>(ff.name.data()), ff.name.size(), ".sftn");
                     llvm::Value* f_sh = (slot.size > 0)
-                        ? static_cast<llvm::Value*>(builder_.CreateLoad(i64_ty_, slot.shape_alloca))
+                        ? static_cast<llvm::Value*>(builder_.CreateLoad(i64_ty_, slot.shape_ptr))
                         : builder_.CreateCall(rt_fn("lang_rt_shape_unit", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
                     builder_.CreateStore(fn_ptr, builder_.CreateInBoundsGEP(names_ty, names_arr, {zero, idx}));
                     builder_.CreateStore(llvm::ConstantInt::get(i64_ty_, ff.name.size()), builder_.CreateInBoundsGEP(u64s_ty, lens_arr, {zero, idx}));
@@ -754,12 +899,12 @@ llvm::Value* HybridLowerer::emit_inline_static_block(const Ast::Expr* block_expr
                         ? dst_base
                         : builder_.CreateInBoundsGEP(i8_ty_, dst_base, llvm::ConstantInt::get(i64_ty_, ff.offset));
                     if (slot.scalar_ty) {
-                        llvm::Value* sv = builder_.CreateLoad(slot.scalar_ty, slot.data_alloca);
+                        llvm::Value* sv = builder_.CreateLoad(slot.scalar_ty, slot.data_ptr);
                         builder_.CreateStore(sv, f_dst);
                     } else {
                         builder_.CreateMemCpy(
                             f_dst, llvm::MaybeAlign(static_cast<unsigned>(ff.align)),
-                            slot.data_alloca, llvm::MaybeAlign(static_cast<unsigned>(slot.align)),
+                            slot.data_ptr, llvm::MaybeAlign(static_cast<unsigned>(slot.align)),
                             llvm::ConstantInt::get(i64_ty_, ff.size));
                     }
                 }
@@ -824,6 +969,15 @@ llvm::Value* HybridLowerer::emit_inline_monomorphic_proto_in_static_frame(int32_
     if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data)) {
         if (!ap->ast) return nullptr;
         const uint64_t sid = expr_struct_id(ap->ast);
+        if (active_inline_protos_.count(sid)) {
+            // Recursive #evaluate / #branch arm inside active static frame stack:
+            // emit/reuse specialized @lang_sf_proto_<N>(ctx, out_is_break, sf_0, ...).
+            std::vector<int32_t> frame_ids;
+            frame_ids.reserve(active_static_frames_.size());
+            for (const auto& f : active_static_frames_) frame_ids.push_back(f.frame_id);
+            llvm::Function* sf_fn = get_or_emit_sf_proto_fn(frame_ids, ap->ast);
+            return emit_call_sf_proto_and_check_break(sf_fn);
+        }
         active_inline_protos_.insert(sid);
         llvm::Value* res = lower_expr(ap->ast);
         active_inline_protos_.erase(sid);
