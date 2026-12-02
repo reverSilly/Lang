@@ -33,19 +33,89 @@ int32_t raw_width_shape(uint8_t width) {
 class FactExtractor {
 public:
     ExtractedFacts run(const Ast::ExprPtr& root) {
-        out_.proto_val_by_id.push_back(nullptr); // proto 0 = root entry
-        out_.expr_by_id.push_back(nullptr);      // expr 0 unused (0 reserved for root FrameId)
-        if (!root) return std::move(out_);
+        out_.index = Ast::AstIndex::build(root);
+        if (!root) {
+            out_.expr_by_id.push_back(nullptr);
+            out_.proto_val_by_id.push_back(nullptr);
+            return std::move(out_);
+        }
 
-        out_.is_ast_proto.push_back(0);
-        int32_t root_e = visit_expr(root, 0);
-        out_.proto_root.emplace_back(0, root_e);
-        // Emit shape_field(sh, field_sym, field_sh) for every interned shape (including built-ins SH_POINTER, etc.).
-        for (size_t sid = 1; sid < out_.shapes.all().size(); ++sid) {
-            const auto fields = out_.shapes.all()[sid].fields;
+        Ast::AstIndex& idx = *out_.index;
+        out_.is_ast_proto = idx.ast_proto_ids();
+
+        // Emit value-level EDB facts for every canonical ValueId (1..value_count).
+        // ValueId also serves directly as ProtoId (0 = root entry, vid >= 1 = prototype ValueId).
+        for (size_t vid_sz = 1; vid_sz <= idx.value_count(); ++vid_sz) {
+            const int32_t vid = static_cast<int32_t>(vid_sz);
+            const Ast::AstValue* av = idx.value(vid);
+            if (!av) continue;
+            out_.val_type_shape.emplace_back(vid, idx.value_shape(vid));
+
+            std::visit(Overloaded{
+                [&](const Ast::RawBytes& rb) {
+                    if (rb.bytes.size() == 1) {
+                        out_.val_raw1.emplace_back(vid, rb.bytes[0] ? 1 : 0);
+                    }
+                },
+                [&](const Ast::SymbolVal& sv) {
+                    out_.val_sym.emplace_back(vid, intern_sym(sv.name));
+                },
+                [&](const Ast::ShapeVal& sv) {
+                    out_.val_shape.emplace_back(vid, intern_shape(sv.shape));
+                },
+                [&](const Ast::AstProtoVal&) {
+                    out_.val_proto.emplace_back(vid, vid);
+                },
+                [&](const Ast::IntrinsicVal& iv) {
+                    out_.val_proto.emplace_back(vid, vid);
+                    emit_intrinsic_meta(vid, iv.spec);
+                },
+                [&](const Ast::FfiExternVal& fv) {
+                    out_.val_proto.emplace_back(vid, vid);
+                    out_.proto_return_shape.emplace_back(vid, intern_shape(fv.ret));
+                    out_.proto_may_escape_this.push_back(vid);
+                },
+                [&](const Ast::FfiBindPtrVal&) {
+                    out_.val_proto.emplace_back(vid, vid);
+                    out_.proto_return_shape.emplace_back(vid, SH_PROTOTYPE);
+                    out_.proto_may_escape_this.push_back(vid);
+                },
+                [&](const Ast::StructVal& st) {
+                    for (const auto& f : st.fields) {
+                        int32_t child_v = idx.value_id(f.value).value_or(0);
+                        out_.struct_field.emplace_back(vid, intern_sym(f.name), child_v);
+                    }
+                },
+            }, av->data);
+        }
+
+        // Emit proto_root, in_proto, and per-expression EDB facts using canonical ExprIds.
+        for (int32_t pid : idx.ast_proto_ids()) {
+            const Ast::Expr* proot = idx.proto_root(pid);
+            if (!proot) continue;
+            int32_t root_eid = visit_expr(proot, pid);
+            out_.proto_root.emplace_back(pid, root_eid);
+        }
+
+        // Emit shape_field(sh, field_sym, field_sh) for every interned shape (including built-ins).
+        for (size_t sid = 1; sid < idx.shapes().all().size(); ++sid) {
+            const auto fields = idx.shapes().all()[sid].fields;
             for (const auto& f : fields) {
-                int32_t fsh = out_.shapes.intern(f.shape);
+                int32_t fsh = intern_shape(f.shape);
                 out_.shape_field.emplace_back(static_cast<int32_t>(sid), intern_sym(f.name), fsh);
+            }
+        }
+
+        // Mirror canonical tables onto ExtractedFacts for downstream callers.
+        for (uint32_t sid = 1; sid <= idx.symbols().size(); ++sid) {
+            (void)out_.symbols.intern(idx.symbols().name(sid));
+        }
+        out_.shapes = idx.shapes();
+        out_.expr_by_id = idx.all_exprs();
+        out_.proto_val_by_id = idx.all_values();
+        for (size_t eid = 1; eid < out_.expr_by_id.size(); ++eid) {
+            if (out_.expr_by_id[eid]) {
+                out_.id_by_expr.emplace(out_.expr_by_id[eid], static_cast<int32_t>(eid));
             }
         }
         return std::move(out_);
@@ -53,104 +123,11 @@ public:
 
 private:
     int32_t intern_sym(std::string_view name) {
-        return static_cast<int32_t>(out_.symbols.intern(name));
+        return static_cast<int32_t>(out_.index->symbols_mut().intern(name));
     }
 
     int32_t intern_shape(const Ast::AstShape& s) {
-        return out_.shapes.intern(s);
-    }
-
-    int32_t intern_struct_shape(const Ast::StructVal& st,
-                                const std::vector<int32_t>& child_vids) {
-        Ast::AstShape shape;
-        shape.size = st.size;
-        shape.align = st.align;
-        shape.fields.reserve(st.fields.size());
-        for (size_t i = 0; i < st.fields.size(); ++i) {
-            const auto& f = st.fields[i];
-            const Ast::AstShape* child_layout = out_.shapes.layout(val_shape_by_vid_.at(child_vids[i]));
-            shape.fields.push_back(Ast::AstField{
-                f.name,
-                f.offset,
-                child_layout ? *child_layout : Ast::AstShape{},
-                f.mutability,
-            });
-        }
-        return out_.shapes.intern(shape);
-    }
-
-    int32_t intern_value(const Ast::AstValue& av) {
-        std::string key = value_key(av);
-        if (auto it = val_ids_.find(key); it != val_ids_.end()) {
-            return it->second;
-        }
-        const int32_t vid = next_val_id_++;
-        val_ids_.emplace(std::move(key), vid);
-
-        int32_t tshape = std::visit(Overloaded{
-            [&](const Ast::RawBytes& rb) -> int32_t {
-                if (rb.bytes.size() == 1) {
-                    out_.val_raw1.emplace_back(vid, rb.bytes[0] ? 1 : 0);
-                }
-                return intern_shape(Ast::AstShape{rb.bytes.size(), rb.align, {}});
-            },
-            [&](const Ast::SymbolVal& sv) -> int32_t {
-                out_.val_sym.emplace_back(vid, intern_sym(sv.name));
-                return SH_SYMBOL;
-            },
-            [&](const Ast::ShapeVal& sv) -> int32_t {
-                out_.val_shape.emplace_back(vid, intern_shape(sv.shape));
-                return SH_POINTER;
-            },
-            [&](const Ast::AstProtoVal& pv) -> int32_t {
-                int32_t pid = static_cast<int32_t>(out_.proto_val_by_id.size());
-                out_.proto_val_by_id.push_back(&av);
-                out_.val_proto.emplace_back(vid, pid);
-                out_.is_ast_proto.push_back(pid);
-                if (pv.ast) {
-                    int32_t r = visit_expr(pv.ast, pid);
-                    out_.proto_root.emplace_back(pid, r);
-                }
-                return SH_PROTOTYPE;
-            },
-            [&](const Ast::IntrinsicVal& iv) -> int32_t {
-                int32_t pid = static_cast<int32_t>(out_.proto_val_by_id.size());
-                out_.proto_val_by_id.push_back(&av);
-                out_.val_proto.emplace_back(vid, pid);
-                emit_intrinsic_meta(pid, iv.spec);
-                return SH_PROTOTYPE;
-            },
-            [&](const Ast::FfiExternVal& fv) -> int32_t {
-                int32_t pid = static_cast<int32_t>(out_.proto_val_by_id.size());
-                out_.proto_val_by_id.push_back(&av);
-                out_.val_proto.emplace_back(vid, pid);
-                out_.proto_return_shape.emplace_back(pid, intern_shape(fv.ret));
-                out_.proto_may_escape_this.push_back(pid);
-                return SH_PROTOTYPE;
-            },
-            [&](const Ast::FfiBindPtrVal&) -> int32_t {
-                int32_t pid = static_cast<int32_t>(out_.proto_val_by_id.size());
-                out_.proto_val_by_id.push_back(&av);
-                out_.val_proto.emplace_back(vid, pid);
-                out_.proto_return_shape.emplace_back(pid, SH_PROTOTYPE);
-                out_.proto_may_escape_this.push_back(pid);
-                return SH_PROTOTYPE;
-            },
-            [&](const Ast::StructVal& st) -> int32_t {
-                std::vector<int32_t> child_vids;
-                child_vids.reserve(st.fields.size());
-                for (const auto& f : st.fields) {
-                    int32_t child_v = intern_value(f.value);
-                    child_vids.push_back(child_v);
-                    out_.struct_field.emplace_back(vid, intern_sym(f.name), child_v);
-                }
-                return intern_struct_shape(st, child_vids);
-            },
-        }, av.data);
-
-        val_shape_by_vid_.emplace(vid, tshape);
-        out_.val_type_shape.emplace_back(vid, tshape);
-        return vid;
+        return out_.index->shapes_mut().intern(s);
     }
 
     void emit_intrinsic_meta(int32_t pid, const Ast::AstIntrinsicSpec& spec) {
@@ -197,26 +174,11 @@ private:
         }, spec);
     }
 
-    std::string value_key(const Ast::AstValue& av) {
-        return Ast::ast_value_key(
-            av,
-            out_.symbols,
-            out_.shapes,
-            [](const Ast::ExprPtr& ast) -> uint64_t {
-                return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ast.get()));
-            },
-            [this](const Ast::AstValue& child) -> uint64_t {
-                return static_cast<uint64_t>(intern_value(child));
-            });
-    }
-
-    int32_t visit_expr(const Ast::ExprPtr& expr, int32_t owner_proto) {
+    int32_t visit_expr(const Ast::Expr* expr, int32_t owner_proto) {
         if (!expr) return -1;
-        auto [it, is_new] = out_.id_by_expr.emplace(expr.get(), static_cast<int32_t>(out_.expr_by_id.size()));
-        const int32_t eid = it->second;
-        if (is_new) {
-            out_.expr_by_id.push_back(expr.get());
-        }
+        const int32_t eid = out_.index->expr_id(expr).value_or(-1);
+        if (eid <= 0) return -1;
+
         uint64_t own_key = (static_cast<uint64_t>(static_cast<uint32_t>(eid)) << 32) |
                            static_cast<uint32_t>(owner_proto);
         if (!seen_in_proto_.insert(own_key).second) {
@@ -224,15 +186,15 @@ private:
         }
         out_.in_proto.emplace_back(eid, owner_proto);
 
-        if (!is_new) {
-            // Structural children already emitted, only propagate ownership into owner_proto.
+        const bool first_emit = emitted_exprs_.insert(eid).second;
+        if (!first_emit) {
             std::visit(Overloaded{
                 [](const Ast::ValueExpr&) {},
                 [&](const Ast::BuiltinExpr& b) {
-                    for (const auto& a : b.args) visit_expr(a, owner_proto);
+                    for (const auto& a : b.args) visit_expr(a.get(), owner_proto);
                 },
                 [&](const Ast::SequenceExpr& s) {
-                    for (const auto& x : s.items) visit_expr(x, owner_proto);
+                    for (const auto& x : s.items) visit_expr(x.get(), owner_proto);
                 },
             }, expr->node);
             return eid;
@@ -240,7 +202,7 @@ private:
 
         std::visit(Overloaded{
             [&](const Ast::ValueExpr& v) {
-                int32_t vid = intern_value(v.value);
+                int32_t vid = out_.index->value_id(v.value).value_or(0);
                 out_.expr_const_val.emplace_back(eid, vid);
             },
             [&](const Ast::BuiltinExpr& b) {
@@ -249,7 +211,7 @@ private:
                 if (b.kind == Ast::BuiltinKind::Block) ++out_.total_block_sites;
                 if (b.kind == Ast::BuiltinKind::Evaluate) ++out_.total_eval_sites;
                 for (size_t i = 0; i < b.args.size(); ++i) {
-                    int32_t aid = visit_expr(b.args[i], owner_proto);
+                    int32_t aid = visit_expr(b.args[i].get(), owner_proto);
                     out_.expr_arg.emplace_back(eid, static_cast<int32_t>(i), aid);
                 }
             },
@@ -257,7 +219,7 @@ private:
                 out_.expr_seq_len.emplace_back(eid, static_cast<int32_t>(s.items.size()));
                 int32_t last_id = -1;
                 for (size_t i = 0; i < s.items.size(); ++i) {
-                    last_id = visit_expr(s.items[i], owner_proto);
+                    last_id = visit_expr(s.items[i].get(), owner_proto);
                     out_.expr_seq_item.emplace_back(eid, static_cast<int32_t>(i), last_id);
                 }
                 if (last_id >= 0) {
@@ -269,10 +231,8 @@ private:
     }
 
     ExtractedFacts out_;
-    int32_t next_val_id_ = 1;
-    std::unordered_map<std::string, int32_t> val_ids_;
-    std::unordered_map<int32_t, int32_t> val_shape_by_vid_;
     std::unordered_set<uint64_t> seen_in_proto_;
+    std::unordered_set<int32_t> emitted_exprs_;
 };
 
 } // namespace
@@ -388,6 +348,7 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
     res.stats.unique_shapes = facts.shapes.size();
     res.stats.total_block_sites = facts.total_block_sites;
     res.stats.total_eval_sites = facts.total_eval_sites;
+    res.index = facts.index;
     res.id_by_expr = std::move(facts.id_by_expr);
     res.symbols = std::move(facts.symbols);
     res.shapes = std::move(facts.shapes);

@@ -6,64 +6,6 @@
 
 namespace reverSilly::Lang::Backend::Detail {
 
-uint64_t HybridLowerer::intern_struct_key(const std::string& key) {
-    auto [it, inserted] = intern_key_id_.emplace(key, next_struct_id_);
-    if (inserted) {
-        ++next_struct_id_;
-    }
-    return it->second;
-}
-
-uint64_t HybridLowerer::value_struct_id(const Ast::AstValue& av) {
-    std::string key = Ast::ast_value_key(
-        av,
-        analysis_.symbols,
-        analysis_.shapes,
-        [this](const Ast::ExprPtr& ast) -> uint64_t {
-            return expr_struct_id(ast);
-        },
-        [this](const Ast::AstValue& child) -> uint64_t {
-            return value_struct_id(child);
-        });
-    return intern_struct_key(key);
-}
-
-uint64_t HybridLowerer::expr_struct_id(const Ast::ExprPtr& expr) {
-    if (!expr) {
-        return 0;
-    }
-    if (auto it = expr_ptr_id_.find(expr.get()); it != expr_ptr_id_.end()) {
-        return it->second;
-    }
-    std::string key = std::visit(
-        Utility::Overloaded{
-            [&](const Ast::ValueExpr& node) -> std::string {
-                return "EV:" + std::to_string(value_struct_id(node.value));
-            },
-            [&](const Ast::BuiltinExpr& node) -> std::string {
-                std::string k = "EB:" + std::to_string(static_cast<uint8_t>(node.kind)) + ":" +
-                                std::to_string(node.args.size()) + ":";
-                for (const auto& a : node.args) {
-                    k += std::to_string(expr_struct_id(a));
-                    k.push_back(',');
-                }
-                return k;
-            },
-            [&](const Ast::SequenceExpr& node) -> std::string {
-                std::string k = "ES:" + std::to_string(node.items.size()) + ":";
-                for (const auto& it : node.items) {
-                    k += std::to_string(expr_struct_id(it));
-                    k.push_back(',');
-                }
-                return k;
-            },
-        },
-        expr->node);
-    uint64_t id = intern_struct_key(key);
-    expr_ptr_id_.emplace(expr.get(), id);
-    return id;
-}
-
 llvm::Value* HybridLowerer::emit_bytes_global(const uint8_t* data, size_t len, const char* prefix) {
     if (len == 0) {
         return llvm::ConstantPointerNull::get(ptr_ty_);
@@ -101,7 +43,7 @@ uint64_t HybridLowerer::align_up(uint64_t off, uint64_t align) {
 }
 
 uint32_t HybridLowerer::register_const_entry(
-    uint64_t struct_id,
+    int32_t value_id,
     uint64_t size,
     uint64_t align,
     bool is_rodata,
@@ -119,7 +61,9 @@ uint32_t HybridLowerer::register_const_entry(
         }
     }
     const_entries_.push_back(ConstEntry{cid, size, eff_align, data_off, is_rodata, rodata_ptr, std::move(spec)});
-    const_id_by_struct_id_.emplace(struct_id, cid);
+    if (value_id > 0) {
+        const_id_by_value_id_.emplace(value_id, cid);
+    }
     return cid;
 }
 
@@ -138,12 +82,21 @@ llvm::Value* HybridLowerer::emit_load_const(uint32_t cid) {
 }
 
 uint32_t HybridLowerer::intern_const_unit() {
-    return intern_const_value(unit_ast_val_);
+    if (unit_const_id_) return *unit_const_id_;
+    uint32_t cid = intern_const_value(unit_ast_val_);
+    unit_const_id_ = cid;
+    return cid;
 }
 
 uint32_t HybridLowerer::intern_const_sym(std::string_view text) {
-    Ast::AstValue sv(Ast::SymbolVal{std::string(text)});
-    return intern_const_value(sv);
+    std::string key(text);
+    if (auto it = synth_sym_const_id_.find(key); it != synth_sym_const_id_.end()) {
+        return it->second;
+    }
+    Ast::AstValue sv(Ast::SymbolVal{key});
+    uint32_t cid = intern_const_value(sv);
+    synth_sym_const_id_.emplace(std::move(key), cid);
+    return cid;
 }
 
 llvm::Value* HybridLowerer::emit_make_unit() {
@@ -155,10 +108,14 @@ llvm::Value* HybridLowerer::emit_make_sym(std::string_view text) {
 }
 
 llvm::Value* HybridLowerer::emit_make_raw1(uint8_t v) {
+    const size_t slot = v ? 1 : 0;
+    if (raw1_const_id_[slot]) return emit_load_const(*raw1_const_id_[slot]);
     Ast::RawBytes rb;
     rb.align = 1;
-    rb.bytes = {v};
-    return emit_load_const(intern_const_value(Ast::AstValue(std::move(rb))));
+    rb.bytes = {static_cast<uint8_t>(v ? 1 : 0)};
+    uint32_t cid = intern_const_value(Ast::AstValue(std::move(rb)));
+    raw1_const_id_[slot] = cid;
+    return emit_load_const(cid);
 }
 
 llvm::Value* HybridLowerer::emit_make_shape_struct(
@@ -223,9 +180,11 @@ llvm::Value* HybridLowerer::lower_shape(const Ast::AstShape& s) {
 }
 
 uint32_t HybridLowerer::intern_const_value(const Ast::AstValue& av) {
-    const uint64_t sid = value_struct_id(av);
-    if (auto it = const_id_by_struct_id_.find(sid); it != const_id_by_struct_id_.end()) {
-        return it->second;
+    const int32_t sid = analysis_.index ? analysis_.index->value_id(av).value_or(0) : 0;
+    if (sid > 0) {
+        if (auto it = const_id_by_value_id_.find(sid); it != const_id_by_value_id_.end()) {
+            return it->second;
+        }
     }
     return std::visit(
         Utility::Overloaded{
@@ -298,8 +257,7 @@ llvm::Value* HybridLowerer::emit_sf_shape_addr(int32_t frame_id) {
             sh.fields.push_back(Ast::AstField{
                 sl.name, sl.offset, fsh ? *fsh : Ast::AstShape{}, sl.mutability});
         }
-        const uint64_t sid = intern_struct_key("sf_shape:" + std::to_string(frame_id));
-        cid = register_const_entry(sid, 0, 1, false, nullptr, ConstStaticFrameShapeSpec{std::move(sh)});
+        cid = register_const_entry(0, 0, 1, false, nullptr, ConstStaticFrameShapeSpec{std::move(sh)});
         sf_shape_cid_cache_.emplace(frame_id, cid);
     }
     llvm::Value* sh_ptr = builder_.CreateInBoundsGEP(
