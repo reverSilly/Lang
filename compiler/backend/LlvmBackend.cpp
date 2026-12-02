@@ -24,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <utility>
 
 namespace reverSilly::Lang::Backend::Detail {
 
@@ -63,94 +64,66 @@ void HybridLowerer::emit_entry(const Ast::ExprPtr& root) {
         FnScopeGuard guard(*this, main_fn);
 
         llvm::Value* cur_ctx = builder_.CreateLoad(ptr_ty_, const_ctx_gv_, "const.ctx");
-        llvm::Value* need_init = builder_.CreateICmpNE(cur_ctx, rt_ctx_arg_, "const.need_init");
+        llvm::Value* need_init = builder_.CreateICmpNE(cur_ctx, rt_ctx_arg(), "const.need_init");
         auto* init_bb = llvm::BasicBlock::Create(ctx_, "const.init", main_fn);
         auto* ready_bb = llvm::BasicBlock::Create(ctx_, "const.ready", main_fn);
         builder_.CreateCondBr(need_init, init_bb, ready_bb);
 
         builder_.SetInsertPoint(init_bb);
-        builder_.CreateCall(const_init_fn_, {rt_ctx_arg_});
-        builder_.CreateStore(rt_ctx_arg_, const_ctx_gv_);
+        builder_.CreateCall(const_init_fn_, {rt_ctx_arg()});
+        builder_.CreateStore(rt_ctx_arg(), const_ctx_gv_);
         builder_.CreateBr(ready_bb);
 
         builder_.SetInsertPoint(ready_bb);
 
         std::optional<LoweredVal> result = lower_expr(root);
         if (result.has_value() && !builder_.GetInsertBlock()->getTerminator()) {
-            emit_return(0, materialize_dyn(*result));
+            emit_fn_return(0, *result);
         }
     }
 
     finalize_const_table_and_emit_init();
 }
 
-HybridLowerer::FnScopeGuard::FnScopeGuard(HybridLowerer& s, llvm::Function* fn)
+HybridLowerer::FnScopeGuard::FnScopeGuard(
+    HybridLowerer& s, llvm::Function* fn, bool init_break_flag, int32_t sret_shape_id)
     : self(s),
       saved_bb(s.builder_.GetInsertBlock()),
-      saved_ctx(s.rt_ctx_arg_),
-      saved_brk_out(s.out_is_break_arg_),
-      saved_sub_brk(s.sub_brk_slot_),
-      saved_mark(s.entry_mark_),
-      saved_fn(s.current_fn_),
-      saved_scratch_ops(s.scratch_ops_counter_),
-      saved_static_frames(std::move(s.active_static_frames_)),
-      saved_inline_protos(std::move(s.active_inline_protos_)) {
-    self.active_static_frames_.clear();
-    self.active_inline_protos_.clear();
-    self.scratch_ops_counter_ = 0;
-    self.current_fn_ = fn;
-    self.rt_ctx_arg_ = fn->getArg(0);
-    self.out_is_break_arg_ = fn->getArg(1);
-
+      saved_ctx(std::exchange(s.fn_ctx_, FnContext{})) {
     auto* entry_bb = llvm::BasicBlock::Create(self.ctx_, "entry", fn);
     self.builder_.SetInsertPoint(entry_bb);
-    self.builder_.CreateStore(llvm::ConstantInt::get(self.i8_ty_, 0), self.out_is_break_arg_);
-    self.sub_brk_slot_ = self.builder_.CreateAlloca(self.i8_ty_, nullptr, "sub.brk");
-    self.entry_mark_ = self.builder_.CreateCall(
-        self.rt_fn("lang_rt_scratch_mark", self.i64_ty_, {self.ptr_ty_}),
-        {self.rt_ctx_arg_});
+    if (init_break_flag) {
+        self.builder_.CreateStore(llvm::ConstantInt::get(self.i8_ty_, 0), fn->getArg(1));
+    }
+    if (sret_shape_id > 0) {
+        self.fn_ctx_.sret_shape_id = sret_shape_id;
+        self.fn_ctx_.sret_out_ptr = fn->getArg(2);
+    }
 }
 
 HybridLowerer::FnScopeGuard::~FnScopeGuard() {
     if (saved_bb) {
         self.builder_.SetInsertPoint(saved_bb);
     }
-    self.rt_ctx_arg_ = saved_ctx;
-    self.out_is_break_arg_ = saved_brk_out;
-    self.sub_brk_slot_ = saved_sub_brk;
-    self.entry_mark_ = saved_mark;
-    self.current_fn_ = saved_fn;
-    self.scratch_ops_counter_ = saved_scratch_ops;
-    self.active_static_frames_ = std::move(saved_static_frames);
-    self.active_inline_protos_ = std::move(saved_inline_protos);
+    self.fn_ctx_ = std::move(saved_ctx);
 }
 
-HybridLowerer::ConstInitScopeGuard::ConstInitScopeGuard(HybridLowerer& s, llvm::Function* fn)
-    : self(s),
-      saved_bb(s.builder_.GetInsertBlock()),
-      saved_ctx(s.rt_ctx_arg_),
-      saved_brk_out(s.out_is_break_arg_),
-      saved_sub_brk(s.sub_brk_slot_),
-      saved_mark(s.entry_mark_),
-      saved_fn(s.current_fn_) {
-    self.current_fn_ = fn;
-    self.rt_ctx_arg_ = fn->getArg(0);
-    self.out_is_break_arg_ = nullptr;
-    self.sub_brk_slot_ = nullptr;
-    self.entry_mark_ = nullptr;
-    auto* entry_bb = llvm::BasicBlock::Create(self.ctx_, "entry", fn);
-    self.builder_.SetInsertPoint(entry_bb);
-}
-
-HybridLowerer::ConstInitScopeGuard::~ConstInitScopeGuard() {
-    if (saved_bb) {
-        self.builder_.SetInsertPoint(saved_bb);
+llvm::Value* HybridLowerer::get_or_create_sub_brk_slot() {
+    if (!fn_ctx_.sub_brk_slot) {
+        fn_ctx_.sub_brk_slot = create_entry_alloca(i8_ty_, "sub.brk");
     }
-    self.rt_ctx_arg_ = saved_ctx;
-    self.out_is_break_arg_ = saved_brk_out;
-    self.sub_brk_slot_ = saved_sub_brk;
-    self.entry_mark_ = saved_mark;
-    self.current_fn_ = saved_fn;
+    return fn_ctx_.sub_brk_slot;
+}
+
+llvm::Value* HybridLowerer::get_or_create_entry_mark() {
+    if (!fn_ctx_.entry_mark) {
+        llvm::BasicBlock& entry_bb = current_fn()->getEntryBlock();
+        llvm::IRBuilder<> eb(&entry_bb, entry_bb.getFirstInsertionPt());
+        fn_ctx_.entry_mark = eb.CreateCall(
+            rt_fn("lang_rt_scratch_mark", i64_ty_, {ptr_ty_}),
+            {rt_ctx_arg()});
+    }
+    return fn_ctx_.entry_mark;
 }
 
 llvm::Function* HybridLowerer::create_proto_fn(
@@ -165,9 +138,26 @@ llvm::Function* HybridLowerer::create_proto_fn(
 void HybridLowerer::emit_return(uint8_t is_break, llvm::Value* lang_val) {
     llvm::Value* committed = builder_.CreateCall(
         rt_fn("lang_rt_scratch_commit", lang_val_ty_, {ptr_ty_, i64_ty_, lang_val_ty_}),
-        {rt_ctx_arg_, entry_mark_, lang_val});
-    builder_.CreateStore(llvm::ConstantInt::get(i8_ty_, is_break), out_is_break_arg_);
+        {rt_ctx_arg(), get_or_create_entry_mark(), lang_val});
+    builder_.CreateStore(llvm::ConstantInt::get(i8_ty_, is_break), out_is_break_arg());
     builder_.CreateRet(committed);
+}
+
+void HybridLowerer::emit_fn_return(uint8_t is_break, const LoweredVal& val, bool skip_sret_store) {
+    if (fn_ctx_.sret_shape_id > 0) {
+        if (!skip_sret_store) {
+            emit_store_lowered_to_ptr(fn_ctx_.sret_out_ptr, fn_ctx_.sret_shape_id, val);
+        }
+        if (fn_ctx_.scratch_ops_counter > 0) {
+            builder_.CreateCall(
+                rt_fn("lang_rt_scratch_reset", void_ty_, {ptr_ty_, i64_ty_}),
+                {rt_ctx_arg(), get_or_create_entry_mark()});
+        }
+        builder_.CreateStore(llvm::ConstantInt::get(i8_ty_, is_break), out_is_break_arg());
+        builder_.CreateRetVoid();
+        return;
+    }
+    emit_return(is_break, materialize_dyn(val));
 }
 
 llvm::Function* HybridLowerer::emit_function(
@@ -178,7 +168,7 @@ llvm::Function* HybridLowerer::emit_function(
     FnScopeGuard guard(*this, fn);
     std::optional<LoweredVal> result = lower_expr(body);
     if (result.has_value() && !builder_.GetInsertBlock()->getTerminator()) {
-        emit_return(0, materialize_dyn(*result));
+        emit_fn_return(0, *result);
     }
     return fn;
 }
@@ -277,6 +267,23 @@ int32_t HybridLowerer::shape_id_of_ast_value(const Ast::AstValue& av) {
         av.data);
 }
 
+int32_t HybridLowerer::shape_id_of_intrinsic(const Ast::IntrinsicVal& iv) const {
+    return std::visit(
+        Utility::Overloaded{
+            [&](const Ast::AstIntBinOp& op) -> int32_t { return raw_shape_id_for_width(op.width); },
+            [&](const Ast::AstIntUnaryOp& op) -> int32_t { return raw_shape_id_for_width(op.width); },
+            [&](const Ast::AstFloatBinOp& op) -> int32_t { return raw_shape_id_for_width(op.width); },
+            [&](const Ast::AstCastOp& op) -> int32_t {
+                if (op.op == Ast::CastKind::FPExt) return Analysis::SH_RAW8;
+                if (op.op == Ast::CastKind::FPTrunc) return Analysis::SH_RAW4;
+                return raw_shape_id_for_width(op.to_width);
+            },
+            [&](const Ast::AstCmpOp&) -> int32_t { return Analysis::SH_RAW1; },
+            [&](const Ast::AstRuntimeOp&) -> int32_t { return 0; },
+        },
+        iv.spec);
+}
+
 std::optional<int32_t> HybridLowerer::shape_id_of_lowered(const LoweredVal& lv) {
     return std::visit(
         Utility::Overloaded{
@@ -291,7 +298,7 @@ std::optional<int32_t> HybridLowerer::shape_id_of_lowered(const LoweredVal& lv) 
 }
 
 llvm::AllocaInst* HybridLowerer::create_entry_alloca(llvm::Type* ty, const char* name) {
-    llvm::IRBuilder<> eb(&current_fn_->getEntryBlock(), current_fn_->getEntryBlock().begin());
+    llvm::IRBuilder<> eb(&current_fn()->getEntryBlock(), current_fn()->getEntryBlock().begin());
     return eb.CreateAlloca(ty, nullptr, name);
 }
 
@@ -311,7 +318,7 @@ llvm::Value* HybridLowerer::make_lang_val(llvm::Value* shape_addr, llvm::Value* 
 }
 
 llvm::Value* HybridLowerer::scratch_base_ptr() {
-    return builder_.CreateCall(rt_fn("lang_rt_scratch_base", ptr_ty_, {ptr_ty_}), {rt_ctx_arg_});
+    return builder_.CreateCall(rt_fn("lang_rt_scratch_base", ptr_ty_, {ptr_ty_}), {rt_ctx_arg()});
 }
 
 llvm::Value* HybridLowerer::scratch_data_ptr(llvm::Value* offset) {
@@ -326,10 +333,10 @@ llvm::Value* HybridLowerer::emit_read_scalar(llvm::Value* lang_val, llvm::Type* 
 
 llvm::Value* HybridLowerer::emit_push_scalar(
     llvm::Value* shape_addr, llvm::Value* scalar_val, uint64_t size, uint64_t align) {
-    ++scratch_ops_counter_;
+    ++fn_ctx_.scratch_ops_counter;
     llvm::Value* off = builder_.CreateCall(
         rt_fn("lang_rt_scratch_alloc", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
-        {rt_ctx_arg_, llvm::ConstantInt::get(i64_ty_, size), llvm::ConstantInt::get(i64_ty_, align)});
+        {rt_ctx_arg(), llvm::ConstantInt::get(i64_ty_, size), llvm::ConstantInt::get(i64_ty_, align)});
     llvm::Value* ptr = scratch_data_ptr(off);
     builder_.CreateStore(scalar_val, ptr);
     return make_lang_val(shape_addr, off);
@@ -337,10 +344,10 @@ llvm::Value* HybridLowerer::emit_push_scalar(
 
 llvm::Value* HybridLowerer::emit_push_bytes(
     llvm::Value* shape_addr, llvm::Value* src_ptr, uint64_t size, uint64_t align) {
-    ++scratch_ops_counter_;
+    ++fn_ctx_.scratch_ops_counter;
     llvm::Value* off = builder_.CreateCall(
         rt_fn("lang_rt_scratch_push", i64_ty_, {ptr_ty_, ptr_ty_, i64_ty_, i64_ty_}),
-        {rt_ctx_arg_, src_ptr, llvm::ConstantInt::get(i64_ty_, size), llvm::ConstantInt::get(i64_ty_, align)});
+        {rt_ctx_arg(), src_ptr, llvm::ConstantInt::get(i64_ty_, size), llvm::ConstantInt::get(i64_ty_, align)});
     return make_lang_val(shape_addr, off);
 }
 
@@ -354,20 +361,20 @@ llvm::Value* HybridLowerer::emit_shape_for_raw_width(uint8_t width) {
         default:
             throw std::runtime_error("LlvmBackend: unsupported raw width " + std::to_string(width));
     }
-    return builder_.CreateCall(rt_fn(fn_name, i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+    return builder_.CreateCall(rt_fn(fn_name, i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
 }
 
 llvm::Value* HybridLowerer::emit_builtin_shape_addr(int32_t shape_id) {
     switch (shape_id) {
-        case Analysis::SH_UNIT:      return builder_.CreateCall(rt_fn("lang_rt_shape_unit", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
-        case Analysis::SH_RAW1:      return builder_.CreateCall(rt_fn("lang_rt_shape_raw1", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
-        case Analysis::SH_RAW2:      return builder_.CreateCall(rt_fn("lang_rt_shape_raw2", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
-        case Analysis::SH_RAW4:      return builder_.CreateCall(rt_fn("lang_rt_shape_raw4", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
-        case Analysis::SH_RAW8:      return builder_.CreateCall(rt_fn("lang_rt_shape_raw8", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
-        case Analysis::SH_SYMBOL:    return builder_.CreateCall(rt_fn("lang_rt_shape_symbol", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
-        case Analysis::SH_POINTER:   return builder_.CreateCall(rt_fn("lang_rt_shape_pointer", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
-        case Analysis::SH_PROTOTYPE: return builder_.CreateCall(rt_fn("lang_rt_shape_proto", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
-        case Analysis::SH_HANDLE:    return builder_.CreateCall(rt_fn("lang_rt_shape_handle", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+        case Analysis::SH_UNIT:      return builder_.CreateCall(rt_fn("lang_rt_shape_unit", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
+        case Analysis::SH_RAW1:      return builder_.CreateCall(rt_fn("lang_rt_shape_raw1", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
+        case Analysis::SH_RAW2:      return builder_.CreateCall(rt_fn("lang_rt_shape_raw2", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
+        case Analysis::SH_RAW4:      return builder_.CreateCall(rt_fn("lang_rt_shape_raw4", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
+        case Analysis::SH_RAW8:      return builder_.CreateCall(rt_fn("lang_rt_shape_raw8", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
+        case Analysis::SH_SYMBOL:    return builder_.CreateCall(rt_fn("lang_rt_shape_symbol", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
+        case Analysis::SH_POINTER:   return builder_.CreateCall(rt_fn("lang_rt_shape_pointer", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
+        case Analysis::SH_PROTOTYPE: return builder_.CreateCall(rt_fn("lang_rt_shape_proto", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
+        case Analysis::SH_HANDLE:    return builder_.CreateCall(rt_fn("lang_rt_shape_handle", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
         default:                     return nullptr;
     }
 }
@@ -380,8 +387,6 @@ llvm::Value* HybridLowerer::emit_runtime_shape_addr(int32_t shape_id) {
     if (!sh) {
         throw std::runtime_error("LlvmBackend: unknown ShapeId " + std::to_string(shape_id));
     }
-    // Intern ShapeVal into the module constant table and load its cached ShapeLayout* directly
-    // from .lang_const_data (offset 0 of the 24-byte PointerLayout) without touching scratch.
     uint32_t cid = intern_const_value(Ast::AstValue(Ast::ShapeVal{*sh}));
     const ConstEntry& e = const_entries_[cid];
     llvm::Value* sh_slot = builder_.CreateInBoundsGEP(
@@ -530,13 +535,13 @@ llvm::Value* HybridLowerer::materialize_dyn(const LoweredVal& val) {
                 if (p.is_frame) {
                     throw std::runtime_error("LlvmBackend: cannot materialize static frame reference as dynamic pointer");
                 }
-                ++scratch_ops_counter_;
+                ++fn_ctx_.scratch_ops_counter;
                 llvm::Value* ptr = emit_static_place_ptr(p);
                 llvm::Value* addr_i64 = builder_.CreatePtrToInt(ptr, i64_ty_);
                 llvm::Value* target_sh = emit_runtime_shape_addr(p.target_shape_id);
                 llvm::Value* off = builder_.CreateCall(
                     rt_fn("lang_rt_scratch_alloc", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
-                    {rt_ctx_arg_, llvm::ConstantInt::get(i64_ty_, 24), llvm::ConstantInt::get(i64_ty_, 8)});
+                    {rt_ctx_arg(), llvm::ConstantInt::get(i64_ty_, 24), llvm::ConstantInt::get(i64_ty_, 8)});
                 llvm::Value* dst = scratch_data_ptr(off);
                 builder_.CreateStore(addr_i64, dst);
                 builder_.CreateStore(
@@ -546,7 +551,7 @@ llvm::Value* HybridLowerer::materialize_dyn(const LoweredVal& val) {
                     llvm::ConstantInt::get(i64_ty_, p.mutability),
                     builder_.CreateInBoundsGEP(i8_ty_, dst, llvm::ConstantInt::get(i64_ty_, 16)));
                 llvm::Value* ptr_sh = builder_.CreateCall(
-                    rt_fn("lang_rt_shape_pointer", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+                    rt_fn("lang_rt_shape_pointer", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
                 return make_lang_val(ptr_sh, off);
             },
         },
@@ -554,8 +559,8 @@ llvm::Value* HybridLowerer::materialize_dyn(const LoweredVal& val) {
 }
 
 void HybridLowerer::emit_trap_if(llvm::Value* cond_i1, const char* msg) {
-    auto* trap_bb = llvm::BasicBlock::Create(ctx_, "trap", current_fn_);
-    auto* ok_bb = llvm::BasicBlock::Create(ctx_, "ok", current_fn_);
+    auto* trap_bb = llvm::BasicBlock::Create(ctx_, "trap", current_fn());
+    auto* ok_bb = llvm::BasicBlock::Create(ctx_, "ok", current_fn());
     builder_.CreateCondBr(cond_i1, trap_bb, ok_bb);
 
     builder_.SetInsertPoint(trap_bb);
@@ -578,7 +583,7 @@ llvm::Function* HybridLowerer::get_or_emit_ast_proto_fn(const Ast::ExprPtr& ast)
         FnScopeGuard guard(*this, pfn);
         std::optional<LoweredVal> result = lower_expr(ast);
         if (result.has_value() && !builder_.GetInsertBlock()->getTerminator()) {
-            emit_return(0, materialize_dyn(*result));
+            emit_fn_return(0, *result);
         }
     }
     return pfn;
@@ -602,33 +607,33 @@ llvm::Function* HybridLowerer::resolve_direct_proto_fn(int32_t proto_id) {
     return nullptr;
 }
 
-LoweredVal HybridLowerer::emit_check_sub_break(llvm::Value* res_lang_val) {
-    llvm::Value* brk = builder_.CreateLoad(i8_ty_, sub_brk_slot_);
+LoweredVal HybridLowerer::emit_check_sub_break(LoweredVal res) {
+    llvm::Value* brk = builder_.CreateLoad(i8_ty_, get_or_create_sub_brk_slot());
     llvm::Value* is_brk = builder_.CreateICmpNE(brk, llvm::ConstantInt::get(i8_ty_, 0), "is.brk");
 
-    auto* brk_bb = llvm::BasicBlock::Create(ctx_, "eval.brk", current_fn_);
-    auto* cont_bb = llvm::BasicBlock::Create(ctx_, "eval.cont", current_fn_);
+    auto* brk_bb = llvm::BasicBlock::Create(ctx_, "eval.brk", current_fn());
+    auto* cont_bb = llvm::BasicBlock::Create(ctx_, "eval.cont", current_fn());
     builder_.CreateCondBr(is_brk, brk_bb, cont_bb);
 
     builder_.SetInsertPoint(brk_bb);
-    emit_break_current(DynVal{res_lang_val});
+    emit_fn_return(1, res);
 
     builder_.SetInsertPoint(cont_bb);
-    return DynVal{res_lang_val};
+    return res;
 }
 
 LoweredVal HybridLowerer::emit_direct_proto_and_check_break(llvm::Function* fn) {
-    ++scratch_ops_counter_;
-    llvm::Value* res = builder_.CreateCall(fn, {rt_ctx_arg_, sub_brk_slot_});
-    return emit_check_sub_break(res);
+    ++fn_ctx_.scratch_ops_counter;
+    llvm::Value* res = builder_.CreateCall(fn, {rt_ctx_arg(), get_or_create_sub_brk_slot()});
+    return emit_check_sub_break(DynVal{res});
 }
 
 LoweredVal HybridLowerer::emit_eval_proto_and_check_break(llvm::Value* proto_val) {
-    ++scratch_ops_counter_;
+    ++fn_ctx_.scratch_ops_counter;
     llvm::Value* res = builder_.CreateCall(
         rt_fn("lang_rt_eval_proto", lang_val_ty_, {ptr_ty_, lang_val_ty_, ptr_ty_}),
-        {rt_ctx_arg_, proto_val, sub_brk_slot_});
-    return emit_check_sub_break(res);
+        {rt_ctx_arg(), proto_val, get_or_create_sub_brk_slot()});
+    return emit_check_sub_break(DynVal{res});
 }
 
 llvm::Function* HybridLowerer::try_monomorphic_target(const Ast::Expr* expr, int branch_idx) {
@@ -647,10 +652,10 @@ llvm::Function* HybridLowerer::try_monomorphic_target(const Ast::Expr* expr, int
 std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr) {
     using K = Ast::BuiltinKind;
 
-    // Static-frame native lowering for frame/slot/field/deref/write/drop/bind primitives.
-    if (!active_static_frames_.empty()) {
+    // Static-frame native lowering for frame/slot/field/bind primitives.
+    if (!fn_ctx_.active_static_frames.empty()) {
         if (b.kind == K::This) {
-            return StaticPlace{active_static_frames_.back().frame_id, 0, 0, 0, 1, /*is_frame=*/true};
+            return StaticPlace{fn_ctx_.active_static_frames.back().frame_id, 0, 0, 0, 1, /*is_frame=*/true};
         }
         if (b.kind == K::Parent) {
             auto base = lower_expr(b.args[0]);
@@ -659,18 +664,18 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
                 int idx = find_active_static_frame_index(sp->frame_id);
                 if (idx > 0) {
                     return StaticPlace{
-                        active_static_frames_[static_cast<size_t>(idx - 1)].frame_id,
+                        fn_ctx_.active_static_frames[static_cast<size_t>(idx - 1)].frame_id,
                         0, 0, 0, 1, /*is_frame=*/true};
                 }
                 if (idx == 0) {
-                    ++scratch_ops_counter_;
-                    return DynVal{builder_.CreateCall(rt_fn("lang_rt_this", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg_})};
+                    ++fn_ctx_.scratch_ops_counter;
+                    return DynVal{builder_.CreateCall(rt_fn("lang_rt_this", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg()})};
                 }
             }
-            ++scratch_ops_counter_;
+            ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_parent", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, materialize_dyn(*base)})};
+                {rt_ctx_arg(), materialize_dyn(*base)})};
         }
         if (b.kind == K::Field) {
             auto base = lower_expr(b.args[0]);
@@ -693,16 +698,16 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
                     }
                 }
             }
-            ++scratch_ops_counter_;
+            ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_field", lang_val_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, materialize_dyn(*base), materialize_dyn(*sym)})};
+                {rt_ctx_arg(), materialize_dyn(*base), materialize_dyn(*sym)})};
         }
         if (b.kind == K::Bind) {
             auto eit = analysis_.id_by_expr.find(b.args[0].get());
             if (eit != analysis_.id_by_expr.end()) {
                 auto sit = analysis_.expr_const_syms.find(eit->second);
-                auto& cur_slots = active_static_frames_.back().slots;
+                auto& cur_slots = fn_ctx_.active_static_frames.back().slots;
                 if (sit != analysis_.expr_const_syms.end()) {
                     auto slot_it = cur_slots.find(sit->second);
                     const auto* alloc_b = std::get_if<Ast::BuiltinExpr>(&b.args[1]->node);
@@ -754,7 +759,7 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
     if (b.kind == K::Deref) {
         if (const auto* inner_b = std::get_if<Ast::BuiltinExpr>(&b.args[0]->node);
             inner_b && inner_b->kind == K::Block) {
-            if (auto res = try_emit_inline_static_block(*inner_b, b.args[0].get(), /*unwrap_deref=*/true)) {
+            if (auto res = try_emit_static_block(*inner_b, b.args[0].get(), /*unwrap_deref=*/true)) {
                 return res;
             }
         }
@@ -763,10 +768,10 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
         if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val); sp && !sp->is_frame) {
             return emit_load_static_place(*sp);
         }
-        ++scratch_ops_counter_;
+        ++fn_ctx_.scratch_ops_counter;
         return DynVal{builder_.CreateCall(
             rt_fn("lang_rt_deref", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
-            {rt_ctx_arg_, materialize_dyn(*ptr_val)})};
+            {rt_ctx_arg(), materialize_dyn(*ptr_val)})};
     }
 
     if (b.kind == K::Write) {
@@ -780,7 +785,7 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
         }
         builder_.CreateCall(
             rt_fn("lang_rt_write", void_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
-            {rt_ctx_arg_, materialize_dyn(*ptr_val), materialize_dyn(*rhs_val)});
+            {rt_ctx_arg(), materialize_dyn(*ptr_val), materialize_dyn(*rhs_val)});
         return ConstAstVal{&unit_ast_val_};
     }
 
@@ -793,15 +798,15 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
         }
         builder_.CreateCall(
             rt_fn("lang_rt_drop", void_ty_, {ptr_ty_, lang_val_ty_}),
-            {rt_ctx_arg_, materialize_dyn(*ptr_val)});
+            {rt_ctx_arg(), materialize_dyn(*ptr_val)});
         return ConstAstVal{&unit_ast_val_};
     }
 
     if (b.kind == K::Evaluate) {
-        if (!active_static_frames_.empty()) {
+        if (!fn_ctx_.active_static_frames.empty()) {
             if (auto pid = analysis_.monomorphic_eval_proto(expr)) {
                 if (!lower_expr(b.args[0])) return std::nullopt;
-                return emit_inline_monomorphic_proto_in_static_frame(*pid);
+                return emit_monomorphic_proto_in_static_frame(*pid);
             }
         }
         if (llvm::Function* direct_fn = try_monomorphic_target(expr)) {
@@ -809,7 +814,7 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
             return emit_direct_proto_and_check_break(direct_fn);
         }
     } else if (b.kind == K::Block) {
-        if (auto res = try_emit_inline_static_block(b, expr, /*unwrap_deref=*/false)) {
+        if (auto res = try_emit_static_block(b, expr, /*unwrap_deref=*/false)) {
             return res;
         }
         if (llvm::Function* direct_fn = try_monomorphic_target(expr)) {
@@ -817,10 +822,10 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
             auto mut_val = lower_expr(b.args[1]);
             if (!mut_val) return std::nullopt;
             llvm::Value* is_mut = emit_read_i8(*mut_val);
-            ++scratch_ops_counter_;
+            ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_block_fn", lang_val_ty_, {ptr_ty_, ptr_ty_, i8_ty_}),
-                {rt_ctx_arg_, direct_fn, is_mut})};
+                {rt_ctx_arg(), direct_fn, is_mut})};
         }
     } else if (b.kind == K::Branch) {
         auto cond_val = lower_expr(b.args[0]);
@@ -828,15 +833,15 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
         llvm::Value* cond_i8 = emit_read_i8(*cond_val);
         llvm::Value* cond_i1 = builder_.CreateICmpNE(cond_i8, llvm::ConstantInt::get(i8_ty_, 0), "br.cond");
 
-        auto* then_bb = llvm::BasicBlock::Create(ctx_, "br.then", current_fn_);
-        auto* else_bb = llvm::BasicBlock::Create(ctx_, "br.else", current_fn_);
+        auto* then_bb = llvm::BasicBlock::Create(ctx_, "br.then", current_fn());
+        auto* else_bb = llvm::BasicBlock::Create(ctx_, "br.else", current_fn());
         builder_.CreateCondBr(cond_i1, then_bb, else_bb);
 
         auto lower_branch_arm = [&](const Ast::ExprPtr& arm_expr, int branch_idx) -> std::optional<LoweredVal> {
-            if (!active_static_frames_.empty()) {
+            if (!fn_ctx_.active_static_frames.empty()) {
                 if (auto pid = analysis_.monomorphic_branch_proto(expr, branch_idx)) {
                     if (!lower_expr(arm_expr)) return std::nullopt;
-                    return emit_inline_monomorphic_proto_in_static_frame(*pid);
+                    return emit_monomorphic_proto_in_static_frame(*pid);
                 }
             }
             if (llvm::Function* direct_fn = try_monomorphic_target(expr, branch_idx)) {
@@ -870,7 +875,7 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
             return *else_val;
         }
 
-        auto* merge_bb = llvm::BasicBlock::Create(ctx_, "br.merge", current_fn_);
+        auto* merge_bb = llvm::BasicBlock::Create(ctx_, "br.merge", current_fn());
 
         // Join rule 1: identical StaticPlace on both arms.
         if (const auto* tp = std::get_if<StaticPlace>(&*then_val)) {
@@ -919,7 +924,7 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
     } else if (b.kind == K::Break) {
         auto v = lower_expr(b.args[0]);
         if (!v) return std::nullopt;
-        emit_break_current(std::move(*v));
+        emit_fn_return(1, *v);
         return std::nullopt;
     }
 
@@ -934,79 +939,79 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
 
     switch (b.kind) {
         case K::This:
-            ++scratch_ops_counter_;
-            return DynVal{builder_.CreateCall(rt_fn("lang_rt_this", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg_})};
+            ++fn_ctx_.scratch_ops_counter;
+            return DynVal{builder_.CreateCall(rt_fn("lang_rt_this", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg()})};
         case K::Caller:
-            ++scratch_ops_counter_;
-            return DynVal{builder_.CreateCall(rt_fn("lang_rt_caller", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg_})};
+            ++fn_ctx_.scratch_ops_counter;
+            return DynVal{builder_.CreateCall(rt_fn("lang_rt_caller", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg()})};
         case K::In:
-            ++scratch_ops_counter_;
-            return DynVal{builder_.CreateCall(rt_fn("lang_rt_in", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg_})};
+            ++fn_ctx_.scratch_ops_counter;
+            return DynVal{builder_.CreateCall(rt_fn("lang_rt_in", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg()})};
 
         case K::Parent:
-            ++scratch_ops_counter_;
+            ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_parent", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, materialize_dyn(args[0])})};
+                {rt_ctx_arg(), materialize_dyn(args[0])})};
         case K::Field:
-            ++scratch_ops_counter_;
+            ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_field", lang_val_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, materialize_dyn(args[0]), materialize_dyn(args[1])})};
+                {rt_ctx_arg(), materialize_dyn(args[0]), materialize_dyn(args[1])})};
         case K::Shape:
-            ++scratch_ops_counter_;
+            ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_shape", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, materialize_dyn(args[0])})};
+                {rt_ctx_arg(), materialize_dyn(args[0])})};
 
         case K::Allocate: {
             llvm::Value* sh_v = materialize_dyn(args[0]);
             llvm::Value* is_mut = emit_read_i8(args[1]);
-            ++scratch_ops_counter_;
+            ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_alloc", lang_val_ty_, {ptr_ty_, lang_val_ty_, i8_ty_}),
-                {rt_ctx_arg_, sh_v, is_mut})};
+                {rt_ctx_arg(), sh_v, is_mut})};
         }
         case K::AllocateVal: {
             llvm::Value* val_v = materialize_dyn(args[0]);
             llvm::Value* is_mut = emit_read_i8(args[1]);
-            ++scratch_ops_counter_;
+            ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_alloc_val", lang_val_ty_, {ptr_ty_, lang_val_ty_, i8_ty_}),
-                {rt_ctx_arg_, val_v, is_mut})};
+                {rt_ctx_arg(), val_v, is_mut})};
         }
         case K::Touch:
             builder_.CreateCall(
                 rt_fn("lang_rt_touch", void_ty_, {ptr_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, materialize_dyn(args[0])});
+                {rt_ctx_arg(), materialize_dyn(args[0])});
             return ConstAstVal{&unit_ast_val_};
         case K::Bind:
-            ++scratch_ops_counter_;
+            ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_bind", lang_val_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, materialize_dyn(args[0]), materialize_dyn(args[1])})};
+                {rt_ctx_arg(), materialize_dyn(args[0]), materialize_dyn(args[1])})};
 
         case K::Evaluate:
             return emit_eval_proto_and_check_break(materialize_dyn(args[0]));
         case K::Block: {
             llvm::Value* pv = materialize_dyn(args[0]);
             llvm::Value* is_mut = emit_read_i8(args[1]);
-            ++scratch_ops_counter_;
+            ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_block", lang_val_ty_, {ptr_ty_, lang_val_ty_, i8_ty_}),
-                {rt_ctx_arg_, pv, is_mut})};
+                {rt_ctx_arg(), pv, is_mut})};
         }
 
         case K::Destroy:
-            ++scratch_ops_counter_;
+            ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_destroy", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, materialize_dyn(args[0])})};
+                {rt_ctx_arg(), materialize_dyn(args[0])})};
         case K::CoroRootFrame:
-            ++scratch_ops_counter_;
+            ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
                 rt_fn("lang_rt_coro_root_frame", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
-                {rt_ctx_arg_, materialize_dyn(args[0])})};
+                {rt_ctx_arg(), materialize_dyn(args[0])})};
 
         case K::New:
         case K::Resume:
@@ -1039,7 +1044,7 @@ std::optional<LoweredVal> HybridLowerer::lower_expr(const Ast::ExprPtr& expr) {
                 std::optional<LoweredVal> last;
                 for (size_t i = 0; i < node.items.size(); ++i) {
                     const bool is_last = (i + 1 == node.items.size());
-                    const uint64_t before_scratch_ops = scratch_ops_counter_;
+                    const uint64_t before_scratch_ops = fn_ctx_.scratch_ops_counter;
                     llvm::BasicBlock* start_bb = builder_.GetInsertBlock();
                     llvm::Instruction* before_inst = start_bb->empty() ? nullptr : &start_bb->back();
 
@@ -1048,8 +1053,7 @@ std::optional<LoweredVal> HybridLowerer::lower_expr(const Ast::ExprPtr& expr) {
                         return std::nullopt;
                     }
                     if (!is_last) {
-                        // Emit scratch mark/reset ONLY if this non-final statement touched scratch.
-                        if (scratch_ops_counter_ != before_scratch_ops) {
+                        if (fn_ctx_.scratch_ops_counter != before_scratch_ops) {
                             llvm::IRBuilder<> mark_builder(ctx_);
                             if (before_inst) {
                                 mark_builder.SetInsertPoint(start_bb, std::next(before_inst->getIterator()));
@@ -1057,10 +1061,10 @@ std::optional<LoweredVal> HybridLowerer::lower_expr(const Ast::ExprPtr& expr) {
                                 mark_builder.SetInsertPoint(start_bb, start_bb->begin());
                             }
                             llvm::Value* stmt_mark = mark_builder.CreateCall(
-                                rt_fn("lang_rt_scratch_mark", i64_ty_, {ptr_ty_}), {rt_ctx_arg_});
+                                rt_fn("lang_rt_scratch_mark", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
                             builder_.CreateCall(
                                 rt_fn("lang_rt_scratch_reset", void_ty_, {ptr_ty_, i64_ty_}),
-                                {rt_ctx_arg_, stmt_mark});
+                                {rt_ctx_arg(), stmt_mark});
                         }
                     } else {
                         last = std::move(*v);
