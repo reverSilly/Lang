@@ -363,7 +363,7 @@ void HybridLowerer::collect_proto_return_shapes(
             return;
         }
         if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data); ap && ap->ast) {
-            uint64_t sid = expr_struct_id(ap->ast);
+            uint64_t sid = static_cast<uint64_t>(analysis_.index ? analysis_.index->ast_proto_id(ap->ast.get()).value_or(0) : 0);
             uint64_t vkey = (sid << 1) | (collect_normal ? 1ULL : 0ULL);
             if (!visited.insert(vkey).second) return;
             collect_proto_return_shapes(ap->ast.get(), collect_normal, out_shapes, has_unknown, visited);
@@ -397,7 +397,7 @@ void HybridLowerer::collect_proto_return_shapes(
                     else has_unknown = true;
                 }
             } else if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data); ap && ap->ast) {
-                uint64_t sid = expr_struct_id(ap->ast);
+                uint64_t sid = static_cast<uint64_t>(analysis_.index ? analysis_.index->ast_proto_id(ap->ast.get()).value_or(0) : 0);
                 uint64_t vkey = (sid << 1) | (collect_normal ? 1ULL : 0ULL);
                 if (visited.insert(vkey).second) {
                     collect_proto_return_shapes(
@@ -449,7 +449,8 @@ llvm::Function* HybridLowerer::get_or_emit_sf_proto_fn(
     const Ast::ExprPtr& body,
     int32_t sret_shape_id,
     bool is_block_body) {
-    const uint64_t body_sid = expr_struct_id(body);
+    const int32_t body_pid = (analysis_.index && body) ? analysis_.index->ast_proto_id(body.get()).value_or(0) : 0;
+    const uint64_t body_sid = static_cast<uint64_t>(body_pid);
     std::string key = std::to_string(frame_id);
     key.push_back(':');
     key.push_back(is_block_body ? 'B' : 'P');
@@ -474,7 +475,11 @@ llvm::Function* HybridLowerer::get_or_emit_sf_proto_fn(
 
     llvm::Type* ret_ty = (sret_shape_id > 0) ? void_ty_ : static_cast<llvm::Type*>(lang_val_ty_);
     auto* fn_ty = llvm::FunctionType::get(ret_ty, param_tys, false);
-    std::string fn_name = "lang_sf_proto_" + std::to_string(sf_fn_counter_++);
+    uint32_t dup_idx = sf_proto_name_count_[body_pid]++;
+    std::string fn_name = (body_pid > 0)
+        ? (dup_idx == 0 ? ("lang_sf_proto_" + std::to_string(body_pid))
+                        : ("lang_sf_proto_" + std::to_string(body_pid) + "_f" + std::to_string(frame_id)))
+        : ("lang_sf_proto_synth_" + std::to_string(synth_fn_counter_++));
     auto* fn = llvm::Function::Create(fn_ty, llvm::Function::InternalLinkage, fn_name, &mod_);
     fn->getArg(0)->setName("ctx");
     fn->getArg(1)->setName("out_is_break");

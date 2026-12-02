@@ -174,7 +174,14 @@ static void test_cpp_api() {
     });
     Backend::LlvmEmitResult dup_ir = Backend::emit_llvm(dup_ast, ir_opts);
     std::string dup_str(reinterpret_cast<const char*>(dup_ir.bytes.data()), dup_ir.bytes.size());
-    assert(count_substr(dup_str, "define internal %LangVal @lang_proto_") == 1);
+    // shared_body (referenced 4x via shared_ptr) deduplicates to 1 fn; explicit clone_body (distinct Expr*) gets its own canonical AstIndex ValueId.
+    assert(count_substr(dup_str, "define internal %LangVal @lang_proto_") == 2);
+    auto dup_idx = Ast::AstIndex::build(dup_ast);
+    auto shared_pid = dup_idx->ast_proto_id(shared_body.get());
+    auto clone_pid = dup_idx->ast_proto_id(clone_body.get());
+    assert(shared_pid && clone_pid && *shared_pid != *clone_pid);
+    assert(dup_str.find("define internal %LangVal @lang_proto_" + std::to_string(*shared_pid) + "(") != std::string::npos);
+    assert(dup_str.find("define internal %LangVal @lang_proto_" + std::to_string(*clone_pid) + "(") != std::string::npos);
     assert(count_substr(dup_str, "define internal %LangVal @lang_intrinsic_") == 1);
     assert(dup_str.find("define internal void @lang_module_const_init(") != std::string::npos);
     assert(dup_str.find("@.lang_const_shapes") != std::string::npos);
@@ -291,6 +298,13 @@ static void test_monomorphic_direct_calls_ir() {
             });
     };
 
+    // Indirect monomorphic #evaluate, #branch, and #block:
+    //   #bind(fn_p, ^( raw8(10) )) ;
+    //   #bind(t_p,  ^( raw8(20) )) ;
+    //   #bind(e_p,  ^( raw8(30) )) ;
+    //   #evaluate(#deref(#field(#this, fn_p))) ;
+    //   #branch(raw1(1), #deref(#field(#this, t_p)), #deref(#field(#this, e_p))) ;
+    //   #block(^( #break(raw8(42)) ), F)
     auto ev = Ast::make_expr<Ast::BuiltinExpr>(
         K::Evaluate, std::vector<Ast::ExprPtr>{
             Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{make_field("fn_p")}),
@@ -322,10 +336,15 @@ static void test_monomorphic_direct_calls_ir() {
     Backend::LlvmEmitResult res = Backend::emit_llvm(root, opts);
     assert(res.format == "llvm_ir");
     std::string ir(reinterpret_cast<const char*>(res.bytes.data()), res.bytes.size());
+    // Must NOT emit dynamic prototype dispatch or CoroEntry block dispatch!
     assert(ir.find("call %LangVal @lang_rt_eval_proto") == std::string::npos);
     assert(ir.find("call %LangVal @lang_rt_block(") == std::string::npos);
+    // Static frame #block with #break(42) is fully eliminated (zero lang_rt_block_fn calls)!
     assert(ir.find("call %LangVal @lang_rt_block_fn") == std::string::npos);
 
+    // Self-recursive monomorphic #evaluate (regression test for forward-declaration caching):
+    //   #bind(rec, ^( #branch(raw1(0), #deref(#field(#this, rec)), ^( raw8(7) )) )) ;
+    //   #evaluate(#deref(#field(#this, rec)))
     auto rec_body = Ast::make_expr<Ast::BuiltinExpr>(
         K::Branch, std::vector<Ast::ExprPtr>{
             make_raw1(0),
@@ -364,6 +383,8 @@ static void test_static_frame_elimination_ir() {
             K::Field, std::vector<Ast::ExprPtr>{std::move(th), Ast::make_symbol_expr(name)});
     };
 
+    // 1. Static #block with #bind, #write, #deref, #drop, inlined IntrinsicVal(Add), and #break:
+    //    $#block(^( x := 10 (mut); y := 32; #write(.x, 20); #break(#evaluate(add_i64(x, y))) ), false)
     auto add_intr = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
         Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "x", "y"}}));
     auto blk_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
@@ -389,6 +410,7 @@ static void test_static_frame_elimination_ir() {
     opts.opt_level = 2;
     Backend::LlvmEmitResult res = Backend::emit_llvm(deref_blk, opts);
     std::string ir(reinterpret_cast<const char*>(res.bytes.data()), res.bytes.size());
+    // Entire static frame + intrinsic arithmetic must lower without FrameStack/FieldMap calls!
     assert(ir.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(ir.find("call %LangVal @lang_rt_bind") == std::string::npos);
     assert(ir.find("call %LangVal @lang_rt_field") == std::string::npos);
@@ -396,6 +418,7 @@ static void test_static_frame_elimination_ir() {
     assert(ir.find("call void @lang_rt_write") == std::string::npos);
     assert(ir.find("call %LangVal @lang_rt_alloc_val") == std::string::npos);
 
+    // 2. Straight-line fall-through static #block struct builder: { a := 1 ; b := 2 }
     auto ft_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
         make_bind("a", make_raw8(1), 0),
         make_bind("b", make_raw8(2), 0),
@@ -413,6 +436,16 @@ static void test_static_frame_elimination_ir() {
     assert(ft_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(ft_ir.find("call %LangVal @lang_rt_bind") == std::string::npos);
 
+    // 3. Step 1c-B2: self-recursive #evaluate / #branch loop inside a static frame
+    //    $#block(^(
+    //      i := 0 (mut); lim := 5; one := 1;
+    //      loop_p := ^(
+    //        #branch(#evaluate(lt_i64(i, lim)),
+    //          ^( #write(.i, #evaluate(add_i64(i, one))) ; #evaluate($.loop_p) ),
+    //          ^( #break($.i) ))
+    //      );
+    //      #evaluate($.loop_p)
+    //    ), false)
     auto lt_intr = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
         Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::SLt, 8, "i", "lim"}}));
     auto inc_intr = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
@@ -453,6 +486,7 @@ static void test_static_frame_elimination_ir() {
     o0_opts.opt_level = 0;
     Backend::LlvmEmitResult rec_o0 = Backend::emit_llvm(rec_deref_blk, o0_opts);
     std::string rec_o0_ir(reinterpret_cast<const char*>(rec_o0.bytes.data()), rec_o0.bytes.size());
+    // Unified static prototype function with static sret (void return + out_val ptr).
     assert(rec_o0_ir.find("define internal void @lang_sf_proto_") != std::string::npos);
     assert(rec_o0_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(rec_o0_ir.find("call %LangVal @lang_rt_bind") == std::string::npos);
@@ -536,6 +570,7 @@ static void test_lowered_val_boundary_and_zst_ir() {
     std::string zst_ir(reinterpret_cast<const char*>(zst_res.bytes.data()), zst_res.bytes.size());
     assert(zst_ir.find("__custom_zst_tag") != std::string::npos);
     assert(zst_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
+    // Unified Phase B static frame uses byte-array backing with negative-offset parent fatptr.
     assert(zst_ir.find("%sf.frame.") != std::string::npos);
     assert(zst_ir.find("@lang_sf_proto_") != std::string::npos);
 
@@ -615,6 +650,8 @@ static void test_nested_static_block_sret_ir() {
         return Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{field_this(name)});
     };
 
+    // Nested static #block inside static #block: inner #block accesses only its own #this
+    // (0 parent hops) and returns Raw8 via static sret with zero runtime frame or scratch calls.
     auto inner_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
         make_bind("k", make_raw8(42), 0),
         Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{deref_field("k")}),
@@ -642,6 +679,7 @@ static void test_nested_static_block_sret_ir() {
     assert(ir_o0.find("define internal void @lang_sf_proto_") != std::string::npos);
     assert(ir_o0.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(ir_o0.find("call %LangVal @lang_rt_bind") == std::string::npos);
+    // Every @lang_sf_proto_ function uses static sret with zero scratch runtime calls.
     size_t sf_count = 0;
     size_t pos = 0;
     while ((pos = ir_o0.find("define internal void @lang_sf_proto_", pos)) != std::string::npos) {
@@ -666,8 +704,8 @@ static void test_nested_static_block_sret_ir() {
     assert(ir_o2.find("call %LangVal @lang_rt_bind") == std::string::npos);
 }
 
-static void test_phase_b_unified_static_frame_abi() {
-    if (!Backend::llvm_backend_available() || !Analysis::static_analysis_available()) return;
+void test_phase_b_unified_static_frame_abi() {
+    if (!Analysis::static_analysis_available()) return;
     using K = Ast::BuiltinKind;
     auto make_raw1 = [](uint8_t v) {
         return Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::RawBytes{1, {v}}));
