@@ -283,6 +283,30 @@ uint32_t HybridLowerer::intern_const_value(const Ast::AstValue& av) {
         av.data);
 }
 
+llvm::Value* HybridLowerer::emit_sf_shape_addr(int32_t frame_id) {
+    uint32_t cid = 0;
+    if (auto it = sf_shape_cid_cache_.find(frame_id); it != sf_shape_cid_cache_.end()) {
+        cid = it->second;
+    } else {
+        const StaticFrameLayout& layout = get_or_create_static_frame_layout(frame_id);
+        Ast::AstShape sh;
+        sh.size = layout.body_size;
+        sh.align = layout.max_align;
+        sh.fields.reserve(layout.slots.size());
+        for (const auto& sl : layout.slots) {
+            const Ast::AstShape* fsh = analysis_.shape_layout(sl.shape_id);
+            sh.fields.push_back(Ast::AstField{
+                sl.name, sl.offset, fsh ? *fsh : Ast::AstShape{}, sl.mutability});
+        }
+        const uint64_t sid = intern_struct_key("sf_shape:" + std::to_string(frame_id));
+        cid = register_const_entry(sid, 0, 1, false, nullptr, ConstStaticFrameShapeSpec{std::move(sh)});
+        sf_shape_cid_cache_.emplace(frame_id, cid);
+    }
+    llvm::Value* sh_ptr = builder_.CreateInBoundsGEP(
+        i64_ty_, const_shapes_gv_, llvm::ConstantInt::get(i64_ty_, cid));
+    return builder_.CreateLoad(i64_ty_, sh_ptr, "sf.sh");
+}
+
 void HybridLowerer::finalize_const_table_and_emit_init() {
     const size_t k = const_entries_.size();
     auto* shapes_arr_ty = llvm::ArrayType::get(i64_ty_, k > 0 ? k : 1);
@@ -493,6 +517,13 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                         field_args.push_back(ShapeStructFieldArg{f.name, f.offset, f.mutability, child_sh});
                     }
                     store_shape(e.id, emit_make_shape_struct(sp.size, sp.align, field_args, "st"));
+                },
+                [&](const ConstStaticFrameShapeSpec& sp) {
+                    llvm::Value* base_sh = lower_shape(sp.shape);
+                    llvm::Value* sf_sh = builder_.CreateCall(
+                        rt_fn("lang_rt_make_sf_shape", i64_ty_, {ptr_ty_, i64_ty_}),
+                        {rt_ctx_arg(), base_sh});
+                    store_shape(e.id, sf_sh);
                 },
             },
             e.spec);

@@ -94,7 +94,7 @@ void test_fact_extractor_and_static_frame() {
 }
 
 void test_escaping_frame_and_dynamic_field_rejected() {
-    // 1. Escaping frame: #block(^( #break(#this) ), F) -> NOT StaticFrame
+    // 1. Escaping frame: #block(^( #break(#this) ), F) -> StaticFrame under Phase B
     auto esc_body = Ast::make_expr<Ast::BuiltinExpr>(
         Ast::BuiltinKind::Break,
         std::vector<Ast::ExprPtr>{
@@ -107,7 +107,7 @@ void test_escaping_frame_and_dynamic_field_rejected() {
             make_raw1(0),
         });
 
-    // 2. Dynamic key frame: #block(^( #field(#this, #deref(#in)) ), F) -> NOT StaticFrame
+    // 2. Coro-op frame: #block(^( #field(#this, #deref(#in)) ), F) -> NOT StaticFrame
     auto dyn_key = Ast::make_expr<Ast::BuiltinExpr>(
         Ast::BuiltinKind::Deref,
         std::vector<Ast::ExprPtr>{
@@ -130,7 +130,9 @@ void test_escaping_frame_and_dynamic_field_rejected() {
     Analysis::AnalysisResult res = Analysis::analyze_ast(root);
     if (!Analysis::static_analysis_available()) return;
 
-    assert(!res.is_static_frame(esc_blk.get()));
+    // Phase B: bare #this is a non-owning fatptr backed by the static frame's ShapeLayout,
+    // so #break(#this) is a valid StaticFrame; dyn_blk uses #in (coro op), so it is rejected.
+    assert(res.is_static_frame(esc_blk.get()));
     assert(!res.is_static_frame(dyn_blk.get()));
 }
 
@@ -305,13 +307,6 @@ void test_branch_static_slot_and_parent_disqualification() {
     using K = Ast::BuiltinKind;
 
     // 1. Indirect monomorphic #branch + expr_static_frame + expr_static_slot:
-    //   #block(^(
-    //     #bind(then_fn, #allocate_val(^( raw8(1) ), F)) ;
-    //     #bind(else_fn, #allocate_val(^( raw8(2) ), F)) ;
-    //     #bind(x, #allocate_val(raw8(10), F)) ;
-    //     #branch(raw1(1), #deref(#field(#this, then_fn)), #deref(#field(#this, else_fn))) ;
-    //     #break(#deref(#field(#this, x)))
-    //   ), F)
     auto then_p = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(1)}));
     auto else_p = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(2)}));
     auto this_expr = Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{});
@@ -338,10 +333,13 @@ void test_branch_static_slot_and_parent_disqualification() {
             make_raw1(0),
         });
 
-    // 2. Parent frame disqualification: outer #block contains an escaping inner #block
-    //    Because inner #block must live on Runtime FrameStack, outer #block must ALSO be disqualified!
-    auto inner_esc_body = Ast::make_expr<Ast::BuiltinExpr>(
-        K::Break, std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{})});
+    // 2. Parent frame disqualification: outer #block contains an inner #block using #touch
+    auto inner_esc_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::BuiltinExpr>(K::Touch, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{}),
+        }),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw8(0)}),
+    });
     auto inner_esc_blk = Ast::make_expr<Ast::BuiltinExpr>(
         K::Block, std::vector<Ast::ExprPtr>{
             Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{inner_esc_body})),
@@ -374,7 +372,7 @@ void test_branch_static_slot_and_parent_disqualification() {
     assert(slot_info->first == br_blk_id);
     assert(res.symbols.name(static_cast<Utility::SymbolId>(slot_info->second)) == "x");
 
-    // Transitive disqualification: inner_esc_blk escapes -> outer_blk must NOT be a StaticFrame!
+    // Transitive disqualification: inner_esc_blk uses #touch -> outer_blk must NOT be a StaticFrame!
     assert(!res.is_static_frame(inner_esc_blk.get()));
     assert(!res.is_static_frame(outer_blk.get()));
 }

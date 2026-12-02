@@ -34,11 +34,13 @@ struct ConstAstVal {
 
 struct StaticPlace {
     int32_t frame_id = -1;
-    uint64_t byte_offset = 0;
+    uint64_t byte_offset = 0;    // offset from frame_ptr (0 for frame, slot.offset for slot, slot.offset + sub for subfield)
     int32_t sym_id = 0;          // 0 when is_frame == true
     int32_t target_shape_id = 0; // 0 when is_frame == true
     uint8_t mutability = 1;
     bool is_frame = false;
+    bool is_subfield = false;
+    llvm::Value* frame_ptr = nullptr;
 
     bool operator==(const StaticPlace&) const = default;
 };
@@ -73,18 +75,22 @@ private:
         int32_t sym_id = 0;
         int32_t shape_id = 0;
         std::string name;
+        uint64_t offset = 0; // byte offset relative to this.addr
         uint64_t size = 0;
         uint64_t align = 1;
+        uint8_t mutability = 1;
         llvm::Type* llvm_ty = nullptr;
         llvm::Type* scalar_ty = nullptr;
-        uint32_t data_field_idx = UINT32_MAX;
     };
 
     struct StaticFrameLayout {
         int32_t frame_id = 0;
-        llvm::StructType* struct_ty = nullptr;
-        uint64_t max_align = 1;
+        uint64_t max_align = 8;
+        uint64_t header_size = 24; // align_up(24, max_align); parent fatptr lives at this.addr - 24
+        uint64_t body_size = 1;    // >= 1 so ShapeLayout::size > 0
+        uint64_t alloc_size = 25;  // header_size + body_size
         std::vector<StaticSlotLayout> slots;
+        SymNameMap sym_name_to_idx;
     };
 
     struct StaticSlotInfo {
@@ -100,27 +106,9 @@ private:
 
     struct ActiveStaticFrame {
         int32_t frame_id = 0;
-        llvm::Value* frame_ptr = nullptr; // ptr to %SF.<frame_id> struct
-        llvm::StructType* struct_ty = nullptr;
+        llvm::Value* frame_ptr = nullptr; // this.addr (parent fatptr at frame_ptr - 24)
         std::unordered_map<int32_t, StaticSlotInfo> slots;
         SymNameMap sym_name_to_id;
-    };
-
-    struct StaticFallthroughField {
-        int32_t sym_id = 0;
-        int32_t shape_id = 0;
-        std::string name;
-        uint64_t offset = 0;
-        uint64_t size = 0;
-        uint64_t align = 1;
-        uint8_t mutability = 0;
-    };
-
-    struct StaticFallthroughPlan {
-        bool valid = false;
-        uint64_t total_size = 0;
-        uint64_t total_align = 1;
-        std::vector<StaticFallthroughField> fields;
     };
 
     // Function-scoped lowering state (current_fn / rt_ctx_arg / out_is_break_arg
@@ -163,6 +151,7 @@ private:
     struct ConstFfiBindPtrSpec { std::string fn_slot, cc; Ast::AstShape args, ret; };
     struct ConstStructFieldRef { std::string name; uint64_t offset = 0; uint8_t mutability = 0; uint32_t child_id = 0; };
     struct ConstStructSpec { uint64_t size = 0; uint64_t align = 1; std::vector<ConstStructFieldRef> fields; };
+    struct ConstStaticFrameShapeSpec { Ast::AstShape shape; };
 
     using ConstSpec = std::variant<
         ConstRawSpec,
@@ -172,7 +161,8 @@ private:
         ConstRuntimeIntrSpec,
         ConstFfiExternSpec,
         ConstFfiBindPtrSpec,
-        ConstStructSpec>;
+        ConstStructSpec,
+        ConstStaticFrameShapeSpec>;
 
     struct ConstEntry {
         uint32_t id = 0;
@@ -251,6 +241,7 @@ private:
         uint64_t size, uint64_t align, llvm::ArrayRef<ShapeStructFieldArg> fields, const char* prefix);
     llvm::Value* lower_shape(const Ast::AstShape& s);
     uint32_t intern_const_value(const Ast::AstValue& av);
+    llvm::Value* emit_sf_shape_addr(int32_t frame_id);
     void finalize_const_table_and_emit_init();
 
     // Native LLVM intrinsic lowering (LlvmIntrinsics.cpp)
@@ -262,7 +253,6 @@ private:
     ActiveStaticFrame bind_static_frame_from_ptr(const StaticFrameLayout& layout, llvm::Value* frame_ptr);
     ActiveStaticFrame* find_active_static_frame(int32_t frame_id);
     const ActiveStaticFrame* find_active_static_frame(int32_t frame_id) const;
-    int find_active_static_frame_index(int32_t frame_id) const;
     const StaticSlotInfo* find_current_static_slot_by_name(std::string_view slot_name) const;
     llvm::Value* emit_static_place_ptr(const StaticPlace& place);
     TypedVal emit_load_static_place(const StaticPlace& place);
@@ -272,45 +262,23 @@ private:
     llvm::Value* emit_read_slot_scalar(std::string_view slot_name, llvm::Type* ty);
     llvm::Value* emit_read_slot_data_ptr(std::string_view slot_name);
     const Ast::AstValue* lookup_proto_val(int32_t proto_id) const;
-    int resolve_frame_chain_idx(const Ast::Expr* e, int stack_depth) const;
-    bool always_breaks(const Ast::Expr* e, std::unordered_set<uint64_t>& visited);
-    bool frame_has_static_slot(int32_t frame_id, int32_t sym_id) const;
-    bool frame_has_static_slot_name(int32_t frame_id, std::string_view name) const;
-    bool intrinsic_slots_valid_in_frame(const Ast::IntrinsicVal& iv, int32_t frame_id) const;
-    bool is_static_slot_field_expr(
-        const Ast::Expr* ptr_e, bool allow_subfields, const std::vector<int32_t>& frame_stack) const;
-    StaticFallthroughPlan build_fallthrough_plan(int32_t frame_id, const Ast::Expr* body) const;
-    int compute_max_parent_hops(
-        const Ast::Expr* e, int block_depth_offset, std::unordered_set<uint64_t>& visited);
-    std::optional<int32_t> infer_expr_shape_in_frames(
-        const Ast::Expr* e, const std::vector<int32_t>& frame_stack);
+    std::optional<int32_t> infer_expr_shape_in_frames(const Ast::Expr* e);
     void collect_proto_return_shapes(
         const Ast::Expr* e,
-        const std::vector<int32_t>& frame_stack,
         bool collect_normal,
         std::unordered_set<int32_t>& out_shapes,
         bool& has_unknown,
         std::unordered_set<uint64_t>& visited);
-    int32_t infer_sf_proto_sret_shape(
-        const Ast::Expr* body, const std::vector<int32_t>& frame_stack, bool is_block_body);
-    bool can_lower_static_block(
-        const Ast::Expr* block_expr,
-        const Ast::ExprPtr& body,
-        const std::vector<int32_t>& outer_frames,
-        std::unordered_set<uint64_t>& visiting_protos);
-    bool can_lower_static_block_body(
-        const Ast::Expr* e,
-        const std::vector<int32_t>& frame_stack,
-        std::unordered_set<uint64_t>& visiting_protos);
+    int32_t infer_sf_proto_sret_shape(const Ast::Expr* body, bool is_block_body);
     llvm::Function* get_or_emit_sf_proto_fn(
-        const std::vector<int32_t>& captured_frame_ids,
+        int32_t frame_id,
         const Ast::ExprPtr& body,
         int32_t sret_shape_id,
         bool is_block_body = false);
     LoweredVal emit_call_sf_proto(
         llvm::Function* sf_fn,
         int32_t sret_shape_id,
-        llvm::ArrayRef<llvm::Value*> captured_sf_ptrs,
+        llvm::Value* this_sf_ptr,
         bool propagate_break);
     std::optional<LoweredVal> emit_static_block_call(const Ast::Expr* block_expr, const Ast::ExprPtr& body);
     std::optional<LoweredVal> try_emit_static_block(
@@ -352,6 +320,7 @@ private:
     std::unordered_map<uint64_t, llvm::Function*> ast_proto_fn_cache_;
     std::unordered_map<std::string, llvm::Function*> sf_proto_fn_cache_;
     std::unordered_map<int32_t, StaticFrameLayout> sf_layout_cache_;
+    std::unordered_map<int32_t, uint32_t> sf_shape_cid_cache_;
     std::unordered_map<std::string, llvm::Function*> intrinsic_fn_cache_;
     std::unordered_map<std::string, llvm::GlobalVariable*> bytes_global_cache_;
     std::unordered_map<std::string, llvm::GlobalVariable*> cstr_global_cache_;
