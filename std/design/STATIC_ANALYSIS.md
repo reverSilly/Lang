@@ -1,6 +1,6 @@
 # Lang Core Static Analysis (`compiler/analysis/static_analysis.dl`)
 
-本文档说明 Phase 2 静态分析器的架构、EDB/IDB 关系表定义、分层（Stratification）结构与健全性保证。实现位于 `compiler/analysis/static_analysis.dl` 与 `compiler/analysis/StaticAnalysis.h/.cpp`。
+本文档说明静态分析器的架构、EDB/IDB 关系表定义、分层（Stratification）结构、统一静态帧 ABI（负偏移 `parent` 胖指针 + 编译期 `ShapeLayout`）与健全性保证。实现位于 `compiler/analysis/static_analysis.dl`、`compiler/analysis/StaticAnalysis.h/.cpp`、`compiler/backend/LlvmStaticFrame.cpp` 与 `compiler/runtime/AotBridge.h/.cpp`。
 
 ## 1. 设计原则与管线定位
 
@@ -14,12 +14,13 @@ Standalone Core AST (3 Expr / 8 AstValue / 21 Builtin)
 [Soufflé Datalog Engine]   — 构建期 `souffle -g` 编译为 C++ 嵌入 `lang_compiler`
    │
    ▼
-[AnalysisResult (C++)]     — 只读 IDB 查询表，供 `LlvmBackend` 决定静态快路径或 Hybrid 兜底
+[AnalysisResult (C++)]     — 只读 IDB 查询表 + 确定性 fallthrough 闭合计划，供 `LlvmBackend` 直接消费
 ```
 
 1. **零 Layer 1 假设**：所有规则仅面向 `CORE_SPEC.md` 冻结的 Core AST，严禁硬编码 Layer 1 语法糖或标准库符号名。
 2. **对称处理 8 种 `AstValue`**：所有编译期常量统一编号为 `ValId`，嵌套 `StructVal` 仅抽取单跳边 `struct_field(v, field_sym, child_v)`，不预先拍平，由 Datalog 规则自然递归穿透任意层数。
-3. **健全性优先（Soundness-First）**：凡无法静态证明的动态值或动态布局，一律通过 `unknown` 标记阻断优化并回退到 `lang_runtime` Hybrid 桥接，确保 AOT 与解释器语义 100% 等价。
+3. **单一判定源（Single Source of Truth）**：所有静态帧准入条件（单态调用、槽位合法性、确定性 fallthrough、always-breaks、单态父帧）全部在 Soufflé + `StaticAnalysis` 完成，`LlvmBackend` / `LlvmStaticFrame` 不再维护独立的二次 AST 遍历判定器。
+4. **健全性优先（Soundness-First）**：凡无法静态证明的动态值或动态布局，一律通过 `unknown` 标记阻断优化并回退到 `lang_runtime` Hybrid 桥接；静态帧内静态非良构 `#bind` 发射 `lang_rt_trap` 以保持死分支与解释器 100% 等价。
 
 ---
 
@@ -56,16 +57,22 @@ Standalone Core AST (3 Expr / 8 AstValue / 21 Builtin)
 | `proto_root(p, root_e)` | AST 原型 `p` 的根表达式为 `root_e` |
 | `expr_builtin(e, kind)` | `e` 是编号为 `kind` 的 `BuiltinExpr`（与 `Ast::BuiltinKind` 枚举值一致） |
 | `expr_arg(e, idx, arg_e)` | `BuiltinExpr` `e` 的第 `idx` 个参数表达式为 `arg_e` |
+| `expr_arg_count(e, cnt)` | `BuiltinExpr` `e` 的参数个数 |
 | `expr_seq_last(seq_e, last_e)` | `SequenceExpr` `seq_e` 的最后一个子表达式为 `last_e` |
+| `expr_seq_item(seq_e, idx, item_e)` | `SequenceExpr` `seq_e` 的第 `idx` 个子表达式 |
+| `expr_seq_len(seq_e, len)` | `SequenceExpr` `seq_e` 的长度 |
 | `expr_const_val(e, v)` | `ValueExpr` `e` 持有常量 `ValId` `v` |
 | `val_type_shape(v, sh)` | 常量 `v` 求值后对应的 `Runtime::Value` 静态布局 Shape 为 `sh` |
 | `val_sym(v, sym)` | 常量 `v` 是 `SymbolVal(sym)` |
 | `val_proto(v, p)` | 常量 `v` 是 `Prototype` `p` |
 | `val_shape(v, sh)` | 常量 `v` 是指向布局 `sh` 的 `ShapeVal`（即 `Pointer(Shape)`） |
+| `val_raw1(v, byte_val)` | 常量 `v` 是 1 字节 `RawBytes`（用于追踪 `#allocate`/`#allocate_val` 的常量 `mut`） |
 | `struct_field(v, field_sym, child_v)` | `StructVal` `v` 的直接子字段 `field_sym` 持有常量 `child_v`（单跳） |
+| `shape_field(sh, field_sym, child_sh)` | 复合 Shape `sh` 的直接子字段布局 |
 | `is_ast_proto(p)` | 原型 `p` 是 `AstProtoVal`（含入口 `0`） |
 | `proto_return_shape(p, sh)` | 非 AST 原型（Intrinsic / FFI）的已知返回值 Shape 为 `sh` |
-| `proto_may_escape_this(p)` | 原型 `p` 可能以黑盒方式反射或逃逸 `#this`（如 FFI / RuntimeIntrinsic） |
+| `proto_may_escape_this(p)` | 原型 `p` 可能以黑盒方式反射或操作 `ConstructingFrame`（如 FFI / RuntimeIntrinsic） |
+| `intrinsic_reads_slot(p, sym)` | 原生 Intrinsic 原型 `p` 需从当前 `#this` 帧读取的槽位符号名 |
 
 ---
 
@@ -83,43 +90,66 @@ Soufflé 要求所有否定（`!`）与聚合（`count`）必须满足**分层�
    - `#this` 产出 `ptr_frame(f, e, f)`；`#parent(x)` 沿 `frame_parent` 上溯。
    - `#field(frame_ptr, const_sym)` 产出 `ptr_slot(f, e, target_f, sym)`。
    - `#field(slot_ptr | const_val_ptr, const_sym)` 沿 `struct_field` 单跳递归产出 `ptr_const_val(f, e, child_v)`，自然支持 `iops.types.i64` 等任意深度嵌套常量结构体读取。
-3. **双轨 Shape 推导与 `#write` 形状不变性**：
-   - `expr_type_shape(f, e, sh)` 追踪表达式求值结果本身的布局（例如 `#bind` 恒为 `SH_RAW1`，`#this`/`#field`/`#block` 恒为 `SH_POINTER`）。
-   - `expr_shape_val(f, e, sh)` 追踪 `Pointer(Shape)` 值所指向的目标布局；`#shape(x)` 将 `expr_type_shape(x, sh)` 桥接为 `expr_shape_val(#shape(x), sh)`。
-   - **关键不变量**：Lang Core 规定 `#write(dst, val)` 不允许改变槽位的 Shape。因此 `#write` 会将目标槽标记为 `slot_unknown_val`（运行期值不再是单一常量），但**保留 `slot_type_shape` 不变**，确保可变循环变量（如 `bench_loop.lang` 的计数器）仍可维持静态类型与 `StaticFrame`。
-4. **逃逸与健全性传播**：
-   - 只要指向某帧或其槽位的指针被 `#break` 返回、绑定到其他帧、通过 `#write` 写出、通过 `#resume` 跨协程发送，或帧内运行了 `proto_may_escape_this` 原型，即标记 `frame_escapes(target_f)`。
-   - 所有无法静态确定值的表达式/槽位同步传播 `expr_unknown_val` / `expr_unknown_shape`，防止后续聚合误判单态。
+3. **双轨 Shape 推导、`#deref(#block)` 语义区分与 `#write` 形状不变性**：
+   - `expr_type_shape(f, e, sh)` 追踪表达式求值结果本身的布局；`expr_shape_val(f, e, sh)` 追踪 `Pointer(Shape)` 指向的目标布局；`#shape(x)` 桥接两者。
+   - **`#deref(#block)` 与 `#evaluate` 严格区分**：`#block` 在 fallthrough 时丢弃根表达式的值并闭合帧内绑定槽位（空 `{}` 即 `proto { #this }` 闭合为 `SH_UNIT`），仅 `#break(v)` 产出提前返回值（`frame_break_val` / `frame_break_shape`）。
+   - **`#write` 形状不变性**：`#write` 将目标槽标记为 `slot_unknown_val`，但保留 `slot_type_shape` 不变。
+4. **控制流可达性（最小不动点 `expr_may_fallthrough` / `proto_may_fallthrough`）**：
+   - 纯正规则计算表达式/原型是否可能正常落穿（不经 `#break` 退出）；其补集 `!proto_may_fallthrough` 在 Stratum 2 精确等价于“必 `#break`”（最大不动点，递归回边自动不落穿）。
+   - `proto_runs_in_branch(p, f)` 标记在 `#branch` 分支内执行的代码，从而检测条件 `#bind` / `#drop`（`frame_has_conditional_bind_or_drop`）。
+5. **非持有型 `#this` 与精确阻断**：
+   - 依 `CORE_SPEC.md` §4，`#this` / `#parent` 返回的胖指针不持有帧生命周期，裸 `#this` 传递、存入槽位或跨帧使用**不再**触发 `frame_escapes` 阻断；仅 `#resume` 跨协程、黑盒 `proto_may_escape_this` 与协程/运行时帧原语（`#caller`/`#in`/`#touch`/`#new`/`#destroy`/`#coro_root_frame`）阻断静态帧化。
 
-### Stratum 2：唯一常量与单态调用聚合
+### Stratum 2：唯一常量、单态调用与 `frame_always_breaks`
 
 对 Stratum 1 的结果做 `count` 聚合与 `!unknown` 过滤：
-- `expr_const_sym(e, sym)`：表达式 `e` 唯一且无 `unknown` 的常量 `Symbol`。
-- `expr_static_shape(e, sh)`：表达式 `e` 唯一且无 `unknown` 的静态布局 Shape。
-- `expr_const_shape_val(e, sh)`：表达式 `e`（含 `#shape(x)`）唯一指向的目标 Shape。
-- `monomorphic_eval(ev, p)` / `monomorphic_block(b, p)` / `monomorphic_branch(br, idx, p)`：候选目标唯一（`count = 1`）且无 `unknown` 目标的调用与分支点。
-- `expr_static_frame(e, target_f)` / `expr_static_slot(e, target_f, sym)`：静态唯一指向某帧或其固定槽位的指针表达式（驱动 1c 的直接 `alloca` 读写）。
+- `expr_const_sym(e, sym)` / `expr_const_raw1(e, b)`：唯一且无 `unknown` 的常量 `Symbol` / `Raw1`。
+- `expr_static_shape(e, sh)` / `expr_const_shape_val(e, sh)`：唯一且无 `unknown` 的静态布局 Shape / `ShapeVal`。
+- `monomorphic_eval(ev, p)` / `monomorphic_block(b, p)` / `monomorphic_branch(br, idx, p)`：单态调用与分支点。
+- `expr_static_frame(e, target_f)` / `expr_static_slot(e, target_f, sym)`：静态唯一指针目标。
+- `frame_always_breaks(f)`：`is_block_frame(f)` 且 `!proto_may_fallthrough(p, f)`。
 
-### Stratum 3 & 4：动态键检测与 `StaticFrame`
+### Stratum 3 & 4：规则下沉与 `StaticFrame`
 
-- **Stratum 3 (`frame_dynamic_field`)**：若对某帧的 `#field` 或 `#bind` 的键表达式不满足 `expr_const_sym(key_e, _)`，则标记该帧存在动态键。
-- **Stratum 3→4 (`frame_disqualified` 向上传递 & `static_frame`)**：汇总 5 类阻断条件（逃逸、动态键、动态 alloc、未知 eval、协程操作）并沿 `frame_parent(child_f, parent_f)` 向上传递（若子帧无法静态化而留在运行时 `FrameStack`，其父帧也必须留在运行时栈上以保证子帧 `#parent(#this)` 健全）；最终 `!frame_disqualified(f)` 的 `#block` 帧即为 `static_frame`，并导出 `frame_static_slot(f, sym, sh)`。
+- **Stratum 3**：判定 `frame_dynamic_field`（仅 `#bind` 动态键；`#field` 动态键可由静态帧只读 `ShapeLayout` 在运行期处理）、`frame_has_non_mono_call`、`frame_has_bad_bind`、`frame_has_bad_intrinsic`、`frame_has_bad_fallthrough`（非 always-breaks 帧存在条件 `#bind`/`#drop` 或非常量 `mut`）。
+- **Stratum 3→4 (`frame_disqualified` 向上传递 & `static_frame`)**：汇总所有阻断条件并沿 `frame_parent(child_f, parent_f)` 向上传递，产出 `static_frame(f)`、`frame_static_slot(f, sym, sh)` 与 `frame_static_parent(child_f, parent_f)`。
+- **确定性 Fallthrough 闭合计划（`StaticAnalysis.cpp`）**：对非 `frame_always_breaks` 的 `static_frame`，在主干直线路径上模拟 `#bind` / `#drop`（穿透单态 `#evaluate`），生成精确的闭合结构体字段偏移表 `StaticFallthroughPlan`。
 
 ---
 
-## 5. IDB 输出表与下游优化映射
+## 5. 统一静态帧 ABI（负偏移 `parent` 胖指针 + 编译期 `ShapeLayout`）
+
+所有 `static_frame` 在 LLVM 后端采用统一的栈帧内存布局与单参数调用约定：
+
+```text
+[ optional align pad | parent: PointerLayout (24B, align 8) ] | (this.addr)[ slot_0 @ off_0, slot_1 @ off_1, ... ]
+                                                                ▲
+                                                                └── this_sf（对齐至 max_align >= 8）
+```
+
+1. **零头部字段语义**：`this.addr` 处直接开始首个槽位（遵循 `CORE_SPEC.md` §3.1），父帧胖指针固定位于 `this.addr - 24`（`header_size = align_up(24, max_align)`，保证 `this.addr` 与 `this.addr - 24` 同时满足对齐要求）。
+2. **编译期只读 `ShapeLayout`**：每个静态帧在模块初始化 `.lang_const_init` 期间通过 `lang_rt_make_sf_shape` 注册唯一 `ShapeLayout*`（独立实例地址，绝不与普通用户结构体撞址；`size = max(1, body_size) > 0`，槽位相对偏移与栈帧字节偏移完全一致）。`ShapeArena::field_of`、`lang_rt_deref`、`lang_rt_write` 无需任何修改即可透明操作物化后的 `#this` 胖指针；`lang_rt_parent` 在 `AotBridge.cpp` 中识别已注册的静态帧 `shape_ptr` 并直接读取 `*(const PointerLayout*)(p.addr - 24)`。
+3. **单参数 `@lang_sf_proto_<N>`**：所有静态帧原型函数统一签名 `(ptr %ctx, ptr %out_is_break, [ptr %out_val], ptr %this_sf)`，彻底移除 flat display 参数展开与 `compute_max_parent_hops`。
+   - 当 `frame_static_parent(child, parent)` 单态且父帧也是 `static_frame` 时，`#parent(#this)` 直接从 `*(i64*)(this_sf - 24)` 加载父帧指针并继续走零开销静态 `GEP`。
+   - 当父帧为动态帧或多态/递归父帧时，直接从 `this_sf - 24` 装箱 24B `PointerLayout`（零 `lang_rt_parent` 调用）。
+
+---
+
+## 6. IDB 输出表与下游优化映射
 
 | IDB `.output` 关系 | 供 `LlvmBackend` 驱动的优化 |
 | :--- | :--- |
-| `static_frame(f)` + `frame_static_slot(f, sym, sh)` + `expr_static_frame/slot` | 静态帧消除（LLVM `alloca` + `SROA`/寄存器提升 + 站点直接读写） |
-| `monomorphic_eval` / `monomorphic_block` / `monomorphic_branch` | 单态 `Prototype` 去虚化、直调与内联 |
-| `expr_const_sym(e, sym)` | 常量 `#field` 静态偏移 `GEP` |
-| `expr_static_shape(e, sh)` + `expr_const_shape_val(e, sh)` | 折叠 `p_smart_bind` 与 `ops.lang` 的运行期 Shape 分发及标量去装箱 |
+| `static_frame(f)` + `frame_static_slot(f, sym, sh)` | 统一静态帧布局、`alloca` 槽位直读写与只读 `ShapeLayout` 注册 |
+| `frame_always_breaks(f)` + `StaticFallthroughPlan` | 消除不可达 fallthrough 分支或生成确定性闭合结构体 |
+| `frame_static_parent(child_f, parent_f)` | 单态静态父帧直接 `GEP` 跨帧访问（无需 flat display） |
+| `monomorphic_eval` / `monomorphic_block` / `monomorphic_branch` | 单态 `Prototype` 去虚化、直调与单参数 `@lang_sf_proto_<N>` |
+| `expr_const_sym(e, sym)` / `expr_const_raw1(e, b)` | 常量 `#field` 静态偏移 `GEP` 与常量 `mut` 折叠 |
+| `expr_static_shape(e, sh)` + `expr_const_shape_val(e, sh)` | `sret` 无装箱返回、同质 `#branch` 合并与标量去装箱 |
 
 ---
 
-## 6. 当前精度边界（0-CFA）与后续演进
+## 7. 当前精度边界（0-CFA）与后续演进
 
-首版规则为 **0-CFA（上下文不敏感）**：同一个 `Prototype` 在多处被 `#evaluate` 时，其内部表达式的结果按所在 `#block` 帧合并；若高阶函数（例如 `tests/benchmarks/bench_calls.lang` 中的 `apply_twice`）在两个调用点分别接收不同函数 `inc` 和 `dbl`，0-CFA 下其 `eval_target` 基数为 2（非单态）。
+当前分析器为 **0-CFA（上下文不敏感）**：同一个 `Prototype` 在多处被 `#evaluate` 或 `#block` 调用时，其内部槽位按所在 `#block` 帧合并；因此标准库中在多类型调用点复用的多态包装帧（如携带不同类型 `__pa` / `a` / `b` 的算术/比较 helper 或 `bench_calls.lang` 中的 `apply_twice`）在 0-CFA 下仍因槽位多 Shape 回退到动态帧。
 
-后续 Slice 2 如需拆开多态高阶 helper，只需给 `proto_runs_in`、`expr_*`、`slot_*` 增加一列调用点上下文 `ctx`（1-CFA），EDB 抽取器与下游 `AnalysisResult` 接口无需大改。
+后续引入 **1-CFA / 调用点上下文特化**（为 `proto_runs_in`、`expr_*`、`slot_*` 增加调用点上下文列 `ctx`）即可在不改动静态帧 ABI 的前提下进一步静态化剩余多态包装帧。

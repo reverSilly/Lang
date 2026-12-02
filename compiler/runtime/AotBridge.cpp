@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using namespace reverSilly::Lang;
@@ -22,6 +23,8 @@ struct LangRtCtx {
     Evaluator ev;
     std::unordered_map<const void*, uint64_t> aot_proto_cache;
     std::unordered_map<uint8_t, uint64_t> rt_intrinsic_cache;
+    std::vector<std::unique_ptr<ShapeLayout>> sf_shape_storage;
+    std::unordered_set<uint64_t> sf_shapes;
 
     LangRtCtx() : rt(), ev(rt) {}
 };
@@ -271,9 +274,29 @@ Value lang_rt_in(LangRtCtx* ctx) {
     return ctx->rt.make_pointer(ctx->rt.active_coro->in_pointer());
 }
 
+uint64_t lang_rt_make_sf_shape(LangRtCtx* ctx, uint64_t base_shape_addr) {
+    const auto* base = reinterpret_cast<const ShapeLayout*>(base_shape_addr);
+    if (!base) {
+        fatal_error("lang_rt_make_sf_shape: null base shape");
+    }
+    auto own = std::make_unique<ShapeLayout>(*base);
+    const uint64_t addr = reinterpret_cast<uint64_t>(own.get());
+    ctx->sf_shape_storage.push_back(std::move(own));
+    ctx->sf_shapes.insert(addr);
+    return addr;
+}
+
 Value lang_rt_parent(LangRtCtx* ctx, Value ptr_val) {
     expect_shape(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#parent: argument must be a Pointer");
     const auto p = read_pod<PointerLayout>(ctx, ptr_val, "lang_rt_parent");
+    if (p.addr != 0 && p.shape_ptr != 0 && ctx->sf_shapes.count(p.shape_ptr) != 0) {
+        PointerLayout parent_p{};
+        std::memcpy(
+            &parent_p,
+            reinterpret_cast<const void*>(p.addr - sizeof(PointerLayout)),
+            sizeof(PointerLayout));
+        return ctx->rt.make_pointer(parent_p);
+    }
     ConstructingFrame* target = ctx->rt.find_open_frame(p);
     return ctx->rt.make_pointer((target && target->parent) ? target->parent->frame_pointer() : PointerLayout{});
 }

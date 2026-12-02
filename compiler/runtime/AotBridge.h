@@ -51,6 +51,7 @@ uint64_t lang_rt_make_shape_struct(
     const uint64_t* sub_shapes);
 
 uint64_t lang_rt_register_aot_proto(LangRtCtx* ctx, const char* name, LangAotProtoFn fn);
+uint64_t lang_rt_make_sf_shape(LangRtCtx* ctx, uint64_t base_shape_addr);
 uint64_t lang_rt_make_runtime_intrinsic(LangRtCtx* ctx, uint8_t runtime_op_kind);
 uint64_t lang_rt_make_ffi_extern(
     LangRtCtx* ctx,

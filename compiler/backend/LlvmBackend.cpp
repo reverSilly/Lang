@@ -478,12 +478,11 @@ void HybridLowerer::emit_store_lowered_to_ptr(
                 }
             },
             [&](const StaticPlace& p) {
-                if (p.is_frame) {
-                    throw std::runtime_error("LlvmBackend: cannot store static frame reference into typed slot");
-                }
                 llvm::Value* ptr = emit_static_place_ptr(p);
                 llvm::Value* addr_i64 = builder_.CreatePtrToInt(ptr, i64_ty_);
-                llvm::Value* target_sh = emit_runtime_shape_addr(p.target_shape_id);
+                llvm::Value* target_sh = p.is_frame
+                    ? emit_sf_shape_addr(p.frame_id)
+                    : emit_runtime_shape_addr(p.target_shape_id);
                 builder_.CreateStore(addr_i64, dst_ptr);
                 builder_.CreateStore(
                     target_sh,
@@ -532,13 +531,12 @@ llvm::Value* HybridLowerer::materialize_dyn(const LoweredVal& val) {
                 return emit_push_bytes(sh_addr, t.ptr, sh->size, align);
             },
             [&](const StaticPlace& p) -> llvm::Value* {
-                if (p.is_frame) {
-                    throw std::runtime_error("LlvmBackend: cannot materialize static frame reference as dynamic pointer");
-                }
                 ++fn_ctx_.scratch_ops_counter;
                 llvm::Value* ptr = emit_static_place_ptr(p);
                 llvm::Value* addr_i64 = builder_.CreatePtrToInt(ptr, i64_ty_);
-                llvm::Value* target_sh = emit_runtime_shape_addr(p.target_shape_id);
+                llvm::Value* target_sh = p.is_frame
+                    ? emit_sf_shape_addr(p.frame_id)
+                    : emit_runtime_shape_addr(p.target_shape_id);
                 llvm::Value* off = builder_.CreateCall(
                     rt_fn("lang_rt_scratch_alloc", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
                     {rt_ctx_arg(), llvm::ConstantInt::get(i64_ty_, 24), llvm::ConstantInt::get(i64_ty_, 8)});
@@ -655,22 +653,28 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
     // Static-frame native lowering for frame/slot/field/bind primitives.
     if (!fn_ctx_.active_static_frames.empty()) {
         if (b.kind == K::This) {
-            return StaticPlace{fn_ctx_.active_static_frames.back().frame_id, 0, 0, 0, 1, /*is_frame=*/true};
+            const auto& cur = fn_ctx_.active_static_frames.back();
+            return StaticPlace{cur.frame_id, 0, 0, 0, 1, /*is_frame=*/true, /*is_subfield=*/false, cur.frame_ptr};
         }
         if (b.kind == K::Parent) {
             auto base = lower_expr(b.args[0]);
             if (!base) return std::nullopt;
             if (const auto* sp = std::get_if<StaticPlace>(&*base); sp && sp->is_frame) {
-                int idx = find_active_static_frame_index(sp->frame_id);
-                if (idx > 0) {
-                    return StaticPlace{
-                        fn_ctx_.active_static_frames[static_cast<size_t>(idx - 1)].frame_id,
-                        0, 0, 0, 1, /*is_frame=*/true};
+                llvm::Value* base_ptr = emit_static_place_ptr(*sp);
+                llvm::Value* parent_hdr = builder_.CreateInBoundsGEP(
+                    i8_ty_, base_ptr, llvm::ConstantInt::getSigned(i64_ty_, -24), "sf.parent.hdr");
+                if (auto pit = analysis_.frame_static_parents.find(sp->frame_id);
+                    pit != analysis_.frame_static_parents.end() &&
+                    pit->second > 0 &&
+                    analysis_.static_frames.count(pit->second) != 0) {
+                    llvm::Value* p_addr = builder_.CreateLoad(i64_ty_, parent_hdr, "sf.parent.addr");
+                    llvm::Value* p_ptr = builder_.CreateIntToPtr(p_addr, ptr_ty_, "sf.parent.ptr");
+                    return StaticPlace{pit->second, 0, 0, 0, 1, /*is_frame=*/true, /*is_subfield=*/false, p_ptr};
                 }
-                if (idx == 0) {
-                    ++fn_ctx_.scratch_ops_counter;
-                    return DynVal{builder_.CreateCall(rt_fn("lang_rt_this", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg()})};
-                }
+                ++fn_ctx_.scratch_ops_counter;
+                llvm::Value* ptr_sh = builder_.CreateCall(
+                    rt_fn("lang_rt_shape_pointer", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
+                return DynVal{emit_push_bytes(ptr_sh, parent_hdr, 24, 8)};
             }
             ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
@@ -752,6 +756,14 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
                     }
                 }
             }
+            // Statically ill-formed #bind in a static frame (e.g. non-allocate pointer):
+            // evaluate arguments for side effects/breaks, then trap (preserving dead-branch equivalence).
+            if (!lower_expr(b.args[0])) return std::nullopt;
+            if (!lower_expr(b.args[1])) return std::nullopt;
+            llvm::Value* msg_ptr = emit_cstr_global("#bind: invalid pointer in static frame", ".trap");
+            builder_.CreateCall(rt_fn("lang_rt_trap", void_ty_, {ptr_ty_}), {msg_ptr});
+            builder_.CreateUnreachable();
+            return std::nullopt;
         }
     }
 
@@ -793,7 +805,7 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
         auto ptr_val = lower_expr(b.args[0]);
         if (!ptr_val) return std::nullopt;
         if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val);
-            sp && !sp->is_frame && sp->byte_offset == 0) {
+            sp && !sp->is_frame && !sp->is_subfield) {
             return ConstAstVal{&unit_ast_val_};
         }
         builder_.CreateCall(

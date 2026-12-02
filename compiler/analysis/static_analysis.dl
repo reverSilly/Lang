@@ -62,6 +62,15 @@
 .decl expr_seq_last(seq_e: number, last_e: number)
 .input expr_seq_last
 
+.decl expr_seq_item(seq_e: number, idx: number, item_e: number)
+.input expr_seq_item
+
+.decl expr_seq_len(seq_e: number, len: number)
+.input expr_seq_len
+
+.decl expr_arg_count(e: number, cnt: number)
+.input expr_arg_count
+
 // Unified AstValue facts (symmetric across all 8 AstValue variants)
 .decl expr_const_val(e: number, v: number)
 .input expr_const_val
@@ -77,6 +86,9 @@
 
 .decl val_shape(v: number, sh: number)
 .input val_shape
+
+.decl val_raw1(v: number, byte_val: number)
+.input val_raw1
 
 // Single-hop StructVal constant field edges (recursive in Datalog, no flattening)
 .decl struct_field(v: number, field_sym: number, child_v: number)
@@ -94,6 +106,9 @@
 
 .decl proto_may_escape_this(p: number)
 .input proto_may_escape_this
+
+.decl intrinsic_reads_slot(p: number, sym: number)
+.input intrinsic_reads_slot
 
 // ============================================================================
 // Stratum 1: Positive Mutual Fixed-Point (Call Graph, Frames, Values, Shapes)
@@ -609,22 +624,80 @@ expr_type_shape(f, e, field_sh) :-
     expr_arg(e, 0, ptr_e),
     ptr_field_shape(f, ptr_e, field_sh).
 
-// #deref(#block(p, _)): if p breaks with a known shape/val, propagate it; otherwise unknown
+// Frame-level #break(val_e) results (distinct from proto normal exit; #block discards root expr on fallthrough!)
+.decl frame_break_val(f: number, v: number)
+.decl frame_break_shape(f: number, sh: number)
+.decl frame_break_unknown_val(f: number)
+.decl frame_break_unknown_shape(f: number)
+
+frame_break_val(f, v) :-
+    proto_runs_in(p, f),
+    in_proto(brk, p),
+    expr_builtin(brk, K_BREAK),
+    expr_arg(brk, 0, val_e),
+    expr_val(f, val_e, v).
+
+frame_break_shape(f, sh) :-
+    proto_runs_in(p, f),
+    in_proto(brk, p),
+    expr_builtin(brk, K_BREAK),
+    expr_arg(brk, 0, val_e),
+    expr_type_shape(f, val_e, sh).
+
+frame_break_unknown_val(f) :-
+    proto_runs_in(p, f),
+    in_proto(brk, p),
+    expr_builtin(brk, K_BREAK),
+    expr_arg(brk, 0, val_e),
+    expr_unknown_val(f, val_e).
+
+frame_break_unknown_shape(f) :-
+    proto_runs_in(p, f),
+    in_proto(brk, p),
+    expr_builtin(brk, K_BREAK),
+    expr_arg(brk, 0, val_e),
+    expr_unknown_shape(f, val_e).
+
+// Pure EDB predicate: proto whose root is trivially empty/unit-fallthrough (no #bind, e.g. `{}` = `proto { #this }`)
+.decl proto_is_trivial_unit_fallthrough(p: number)
+proto_is_trivial_unit_fallthrough(p) :-
+    is_ast_proto(p),
+    proto_root(p, r),
+    expr_builtin(r, K_THIS).
+proto_is_trivial_unit_fallthrough(p) :-
+    is_ast_proto(p),
+    proto_root(p, r),
+    expr_seq_len(r, 0).
+proto_is_trivial_unit_fallthrough(p) :-
+    is_ast_proto(p),
+    proto_root(p, r),
+    expr_const_val(r, _).
+
+// #deref(#block(p, _)):
+//   - On #break(v): yields frame_break_val / frame_break_shape.
+//   - On fallthrough: yields SH_UNIT for trivial unit blocks (e.g. `{}`), otherwise a closed struct (unknown shape).
 expr_val(f, e, v) :-
     in_proto(e, p), proto_runs_in(p, f),
     expr_builtin(e, K_DEREF),
     expr_arg(e, 0, blk_e),
     expr_builtin(blk_e, K_BLOCK),
-    block_target(blk_e, callee_p),
-    proto_result_val(callee_p, blk_e, v).
+    frame_break_val(blk_e, v).
 
 expr_type_shape(f, e, sh) :-
     in_proto(e, p), proto_runs_in(p, f),
     expr_builtin(e, K_DEREF),
     expr_arg(e, 0, blk_e),
     expr_builtin(blk_e, K_BLOCK),
+    frame_break_shape(blk_e, sh).
+
+expr_type_shape(f, e, SH_UNIT) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, blk_e),
+    expr_builtin(blk_e, K_BLOCK),
     block_target(blk_e, callee_p),
-    proto_result_shape(callee_p, blk_e, sh).
+    proto_may_fallthrough(callee_p, blk_e),
+    proto_is_trivial_unit_fallthrough(callee_p).
 
 expr_unknown_val(f, e) :-
     in_proto(e, p), proto_runs_in(p, f),
@@ -638,8 +711,15 @@ expr_unknown_val(f, e) :-
     expr_builtin(e, K_DEREF),
     expr_arg(e, 0, blk_e),
     expr_builtin(blk_e, K_BLOCK),
+    frame_break_unknown_val(blk_e).
+
+expr_unknown_val(f, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, blk_e),
+    expr_builtin(blk_e, K_BLOCK),
     block_target(blk_e, callee_p),
-    proto_result_unknown_val(callee_p, blk_e).
+    proto_may_fallthrough(callee_p, blk_e).
 
 expr_unknown_shape(f, e) :-
     in_proto(e, p), proto_runs_in(p, f),
@@ -653,8 +733,16 @@ expr_unknown_shape(f, e) :-
     expr_builtin(e, K_DEREF),
     expr_arg(e, 0, blk_e),
     expr_builtin(blk_e, K_BLOCK),
+    frame_break_unknown_shape(blk_e).
+
+expr_unknown_shape(f, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, K_DEREF),
+    expr_arg(e, 0, blk_e),
+    expr_builtin(blk_e, K_BLOCK),
     block_target(blk_e, callee_p),
-    proto_result_unknown_shape(callee_p, blk_e).
+    proto_may_fallthrough(callee_p, blk_e),
+    !proto_is_trivial_unit_fallthrough(callee_p).
 
 // #deref(#in) is always runtime-unknown
 expr_unknown_val(f, e),
@@ -801,54 +889,155 @@ expr_unknown_shape(f, br) :-
     proto_result_unknown_shape(callee_p, f).
 
 // ----------------------------------------------------------------------------
-// 1.6 Frame Escape & Disqualifier Rules
+// 1.6 Control-Flow Fallthrough, Branch Scoping & Frame Disqualifiers (Stratum 1)
 // ----------------------------------------------------------------------------
-// A frame pointer or slot pointer of target_f escapes if:
-// Helper: any expression pointing to frame target_f or one of its slots
+// Positive least-fixpoint `expr_may_fallthrough(f, e)`:
+// `!expr_may_fallthrough` in Stratum 2 is the exact greatest fixpoint of `always_breaks`.
+.decl expr_may_fallthrough(f: number, e: number)
+.decl seq_falls_through_after(f: number, seq_e: number, idx: number)
+.decl builtin_args_fallthrough_after(f: number, e: number, idx: number)
+.decl proto_may_fallthrough(p: number, f: number)
+
+expr_may_fallthrough(f, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_const_val(e, _).
+
+expr_may_fallthrough(f, seq) :-
+    in_proto(seq, p), proto_runs_in(p, f),
+    expr_seq_len(seq, 0).
+
+seq_falls_through_after(f, seq, 0) :-
+    in_proto(seq, p), proto_runs_in(p, f),
+    expr_seq_item(seq, 0, item),
+    expr_may_fallthrough(f, item).
+
+seq_falls_through_after(f, seq, idx) :-
+    seq_falls_through_after(f, seq, idx - 1),
+    expr_seq_item(seq, idx, item),
+    expr_may_fallthrough(f, item).
+
+expr_may_fallthrough(f, seq) :-
+    expr_seq_len(seq, n), n > 0,
+    seq_falls_through_after(f, seq, n - 1).
+
+builtin_args_fallthrough_after(f, e, 0) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, k), k != K_BREAK,
+    expr_arg(e, 0, a0),
+    expr_may_fallthrough(f, a0).
+
+builtin_args_fallthrough_after(f, e, idx) :-
+    builtin_args_fallthrough_after(f, e, idx - 1),
+    expr_arg(e, idx, ai),
+    expr_may_fallthrough(f, ai).
+
+// Non-control-flow builtins fall through iff all their arguments fall through.
+expr_may_fallthrough(f, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, k),
+    k != K_BREAK, k != K_EVALUATE, k != K_BRANCH,
+    expr_arg_count(e, 0).
+
+expr_may_fallthrough(f, e) :-
+    in_proto(e, p), proto_runs_in(p, f),
+    expr_builtin(e, k),
+    k != K_BREAK, k != K_EVALUATE, k != K_BRANCH,
+    expr_arg_count(e, n), n > 0,
+    builtin_args_fallthrough_after(f, e, n - 1).
+
+// #evaluate falls through iff arg0 falls through and target may fall through.
+expr_may_fallthrough(f, ev) :-
+    in_proto(ev, p), proto_runs_in(p, f),
+    expr_builtin(ev, K_EVALUATE),
+    builtin_args_fallthrough_after(f, ev, 0),
+    eval_has_unknown(ev).
+
+expr_may_fallthrough(f, ev) :-
+    in_proto(ev, p), proto_runs_in(p, f),
+    expr_builtin(ev, K_EVALUATE),
+    builtin_args_fallthrough_after(f, ev, 0),
+    eval_target(ev, callee_p),
+    proto_may_fallthrough(callee_p, f).
+
+// #branch falls through iff cond falls through and at least one arm may fall through.
+expr_may_fallthrough(f, br) :-
+    in_proto(br, p), proto_runs_in(p, f),
+    expr_builtin(br, K_BRANCH),
+    builtin_args_fallthrough_after(f, br, 0),
+    branch_has_unknown(br, _).
+
+expr_may_fallthrough(f, br) :-
+    in_proto(br, p), proto_runs_in(p, f),
+    expr_builtin(br, K_BRANCH),
+    builtin_args_fallthrough_after(f, br, 0),
+    branch_target(br, idx, callee_p),
+    expr_arg(br, idx, arm_e),
+    expr_may_fallthrough(f, arm_e),
+    proto_may_fallthrough(callee_p, f).
+
+// Proto fallthrough: AST proto falls through iff its root falls through;
+// non-AST proto (Intrinsic / FFI) always falls through.
+proto_may_fallthrough(p, f) :-
+    proto_runs_in(p, f),
+    is_ast_proto(p),
+    proto_root(p, r),
+    expr_may_fallthrough(f, r).
+
+proto_may_fallthrough(p, f) :-
+    proto_runs_in(p, f),
+    proto_return_shape(p, _).
+
+// Track prototypes executing conditionally inside a #branch arm of frame f.
+.decl proto_runs_in_branch(p: number, f: number)
+proto_runs_in_branch(callee_p, f) :-
+    in_proto(br, caller_p), proto_runs_in(caller_p, f),
+    expr_builtin(br, K_BRANCH),
+    branch_target(br, _, callee_p).
+
+proto_runs_in_branch(callee_p, f) :-
+    proto_runs_in_branch(caller_p, f),
+    in_proto(ev, caller_p),
+    expr_builtin(ev, K_EVALUATE),
+    eval_target(ev, callee_p).
+
+proto_runs_in_branch(callee_p, f) :-
+    proto_runs_in_branch(caller_p, f),
+    in_proto(br, caller_p),
+    expr_builtin(br, K_BRANCH),
+    branch_target(br, _, callee_p).
+
+.decl frame_has_conditional_bind_or_drop(f: number)
+frame_has_conditional_bind_or_drop(f) :-
+    proto_runs_in_branch(p, f),
+    in_proto(e, p),
+    expr_builtin(e, k),
+    (k = K_BIND ; k = K_DROP).
+
+// Frame escape & unsupported primitive checks (CORE_SPEC.md §4: #this/#parent fatptrs
+// are non-owning and do not extend #block lifetime; only coroutine boundaries and
+// FFI/RuntimeIntrinsic prototypes require ConstructingFrame).
 .decl ptr_into_frame(f: number, e: number, target_f: number)
 ptr_into_frame(f, e, target_f) :- ptr_frame(f, e, target_f).
 ptr_into_frame(f, e, target_f) :- ptr_slot(f, e, target_f, _).
 
-// (a) returned via #break(ptr)
-frame_escapes(target_f) :-
-    in_proto(brk, p), proto_runs_in(p, f),
-    expr_builtin(brk, K_BREAK),
-    expr_arg(brk, 0, val_e),
-    ptr_into_frame(f, val_e, target_f).
-
-// (b) stored into a slot of a DIFFERENT frame via #bind(_, #allocate_val(ptr, _))
-frame_escapes(target_f) :-
-    in_proto(b, p), proto_runs_in(p, f),
-    expr_builtin(b, K_BIND),
-    expr_arg(b, 1, ptr_e), ptr_alloc_val(f, ptr_e, alloc_e),
-    expr_arg(alloc_e, 0, val_e),
-    ptr_into_frame(f, val_e, target_f),
-    target_f != f.
-
-// (c) written via #write(_, ptr)
-frame_escapes(target_f) :-
-    in_proto(w, p), proto_runs_in(p, f),
-    expr_builtin(w, K_WRITE),
-    expr_arg(w, 1, val_e),
-    ptr_into_frame(f, val_e, target_f).
-
-// (d) sent across a coroutine boundary via #resume(_, ptr)
+// (a) sent across a coroutine boundary via #resume(_, ptr)
 frame_escapes(target_f) :-
     in_proto(r, p), proto_runs_in(p, f),
     expr_builtin(r, K_RESUME),
     expr_arg(r, 1, val_e),
     ptr_into_frame(f, val_e, target_f).
 
-// (e) a prototype that may inspect/escape #this (e.g. FFI / runtime intrinsic) runs in f
+// (b) a prototype that inspects ConstructingFrame directly (FFI / RuntimeIntrinsic) runs in f
 frame_escapes(f) :-
     proto_runs_in(p, f),
     proto_may_escape_this(p).
 
-// (f) coroutine creation or root-frame reflection inside f
+// (c) unsupported primitives inside f (coroutines, #caller, #in, #destroy, #touch)
 frame_has_coro_or_unknown_write(f) :-
     in_proto(e, p), proto_runs_in(p, f),
     expr_builtin(e, k),
-    (k = K_NEW ; k = K_CORO_ROOT_FRAME ; k = K_RESUME).
+    (k = K_NEW ; k = K_CORO_ROOT_FRAME ; k = K_RESUME ;
+     k = K_CALLER ; k = K_IN ; k = K_DESTROY ; k = K_TOUCH).
 
 // ============================================================================
 // Stratum 2+: Stratified Negations, Aggregations, and Public IDB Outputs
@@ -859,6 +1048,11 @@ frame_has_coro_or_unknown_write(f) :-
 expr_sym_any(e, sym) :-
     expr_val(_, e, v),
     val_sym(v, sym).
+
+.decl expr_raw1_any(e: number, b: number)
+expr_raw1_any(e, b) :-
+    expr_val(_, e, v),
+    val_raw1(v, b).
 
 .decl expr_has_unknown_val_any(e: number)
 expr_has_unknown_val_any(e) :- expr_unknown_val(_, e).
@@ -872,7 +1066,7 @@ expr_type_shape_any(e, sh) :- expr_type_shape(_, e, sh).
 .decl expr_shape_val_any(e: number, sh: number)
 expr_shape_val_any(e, sh) :- expr_shape_val(_, e, sh).
 
-// 1. Unique constant Symbol expressions
+// 1. Unique constant Symbol & Raw1 expressions
 .decl expr_sym_count(e: number, c: number)
 expr_sym_count(e, c) :-
     expr_sym_any(e, _),
@@ -883,6 +1077,18 @@ expr_sym_count(e, c) :-
 expr_const_sym(e, sym) :-
     expr_sym_any(e, sym),
     expr_sym_count(e, 1),
+    !expr_has_unknown_val_any(e).
+
+.decl expr_raw1_count(e: number, c: number)
+expr_raw1_count(e, c) :-
+    expr_raw1_any(e, _),
+    c = count : { expr_raw1_any(e, _) }.
+
+.decl expr_const_raw1(e: number, b: number)
+.output expr_const_raw1
+expr_const_raw1(e, b) :-
+    expr_raw1_any(e, b),
+    expr_raw1_count(e, 1),
     !expr_has_unknown_val_any(e).
 
 // 2. Unique static layout Shape of expression results
@@ -991,31 +1197,123 @@ expr_static_slot(e, tf, sym) :-
     expr_slot_count(e, 1),
     !expr_has_non_slot_ptr(e).
 
-// 6. Dynamic key detection (Stratum 3: depends on !expr_const_sym from Stratum 2)
-.decl frame_dynamic_field(f: number)
-frame_dynamic_field(target_f) :-
-    in_proto(fe, p), proto_runs_in(p, f),
-    expr_builtin(fe, K_FIELD),
-    expr_arg(fe, 0, base),
-    expr_arg(fe, 1, key_e),
-    ptr_frame(f, base, target_f),
-    !expr_const_sym(key_e, _).
+// 6. Per-slot unique static shape & frame-level always-breaks (Stratum 2->3)
+.decl slot_shape_count(f: number, sym: number, c: number)
+slot_shape_count(f, sym, c) :-
+    slot_type_shape(f, sym, _),
+    c = count : { slot_type_shape(f, sym, _) }.
 
+.decl frame_slot_unique_shape(f: number, sym: number, sh: number)
+frame_slot_unique_shape(f, sym, sh) :-
+    frame_has_slot(f, sym),
+    slot_type_shape(f, sym, sh),
+    slot_shape_count(f, sym, 1),
+    !slot_unknown_shape(f, sym).
+
+.decl frame_always_breaks(f: number)
+.output frame_always_breaks
+frame_always_breaks(f) :-
+    is_block_frame(f),
+    monomorphic_block(f, p),
+    !proto_may_fallthrough(p, f).
+
+// 7. Sunk can_lower_static_block checks (Stratum 3)
+.decl frame_dynamic_field(f: number)
 frame_dynamic_field(f) :-
     in_proto(be, p), proto_runs_in(p, f),
     expr_builtin(be, K_BIND),
     expr_arg(be, 0, key_e),
     !expr_const_sym(key_e, _).
 
-// 7. StaticFrame eligibility (Stratum 3->4: transitive disqualification up frame_parent)
-// If a child frame is disqualified (must live on Runtime FrameStack), its parent frame
-// must also remain on Runtime FrameStack so child `#parent(#this)` traversal remains sound.
+.decl frame_has_non_mono_call(f: number)
+frame_has_non_mono_call(f) :-
+    in_proto(ev, p), proto_runs_in(p, f),
+    expr_builtin(ev, K_EVALUATE),
+    !monomorphic_eval(ev, _).
+
+frame_has_non_mono_call(f) :-
+    in_proto(br, p), proto_runs_in(p, f),
+    expr_builtin(br, K_BRANCH),
+    (idx = 1 ; idx = 2),
+    !monomorphic_branch(br, idx, _).
+
+frame_has_non_mono_call(f) :-
+    in_proto(b, p), proto_runs_in(p, f),
+    expr_builtin(b, K_BLOCK),
+    !monomorphic_block(b, _).
+
+frame_has_non_mono_call(f) :-
+    in_proto(b, p), proto_runs_in(p, f),
+    expr_builtin(b, K_BLOCK),
+    monomorphic_block(b, bp),
+    !is_ast_proto(bp).
+
+.decl frame_has_bad_bind(f: number)
+frame_has_bad_bind(f) :-
+    in_proto(be, p), proto_runs_in(p, f),
+    expr_builtin(be, K_BIND),
+    expr_arg(be, 0, sym_e),
+    expr_const_sym(sym_e, sym),
+    !frame_slot_unique_shape(f, sym, _).
+
+frame_has_bad_bind(f) :-
+    in_proto(be, p), proto_runs_in(p, f),
+    expr_builtin(be, K_BIND),
+    expr_arg(be, 1, ptr_e),
+    expr_builtin(ptr_e, k),
+    k != K_ALLOCATE_VAL, k != K_ALLOCATE.
+
+frame_has_bad_bind(f) :-
+    in_proto(be, p), proto_runs_in(p, f),
+    expr_builtin(be, K_BIND),
+    expr_arg(be, 1, ptr_e),
+    !expr_builtin(ptr_e, _).
+
+.decl frame_has_bad_intrinsic(f: number)
+frame_has_bad_intrinsic(f) :-
+    proto_runs_in(p, f),
+    intrinsic_reads_slot(p, sym),
+    !frame_slot_unique_shape(f, sym, _).
+
+// Fallthrough closure requires deterministic binds/drops & constant mutability when !frame_always_breaks.
+.decl frame_has_non_const_bind_mut(f: number)
+frame_has_non_const_bind_mut(f) :-
+    in_proto(be, p), proto_runs_in(p, f),
+    expr_builtin(be, K_BIND),
+    expr_arg(be, 1, alloc_e),
+    expr_builtin(alloc_e, k), (k = K_ALLOCATE_VAL ; k = K_ALLOCATE),
+    expr_arg(alloc_e, 1, mut_e),
+    !expr_const_raw1(mut_e, _).
+
+.decl frame_has_bad_fallthrough(f: number)
+frame_has_bad_fallthrough(f) :-
+    is_block_frame(f),
+    !frame_always_breaks(f),
+    frame_has_conditional_bind_or_drop(f).
+
+frame_has_bad_fallthrough(f) :-
+    is_block_frame(f),
+    !frame_always_breaks(f),
+    frame_has_non_const_bind_mut(f).
+
+// 8. StaticFrame eligibility (Stratum 3->4: transitive disqualification up frame_parent)
 .decl frame_disqualified(f: number)
 frame_disqualified(f) :- frame_escapes(f).
 frame_disqualified(f) :- frame_dynamic_field(f).
 frame_disqualified(f) :- frame_dynamic_alloc(f).
 frame_disqualified(f) :- frame_unknown_eval(f).
 frame_disqualified(f) :- frame_has_coro_or_unknown_write(f).
+frame_disqualified(f) :- frame_has_non_mono_call(f).
+frame_disqualified(f) :- frame_has_bad_bind(f).
+frame_disqualified(f) :- frame_has_bad_intrinsic(f).
+frame_disqualified(f) :- frame_has_bad_fallthrough(f).
+frame_disqualified(f) :-
+    is_block_frame(f),
+    !monomorphic_block(f, _).
+frame_disqualified(f) :-
+    is_block_frame(f),
+    monomorphic_block(f, bp),
+    !is_ast_proto(bp).
 frame_disqualified(parent_f) :-
     frame_disqualified(child_f),
     frame_parent(child_f, parent_f).
@@ -1026,17 +1324,22 @@ static_frame(f) :-
     is_block_frame(f),
     !frame_disqualified(f).
 
-// 7. Static slot shapes for StaticFrames
-.decl slot_shape_count(f: number, sym: number, c: number)
-slot_shape_count(f, sym, c) :-
-    slot_type_shape(f, sym, _),
-    c = count : { slot_type_shape(f, sym, _) }.
-
+// 9. Static slot shapes for StaticFrames
 .decl frame_static_slot(f: number, sym: number, sh: number)
 .output frame_static_slot
 frame_static_slot(f, sym, sh) :-
     static_frame(f),
-    frame_has_slot(f, sym),
-    slot_type_shape(f, sym, sh),
-    slot_shape_count(f, sym, 1),
-    !slot_unknown_shape(f, sym).
+    frame_slot_unique_shape(f, sym, sh).
+
+// 10. Monomorphic parent frame for StaticFrames (used for direct GEP vs parent fatptr lookup)
+.decl frame_parent_count(f: number, c: number)
+frame_parent_count(f, c) :-
+    frame_parent(f, _),
+    c = count : { frame_parent(f, _) }.
+
+.decl frame_static_parent(child_f: number, parent_f: number)
+.output frame_static_parent
+frame_static_parent(child_f, parent_f) :-
+    static_frame(child_f),
+    frame_parent(child_f, parent_f),
+    frame_parent_count(child_f, 1).
