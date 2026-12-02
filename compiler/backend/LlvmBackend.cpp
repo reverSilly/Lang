@@ -348,15 +348,20 @@ llvm::Value* HybridLowerer::emit_runtime_shape_addr(int32_t shape_id) {
     if (llvm::Value* builtin_sh = emit_builtin_shape_addr(shape_id)) {
         return builtin_sh;
     }
-    const Ast::AstShape* sh = analysis_.shape_layout(shape_id);
-    if (!sh) {
-        throw std::runtime_error("LlvmBackend: unknown ShapeId " + std::to_string(shape_id));
+    uint32_t cid = 0;
+    if (auto it = runtime_shape_cid_cache_.find(shape_id); it != runtime_shape_cid_cache_.end()) {
+        cid = it->second;
+    } else {
+        const Ast::AstShape* sh = analysis_.shape_layout(shape_id);
+        if (!sh) {
+            throw std::runtime_error("LlvmBackend: unknown ShapeId " + std::to_string(shape_id));
+        }
+        cid = register_const_entry(0, 0, 1, false, nullptr, ConstStaticFrameShapeSpec{*sh});
+        runtime_shape_cid_cache_.emplace(shape_id, cid);
     }
-    uint32_t cid = intern_const_value(Ast::AstValue(Ast::ShapeVal{*sh}));
-    const ConstEntry& e = const_entries_[cid];
-    llvm::Value* sh_slot = builder_.CreateInBoundsGEP(
-        i8_ty_, const_data_gv_, llvm::ConstantInt::get(i64_ty_, e.data_off));
-    return builder_.CreateLoad(i64_ty_, sh_slot, "sh.cached");
+    llvm::Value* sh_ptr = builder_.CreateInBoundsGEP(
+        i64_ty_, const_shapes_gv_, llvm::ConstantInt::get(i64_ty_, cid));
+    return builder_.CreateLoad(i64_ty_, sh_ptr, "sh.cached");
 }
 
 llvm::Value* HybridLowerer::emit_read_i8(const LoweredVal& lv) {
