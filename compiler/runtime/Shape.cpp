@@ -211,19 +211,6 @@ uint64_t ShapeArena::intern_struct_auto(const std::vector<FieldSpec>& specs) {
     return intern_struct(entries, total_size, max_align);
 }
 
-PointerLayout ShapeArena::field_of(const PointerLayout& ptr, SymbolId sym) const noexcept {
-    if (ptr.shape_ptr == 0) {
-        return PointerLayout{};
-    }
-    const auto* s = reinterpret_cast<const ShapeLayout*>(ptr.shape_ptr);
-    const FieldEntry* fe = s->fields.find(sym);
-    if (!fe) {
-        return PointerLayout{};
-    }
-    uint8_t eff_mut = (ptr.mutability && fe->mutability()) ? 1 : 0;
-    return PointerLayout{ptr.addr + fe->offset(), fe->sub_shape_addr(), eff_mut};
-}
-
 void ShapeArena::bootstrap(SymbolPool& syms) {
     // Register builtin field symbol names in SymbolPool's cold-path reverse table.
     constexpr std::string_view kBuiltinNames[] = {

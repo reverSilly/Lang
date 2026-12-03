@@ -95,6 +95,14 @@ public:
     Value make_raw_bytes(std::string_view data);
     Value make_raw_bytes(const void* data, uint64_t len);
 
+    // Shared runtime intrinsic helpers (used by both Evaluator and AotBridge).
+    PointerLayout intern_shape(const ShapeLayout& sl);
+    uint8_t symbol_byte_at(SymbolId sym, uint64_t idx) const;
+    SymbolId symbol_intern_bytes(Value v);
+    uint8_t bytes_at(Value v, uint64_t idx) const;
+    Value bytes_slice(Value v, uint64_t start, uint64_t len);
+    Value bytes_concat(Value lhs, Value rhs);
+
     // Unified single-path #field: zero open-frame special cases.
     PointerLayout field(const PointerLayout& ptr, SymbolId sym) const noexcept;
     Value deref(const PointerLayout& ptr);

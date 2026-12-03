@@ -1,7 +1,9 @@
 #include "Runtime.h"
+#include "PureOps.h"
 
 #include <cstring>
 #include <stdexcept>
+#include <vector>
 
 namespace reverSilly::Lang::Runtime {
 
@@ -40,6 +42,102 @@ Value RuntimeContext::make_raw_bytes(const void* data, uint64_t len) {
     }
     uint64_t off = scratch().push(data, len, 1);
     return Value{leaf, off};
+}
+
+namespace {
+const ShapeLayout* require_raw_bytes_leaf(const RuntimeContext& rt, Value v, const char* err_prefix) {
+    const ShapeLayout* sl = v.shape();
+    if (!sl || !sl->is_leaf() || sl->align != 1) {
+        throw std::runtime_error(
+            std::string(err_prefix) + " (align = 1, got " + rt.describe_shape(v.shape_addr) + ")");
+    }
+    return sl;
+}
+} // namespace
+
+PointerLayout RuntimeContext::intern_shape(const ShapeLayout& sl) {
+    if (sl.align == 0 || (sl.align & (sl.align - 1)) != 0) {
+        throw std::runtime_error("shapes.intern_shape: align must be a positive power of two");
+    }
+    if (sl.fields.count == 0) {
+        return PointerLayout{shapes.intern_leaf(sl.size, sl.align), shapes.shape_meta, 0};
+    }
+    if (sl.fields.entries_ptr == 0) {
+        throw std::runtime_error("shapes.intern_shape: null entries_ptr for non-empty FieldMap");
+    }
+    const FieldEntry* arr = sl.fields.entries_begin();
+    std::vector<FieldEntry> entries;
+    entries.reserve(sl.fields.count);
+    for (uint32_t i = 0; i < sl.fields.count; ++i) {
+        const FieldEntry& fe = arr[i];
+        if (fe.sym == 0) {
+            throw std::runtime_error("shapes.intern_shape: field entry must have non-null symbol");
+        }
+        if (fe.slot_state() != SlotState::Live) {
+            throw std::runtime_error("shapes.intern_shape: field entry must be Live");
+        }
+        uint64_t sub_addr = fe.sub_shape_addr();
+        if (sub_addr == 0 || !shapes.owns(sub_addr)) {
+            throw std::runtime_error("shapes.intern_shape: sub-shape must be owned by ShapeArena");
+        }
+        const auto* sub = reinterpret_cast<const ShapeLayout*>(sub_addr);
+        if (fe.offset() > sl.size || sub->size > sl.size - fe.offset()) {
+            throw std::runtime_error("shapes.intern_shape: field exceeds shape size");
+        }
+        entries.push_back(fe);
+    }
+    return PointerLayout{shapes.intern_struct(entries, sl.size, sl.align), shapes.shape_meta, 0};
+}
+
+uint8_t RuntimeContext::symbol_byte_at(SymbolId sym, uint64_t idx) const {
+    std::string_view sv = symbols.name(sym);
+    if (idx >= sv.size()) {
+        throw std::out_of_range("symbols.byte_at: out of range");
+    }
+    return static_cast<uint8_t>(sv[idx]);
+}
+
+SymbolId RuntimeContext::symbol_intern_bytes(Value v) {
+    require_raw_bytes_leaf(*this, v, "symbols.intern_bytes: field 'bytes' must be a RawBytes leaf value");
+    auto raw = bytes(v);
+    return symbols.intern(std::string_view(reinterpret_cast<const char*>(raw.data()), raw.size()));
+}
+
+uint8_t RuntimeContext::bytes_at(Value v, uint64_t idx) const {
+    require_raw_bytes_leaf(*this, v, "intrinsics.bytes_at: field 'bytes' must be a RawBytes leaf value");
+    auto raw = bytes(v);
+    return lang_bc_bytes_at(raw.data(), raw.size(), idx);
+}
+
+Value RuntimeContext::bytes_slice(Value v, uint64_t start, uint64_t len) {
+    const ShapeLayout* sl = require_raw_bytes_leaf(
+        *this, v, "intrinsics.bytes_slice: field 'bytes' must be a RawBytes leaf value");
+    const uint64_t total_sz = sl->size;
+    if (start > total_sz || len > total_sz - start) {
+        throw std::out_of_range("intrinsics.bytes_slice: out of range");
+    }
+    uint64_t leaf = shapes.intern_leaf(len, 1);
+    if (len == 0) return Value{leaf, 0};
+    uint64_t dst_off = scratch().alloc(len, 1);
+    std::memcpy(scratch().base + dst_off, scratch().base + v.offset + start, len);
+    return Value{leaf, dst_off};
+}
+
+Value RuntimeContext::bytes_concat(Value lhs, Value rhs) {
+    const ShapeLayout* sl_l = require_raw_bytes_leaf(
+        *this, lhs, "intrinsics.bytes_concat: field 'lhs' must be a RawBytes leaf value");
+    const ShapeLayout* sl_r = require_raw_bytes_leaf(
+        *this, rhs, "intrinsics.bytes_concat: field 'rhs' must be a RawBytes leaf value");
+    const uint64_t lsz = sl_l->size;
+    const uint64_t rsz = sl_r->size;
+    const uint64_t total = lsz + rsz;
+    uint64_t leaf = shapes.intern_leaf(total, 1);
+    if (total == 0) return Value{leaf, 0};
+    uint64_t dst_off = scratch().alloc(total, 1);
+    uint8_t* base = scratch().base;
+    if (lsz > 0) std::memcpy(base + dst_off, base + lhs.offset, lsz);
+    if (rsz > 0) std::memcpy(base + dst_off + lsz, base + rhs.offset, rsz);
+    return Value{leaf, dst_off};
 }
 
 PointerLayout RuntimeContext::field(const PointerLayout& ptr, SymbolId sym) const noexcept {

@@ -2,124 +2,115 @@
 
 #if defined(LANG_HAS_LLVM)
 
+#include <limits>
 #include <stdexcept>
-#include <string>
 
 namespace reverSilly::Lang::Backend::Detail {
-
-namespace {
-
-std::string int_bin_bc_name(Ast::IntBinKind k, uint8_t width) {
-    using K = Ast::IntBinKind;
-    const char* op = nullptr;
-    switch (k) {
-        case K::Add:    op = "add"; break;
-        case K::Sub:    op = "sub"; break;
-        case K::Mul:    op = "mul"; break;
-        case K::SDiv:   op = "sdiv"; break;
-        case K::UDiv:   op = "udiv"; break;
-        case K::SRem:   op = "srem"; break;
-        case K::URem:   op = "urem"; break;
-        case K::BitAnd: op = "bitand"; break;
-        case K::BitOr:  op = "bitor"; break;
-        case K::BitXor: op = "bitxor"; break;
-        case K::Shl:    op = "shl"; break;
-        case K::AShr:   op = "ashr"; break;
-        case K::LShr:   op = "lshr"; break;
-    }
-    return std::string("lang_bc_") + op + "_i" + std::to_string(width * 8);
-}
-
-std::string float_bin_bc_name(Ast::FloatBinKind k, uint8_t width) {
-    using K = Ast::FloatBinKind;
-    const char* op = nullptr;
-    switch (k) {
-        case K::Add: op = "fadd"; break;
-        case K::Sub: op = "fsub"; break;
-        case K::Mul: op = "fmul"; break;
-        case K::Div: op = "fdiv"; break;
-    }
-    return std::string("lang_bc_") + op + "_f" + std::to_string(width * 8);
-}
-
-} // namespace
 
 LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
     return std::visit(
         Utility::Overloaded{
             [&](const Ast::AstIntBinOp& op) -> LoweredVal {
+                using K = Ast::IntBinKind;
                 llvm::IntegerType* ity = int_ty_for_width(op.width);
                 llvm::Value* a = emit_read_slot_scalar(op.lhs, ity);
                 llvm::Value* b = emit_read_slot_scalar(op.rhs, ity);
-                std::string fn = int_bin_bc_name(op.op, op.width);
-                llvm::Value* res = builder_.CreateCall(rt_fn(fn.c_str(), ity, {ity, ity}), {a, b});
+                llvm::Value* zero = llvm::ConstantInt::get(ity, 0);
+                llvm::Value* res = nullptr;
+                switch (op.op) {
+                    case K::Add:    res = builder_.CreateAdd(a, b); break;
+                    case K::Sub:    res = builder_.CreateSub(a, b); break;
+                    case K::Mul:    res = builder_.CreateMul(a, b); break;
+                    case K::BitAnd: res = builder_.CreateAnd(a, b); break;
+                    case K::BitOr:  res = builder_.CreateOr(a, b); break;
+                    case K::BitXor: res = builder_.CreateXor(a, b); break;
+                    case K::UDiv:
+                    case K::URem: {
+                        emit_trap_if(builder_.CreateICmpEQ(b, zero),
+                            op.op == K::UDiv ? "intrinsic udiv: division by zero"
+                                             : "intrinsic urem: division by zero");
+                        res = (op.op == K::UDiv) ? builder_.CreateUDiv(a, b) : builder_.CreateURem(a, b);
+                        break;
+                    }
+                    case K::SDiv:
+                    case K::SRem: {
+                        emit_trap_if(builder_.CreateICmpEQ(b, zero),
+                            op.op == K::SDiv ? "intrinsic sdiv: division by zero"
+                                             : "intrinsic srem: division by zero");
+                        llvm::Value* smin = llvm::ConstantInt::get(
+                            ity, llvm::APInt::getSignedMinValue(op.width * 8));
+                        llvm::Value* neg1 = llvm::ConstantInt::getSigned(ity, -1);
+                        llvm::Value* ovf = builder_.CreateAnd(
+                            builder_.CreateICmpEQ(a, smin), builder_.CreateICmpEQ(b, neg1));
+                        if (op.op == K::SDiv) {
+                            emit_trap_if(ovf, "intrinsic sdiv: signed overflow");
+                            res = builder_.CreateSDiv(a, b);
+                        } else {
+                            llvm::Value* safe_b = builder_.CreateSelect(
+                                ovf, llvm::ConstantInt::get(ity, 1), b);
+                            res = builder_.CreateSelect(ovf, zero, builder_.CreateSRem(a, safe_b));
+                        }
+                        break;
+                    }
+                    case K::Shl:
+                    case K::AShr:
+                    case K::LShr: {
+                        llvm::Value* bw = llvm::ConstantInt::get(ity, op.width * 8);
+                        emit_trap_if(builder_.CreateICmpUGE(b, bw),
+                            op.op == K::Shl  ? "intrinsic shl: shift amount out of range"
+                                             : (op.op == K::AShr ? "intrinsic ashr: shift amount out of range"
+                                                                 : "intrinsic lshr: shift amount out of range"));
+                        res = (op.op == K::Shl)  ? builder_.CreateShl(a, b)
+                            : (op.op == K::AShr) ? builder_.CreateAShr(a, b)
+                                                 : builder_.CreateLShr(a, b);
+                        break;
+                    }
+                }
                 return emit_typed_scalar(raw_shape_id_for_width(op.width), res);
             },
             [&](const Ast::AstIntUnaryOp& op) -> LoweredVal {
                 llvm::IntegerType* ity = int_ty_for_width(op.width);
                 llvm::Value* a = emit_read_slot_scalar(op.src, ity);
-                std::string fn = "lang_bc_bitnot_i" + std::to_string(op.width * 8);
-                llvm::Value* res = builder_.CreateCall(rt_fn(fn.c_str(), ity, {ity}), {a});
-                return emit_typed_scalar(raw_shape_id_for_width(op.width), res);
+                return emit_typed_scalar(raw_shape_id_for_width(op.width), builder_.CreateNot(a));
             },
             [&](const Ast::AstFloatBinOp& op) -> LoweredVal {
+                using K = Ast::FloatBinKind;
                 llvm::Type* fty = float_ty_for_width(op.width);
                 llvm::Value* a = emit_read_slot_scalar(op.lhs, fty);
                 llvm::Value* b = emit_read_slot_scalar(op.rhs, fty);
-                std::string fn = float_bin_bc_name(op.op, op.width);
-                llvm::Value* res = builder_.CreateCall(rt_fn(fn.c_str(), fty, {fty, fty}), {a, b});
+                llvm::Value* res = nullptr;
+                switch (op.op) {
+                    case K::Add: res = builder_.CreateFAdd(a, b); break;
+                    case K::Sub: res = builder_.CreateFSub(a, b); break;
+                    case K::Mul: res = builder_.CreateFMul(a, b); break;
+                    case K::Div: res = builder_.CreateFDiv(a, b); break;
+                }
                 return emit_typed_scalar(raw_shape_id_for_width(op.width), res);
             },
             [&](const Ast::AstCastOp& op) -> LoweredVal {
                 using K = Ast::CastKind;
-                const std::string fw = std::to_string(op.from_width * 8);
-                const std::string tw = std::to_string(op.to_width * 8);
+                llvm::Type* src_ty = (op.op == K::FPExt || op.op == K::FPTrunc ||
+                                      op.op == K::FPToSI || op.op == K::FPToUI)
+                    ? float_ty_for_width(op.from_width)
+                    : static_cast<llvm::Type*>(int_ty_for_width(op.from_width));
+                llvm::Type* dst_ty = (op.op == K::FPExt || op.op == K::FPTrunc ||
+                                      op.op == K::SIToFP || op.op == K::UIToFP)
+                    ? float_ty_for_width(op.to_width)
+                    : static_cast<llvm::Type*>(int_ty_for_width(op.to_width));
+                llvm::Value* v = emit_read_slot_scalar(op.src, src_ty);
+                llvm::Value* res = nullptr;
                 switch (op.op) {
-                    case K::SExt:
-                    case K::ZExt:
-                    case K::Trunc: {
-                        const char* prefix = (op.op == K::SExt) ? "sext" : (op.op == K::ZExt ? "zext" : "trunc");
-                        llvm::Type* src_ty = int_ty_for_width(op.from_width);
-                        llvm::Type* dst_ty = int_ty_for_width(op.to_width);
-                        llvm::Value* v = emit_read_slot_scalar(op.src, src_ty);
-                        std::string fn = std::string("lang_bc_") + prefix + "_i" + fw + "_to_i" + tw;
-                        llvm::Value* res = builder_.CreateCall(rt_fn(fn.c_str(), dst_ty, {src_ty}), {v});
-                        return emit_typed_scalar(raw_shape_id_for_width(op.to_width), res);
-                    }
-                    case K::FPExt: {
-                        llvm::Value* v = emit_read_slot_scalar(op.src, f32_ty_);
-                        llvm::Value* res = builder_.CreateCall(
-                            rt_fn("lang_bc_fpext_f32_to_f64", f64_ty_, {f32_ty_}), {v});
-                        return emit_typed_scalar(Analysis::SH_RAW8, res);
-                    }
-                    case K::FPTrunc: {
-                        llvm::Value* v = emit_read_slot_scalar(op.src, f64_ty_);
-                        llvm::Value* res = builder_.CreateCall(
-                            rt_fn("lang_bc_fptrunc_f64_to_f32", f32_ty_, {f64_ty_}), {v});
-                        return emit_typed_scalar(Analysis::SH_RAW4, res);
-                    }
-                    case K::SIToFP:
-                    case K::UIToFP: {
-                        const char* prefix = (op.op == K::SIToFP) ? "sitofp" : "uitofp";
-                        llvm::Type* src_ty = int_ty_for_width(op.from_width);
-                        llvm::Type* dst_ty = float_ty_for_width(op.to_width);
-                        llvm::Value* v = emit_read_slot_scalar(op.src, src_ty);
-                        std::string fn = std::string("lang_bc_") + prefix + "_i" + fw + "_to_f" + tw;
-                        llvm::Value* res = builder_.CreateCall(rt_fn(fn.c_str(), dst_ty, {src_ty}), {v});
-                        return emit_typed_scalar(raw_shape_id_for_width(op.to_width), res);
-                    }
-                    case K::FPToSI:
-                    case K::FPToUI: {
-                        const char* prefix = (op.op == K::FPToSI) ? "fptosi" : "fptoui";
-                        llvm::Type* src_ty = float_ty_for_width(op.from_width);
-                        llvm::Type* dst_ty = int_ty_for_width(op.to_width);
-                        llvm::Value* v = emit_read_slot_scalar(op.src, src_ty);
-                        std::string fn = std::string("lang_bc_") + prefix + "_f" + fw + "_to_i" + tw;
-                        llvm::Value* res = builder_.CreateCall(rt_fn(fn.c_str(), dst_ty, {src_ty}), {v});
-                        return emit_typed_scalar(raw_shape_id_for_width(op.to_width), res);
-                    }
+                    case K::SExt:    res = builder_.CreateSExt(v, dst_ty); break;
+                    case K::ZExt:    res = builder_.CreateZExt(v, dst_ty); break;
+                    case K::Trunc:   res = builder_.CreateTrunc(v, dst_ty); break;
+                    case K::FPExt:   res = builder_.CreateFPExt(v, dst_ty); break;
+                    case K::FPTrunc: res = builder_.CreateFPTrunc(v, dst_ty); break;
+                    case K::SIToFP:  res = builder_.CreateSIToFP(v, dst_ty); break;
+                    case K::UIToFP:  res = builder_.CreateUIToFP(v, dst_ty); break;
+                    case K::FPToSI:  res = builder_.CreateFPToSI(v, dst_ty); break;
+                    case K::FPToUI:  res = builder_.CreateFPToUI(v, dst_ty); break;
                 }
-                throw std::runtime_error("LlvmBackend: unknown CastKind");
+                return emit_typed_scalar(raw_shape_id_for_width(op.to_width), res);
             },
             [&](const Ast::AstCmpOp& op) -> LoweredVal {
                 using K = Ast::CmpKind;
@@ -135,24 +126,24 @@ LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
                     llvm::Type* fty = float_ty_for_width(op.width);
                     llvm::Value* a = emit_read_slot_scalar(op.lhs, fty);
                     llvm::Value* b = emit_read_slot_scalar(op.rhs, fty);
-                    const char* nm = (op.op == K::FEq) ? "feq" : (op.op == K::FLt ? "flt" : "fle");
-                    std::string fn = std::string("lang_bc_") + nm + "_f" + std::to_string(op.width * 8);
-                    res_i8 = builder_.CreateCall(rt_fn(fn.c_str(), i8_ty_, {fty, fty}), {a, b});
+                    auto pred = (op.op == K::FEq) ? llvm::CmpInst::FCMP_OEQ
+                              : (op.op == K::FLt) ? llvm::CmpInst::FCMP_OLT
+                                                  : llvm::CmpInst::FCMP_OLE;
+                    res_i8 = builder_.CreateZExt(builder_.CreateFCmp(pred, a, b), i8_ty_);
                 } else {
                     llvm::IntegerType* ity = int_ty_for_width(op.width);
                     llvm::Value* a = emit_read_slot_scalar(op.lhs, ity);
                     llvm::Value* b = emit_read_slot_scalar(op.rhs, ity);
-                    const char* nm = nullptr;
+                    llvm::CmpInst::Predicate pred = llvm::CmpInst::ICMP_EQ;
                     switch (op.op) {
-                        case K::EqBytes: nm = "eq"; break;
-                        case K::SLt:     nm = "slt"; break;
-                        case K::ULt:     nm = "ult"; break;
-                        case K::SLe:     nm = "sle"; break;
-                        case K::ULe:     nm = "ule"; break;
+                        case K::EqBytes: pred = llvm::CmpInst::ICMP_EQ; break;
+                        case K::SLt:     pred = llvm::CmpInst::ICMP_SLT; break;
+                        case K::ULt:     pred = llvm::CmpInst::ICMP_ULT; break;
+                        case K::SLe:     pred = llvm::CmpInst::ICMP_SLE; break;
+                        case K::ULe:     pred = llvm::CmpInst::ICMP_ULE; break;
                         default: break;
                     }
-                    std::string fn = std::string("lang_bc_") + nm + "_i" + std::to_string(op.width * 8);
-                    res_i8 = builder_.CreateCall(rt_fn(fn.c_str(), i8_ty_, {ity, ity}), {a, b});
+                    res_i8 = builder_.CreateZExt(builder_.CreateICmp(pred, a, b), i8_ty_);
                 }
                 return emit_typed_scalar(Analysis::SH_RAW1, res_i8);
             },
