@@ -34,7 +34,6 @@ public:
 
     void flush_pending_reclaim();
     ConstructingFrame* current_frame() noexcept;
-    ConstructingFrame* find_open_frame(const PointerLayout& ptr) const noexcept;
 
     ScratchStack& scratch() noexcept { return active_coro->scratch; }
     const ScratchStack& scratch() const noexcept { return active_coro->scratch; }

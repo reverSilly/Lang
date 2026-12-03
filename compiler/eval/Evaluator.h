@@ -113,7 +113,7 @@ struct CoroEntry {
     }
 };
 
-// Core Evaluator: 4 Standalone AST Nodes + 21 Symmetric Core Builtins + C++20 Symmetric Coroutines
+// Core Evaluator: 4 Standalone AST Nodes + 20 Symmetric Core Builtins + C++20 Symmetric Coroutines
 class Evaluator {
 public:
     Runtime::RuntimeContext& rt;
@@ -122,7 +122,13 @@ public:
 
     Runtime::Value run(const Ast::ExprPtr& expr);
     Runtime::Value eval_proto_sync(uint64_t proto_addr, bool* out_is_break = nullptr);
-    Runtime::Value eval_block_sync(uint64_t proto_addr, bool is_mut);
+    struct BlockSeed {
+        Runtime::SymbolId sym;
+        Runtime::Value val;
+        bool is_mut;
+    };
+    Runtime::Value eval_block_sync(
+        uint64_t proto_addr, bool is_mut, std::span<const BlockSeed> seeds = {});
     void mark_native_break() noexcept { pending_break_ = true; }
 
 private:
@@ -141,7 +147,7 @@ private:
 
     CoroEntry run_main_entry(Ast::ExprPtr expr);
     CoroEntry run_proto_entry(uint64_t proto_addr, bool* out_is_break);
-    CoroEntry run_block_entry(uint64_t proto_addr, bool is_mut);
+    CoroEntry run_block_entry(uint64_t proto_addr, bool is_mut, std::span<const BlockSeed> seeds);
     CoroEntry run_child_coro(Runtime::Coroutine* self, uint64_t proto_addr);
     EvalTask eval_proto(uint64_t proto_addr);
     Runtime::Value eval_intrinsic(const Runtime::IntrinsicSpec& spec);

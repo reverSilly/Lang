@@ -11,7 +11,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 using namespace reverSilly::Lang;
@@ -23,8 +22,6 @@ struct LangRtCtx {
     Evaluator ev;
     std::unordered_map<const void*, uint64_t> aot_proto_cache;
     std::unordered_map<uint8_t, uint64_t> rt_intrinsic_cache;
-    std::vector<std::unique_ptr<ShapeLayout>> sf_shape_storage;
-    std::unordered_set<uint64_t> sf_shapes;
 
     LangRtCtx() : rt(), ev(rt) {}
 };
@@ -274,33 +271,6 @@ Value lang_rt_in(LangRtCtx* ctx) {
     return ctx->rt.make_pointer(ctx->rt.active_coro->in_pointer());
 }
 
-uint64_t lang_rt_make_sf_shape(LangRtCtx* ctx, uint64_t base_shape_addr) {
-    const auto* base = reinterpret_cast<const ShapeLayout*>(base_shape_addr);
-    if (!base) {
-        fatal_error("lang_rt_make_sf_shape: null base shape");
-    }
-    auto own = std::make_unique<ShapeLayout>(*base);
-    const uint64_t addr = reinterpret_cast<uint64_t>(own.get());
-    ctx->sf_shape_storage.push_back(std::move(own));
-    ctx->sf_shapes.insert(addr);
-    return addr;
-}
-
-Value lang_rt_parent(LangRtCtx* ctx, Value ptr_val) {
-    expect_shape(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#parent: argument must be a Pointer");
-    const auto p = read_pod<PointerLayout>(ctx, ptr_val, "lang_rt_parent");
-    if (p.addr != 0 && p.shape_ptr != 0 && ctx->sf_shapes.count(p.shape_ptr) != 0) {
-        PointerLayout parent_p{};
-        std::memcpy(
-            &parent_p,
-            reinterpret_cast<const void*>(p.addr - sizeof(PointerLayout)),
-            sizeof(PointerLayout));
-        return ctx->rt.make_pointer(parent_p);
-    }
-    ConstructingFrame* target = ctx->rt.find_open_frame(p);
-    return ctx->rt.make_pointer((target && target->parent) ? target->parent->frame_pointer() : PointerLayout{});
-}
-
 Value lang_rt_field(LangRtCtx* ctx, Value ptr_val, Value sym_val) {
     expect_shape(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#field: arg 0 must be a Pointer");
     expect_shape(ctx, sym_val, ctx->rt.shapes.symbol_shape, "#field: arg 1 must be a Symbol");
@@ -373,22 +343,48 @@ Value lang_rt_eval_proto(LangRtCtx* ctx, Value proto_val, uint8_t* out_is_break)
     }
 }
 
-Value lang_rt_block(LangRtCtx* ctx, Value proto_val, uint8_t is_mut) {
+Value lang_rt_block(
+    LangRtCtx* ctx,
+    Value proto_val,
+    uint8_t is_mut,
+    uint32_t seed_count,
+    const uint64_t* seed_syms,
+    const Value* seed_vals,
+    const uint8_t* seed_muts) {
     expect_shape(ctx, proto_val, ctx->rt.shapes.prototype_shape, "#block: first argument must be a Prototype");
     const uint64_t proto_addr = read_pod<uint64_t>(ctx, proto_val, "lang_rt_block");
+    std::vector<Evaluator::BlockSeed> seeds;
+    seeds.reserve(seed_count);
+    for (uint32_t i = 0; i < seed_count; ++i) {
+        seeds.push_back(Evaluator::BlockSeed{seed_syms[i], seed_vals[i], seed_muts[i] != 0});
+    }
     try {
-        return ctx->ev.eval_block_sync(proto_addr, is_mut != 0);
+        return ctx->ev.eval_block_sync(proto_addr, is_mut != 0, seeds);
     } catch (const std::exception& ex) {
         fatal_error(ex.what());
     }
 }
 
-Value lang_rt_block_fn(LangRtCtx* ctx, LangAotProtoFn fn, uint8_t is_mut) {
+Value lang_rt_block_fn(
+    LangRtCtx* ctx,
+    LangAotProtoFn fn,
+    uint8_t is_mut,
+    uint32_t seed_count,
+    const uint64_t* seed_syms,
+    const Value* seed_vals,
+    const uint8_t* seed_muts) {
     const uint64_t m = ctx->rt.mark();
     ConstructingFrame* parent_frame = ctx->rt.current_frame();
     ConstructingFrame* child_frame = ctx->rt.active_coro->push_frame();
     FrameSlot* slot = nullptr;
     try {
+        for (uint32_t i = 0; i < seed_count; ++i) {
+            FrameSlot* s = child_frame->allocate_val(
+                seed_vals[i].shape_addr, ctx->rt.bytes(seed_vals[i]), seed_muts[i] != 0);
+            if (!child_frame->bind(seed_syms[i], s->pointer())) {
+                throw std::runtime_error("#block: duplicate seed symbol");
+            }
+        }
         uint8_t is_break = 0;
         Value out = fn(ctx, &is_break);
         if (is_break != 0) {

@@ -51,7 +51,6 @@ uint64_t lang_rt_make_shape_struct(
     const uint64_t* sub_shapes);
 
 uint64_t lang_rt_register_aot_proto(LangRtCtx* ctx, const char* name, LangAotProtoFn fn);
-uint64_t lang_rt_make_sf_shape(LangRtCtx* ctx, uint64_t base_shape_addr);
 uint64_t lang_rt_make_runtime_intrinsic(LangRtCtx* ctx, uint8_t runtime_op_kind);
 uint64_t lang_rt_make_ffi_extern(
     LangRtCtx* ctx,
@@ -76,8 +75,6 @@ uint64_t lang_rt_make_ffi_bind_ptr(
 reverSilly::Lang::Runtime::Value lang_rt_this(LangRtCtx* ctx);
 reverSilly::Lang::Runtime::Value lang_rt_caller(LangRtCtx* ctx);
 reverSilly::Lang::Runtime::Value lang_rt_in(LangRtCtx* ctx);
-reverSilly::Lang::Runtime::Value lang_rt_parent(
-    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val);
 reverSilly::Lang::Runtime::Value lang_rt_field(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val, reverSilly::Lang::Runtime::Value sym_val);
 reverSilly::Lang::Runtime::Value lang_rt_shape(
@@ -100,9 +97,21 @@ void lang_rt_write(
 reverSilly::Lang::Runtime::Value lang_rt_eval_proto(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value proto_val, uint8_t* out_is_break);
 reverSilly::Lang::Runtime::Value lang_rt_block(
-    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value proto_val, uint8_t is_mut);
+    LangRtCtx* ctx,
+    reverSilly::Lang::Runtime::Value proto_val,
+    uint8_t is_mut,
+    uint32_t seed_count,
+    const uint64_t* seed_syms,
+    const reverSilly::Lang::Runtime::Value* seed_vals,
+    const uint8_t* seed_muts);
 reverSilly::Lang::Runtime::Value lang_rt_block_fn(
-    LangRtCtx* ctx, LangAotProtoFn fn, uint8_t is_mut);
+    LangRtCtx* ctx,
+    LangAotProtoFn fn,
+    uint8_t is_mut,
+    uint32_t seed_count,
+    const uint64_t* seed_syms,
+    const reverSilly::Lang::Runtime::Value* seed_vals,
+    const uint8_t* seed_muts);
 
 reverSilly::Lang::Runtime::Value lang_rt_destroy(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value handle_val);

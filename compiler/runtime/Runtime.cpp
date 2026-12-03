@@ -24,20 +24,6 @@ ConstructingFrame* RuntimeContext::current_frame() noexcept {
     return active_coro ? active_coro->current_frame() : nullptr;
 }
 
-ConstructingFrame* RuntimeContext::find_open_frame(const PointerLayout& ptr) const noexcept {
-    if (ptr.is_null() || ptr.shape_ptr == 0) return nullptr;
-    if (active_coro) {
-        for (auto it = active_coro->frames.rbegin(); it != active_coro->frames.rend(); ++it) {
-            ConstructingFrame* f = it->get();
-            if (f->frame_addr() == ptr.addr &&
-                reinterpret_cast<uint64_t>(&f->live_shape) == ptr.shape_ptr) {
-                return f;
-            }
-        }
-    }
-    return coroutines.find_open_frame(ptr);
-}
-
 Value RuntimeContext::make_symbol(SymbolId id) { return push(shapes.symbol_shape, id); }
 Value RuntimeContext::make_pointer(const PointerLayout& p) { return push(shapes.pointer_shape, p); }
 Value RuntimeContext::make_proto(uint64_t proto_addr) { return push(shapes.prototype_shape, proto_addr); }
