@@ -780,6 +780,8 @@ static void test_embedded_pure_ops_and_runtime_op_lowering_ir() {
 
     auto add_op = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
         Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "lhs", "rhs"}}));
+    auto eq_bytes_12 = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::EqBytes, 12, "lhs", "rhs"}}));
     auto fm_count = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
         Ast::IntrinsicVal{Ast::AstRuntimeOp{Ast::RuntimeIntrinsicKind::FieldMapCount}}));
     auto fm_at = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
@@ -793,6 +795,7 @@ static void test_embedded_pure_ops_and_runtime_op_lowering_ir() {
 
     auto ast = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
         keep_val(add_op),
+        keep_val(eq_bytes_12),
         keep_val(fm_count),
         keep_val(fm_at),
         keep_val(fm_insert),
@@ -801,14 +804,16 @@ static void test_embedded_pure_ops_and_runtime_op_lowering_ir() {
         make_raw8(0),
     });
 
-    // At O0: embedded_ops.bc definitions are linked as internal @lang_bc_*; Arena ops call @lang_rt_*.
+    // At O0: embedded_ops.bc definitions are linked as internal @lang_bc_*; scalar ops emit direct LLVM IR.
     Backend::LlvmEmitOptions o0_opts;
     o0_opts.kind = Backend::LlvmEmitKind::Ir;
     o0_opts.opt_level = 0;
     Backend::LlvmEmitResult r0 = Backend::emit_llvm(ast, o0_opts);
     std::string ir0(reinterpret_cast<const char*>(r0.bytes.data()), r0.bytes.size());
     assert(ir0.find("define internal ") != std::string::npos);
-    assert(ir0.find("@lang_bc_add_i64") != std::string::npos);
+    assert(ir0.find("@lang_bc_add_i64") == std::string::npos);
+    assert(ir0.find("add i64") != std::string::npos);
+    assert(ir0.find("@lang_bc_eq_bytes") != std::string::npos);
     assert(ir0.find("@lang_bc_field_map_count") != std::string::npos);
     assert(ir0.find("@lang_bc_field_map_at") != std::string::npos);
     assert(ir0.find("@lang_rt_field_map_insert") != std::string::npos);
@@ -822,7 +827,7 @@ static void test_embedded_pure_ops_and_runtime_op_lowering_ir() {
     o2_opts.opt_level = 2;
     Backend::LlvmEmitResult r2 = Backend::emit_llvm(ast, o2_opts);
     std::string ir2(reinterpret_cast<const char*>(r2.bytes.data()), r2.bytes.size());
-    assert(ir2.find("@lang_bc_add_i64") == std::string::npos);
+    assert(ir2.find("@lang_bc_eq_bytes") == std::string::npos);
     assert(ir2.find("@lang_bc_field_map_count") == std::string::npos);
     assert(ir2.find("@lang_rt_make_runtime_intrinsic") == std::string::npos);
 }

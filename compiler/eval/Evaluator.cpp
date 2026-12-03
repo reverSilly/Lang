@@ -758,40 +758,7 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                 }
                 case K::InternShape: {
                     auto sl = rt.as<Runtime::ShapeLayout>(read_typed_slot(rt, "shape", rt.shapes.shape_meta, "Shape"));
-                    if (sl.align == 0 || (sl.align & (sl.align - 1)) != 0) {
-                        throw std::runtime_error(
-                            "shapes.intern_shape: align must be a positive power of two");
-                    }
-                    if (sl.fields.count == 0) {
-                        uint64_t addr = rt.shapes.intern_leaf(sl.size, sl.align);
-                        return rt.make_pointer(Runtime::PointerLayout{addr, rt.shapes.shape_meta, 0});
-                    }
-                    if (sl.fields.entries_ptr == 0) {
-                        throw std::runtime_error("shapes.intern_shape: null entries_ptr for non-empty FieldMap");
-                    }
-                    const Runtime::FieldEntry* arr = sl.fields.entries_begin();
-                    std::vector<Runtime::FieldEntry> entries;
-                    entries.reserve(sl.fields.count);
-                    for (uint32_t i = 0; i < sl.fields.count; ++i) {
-                        const Runtime::FieldEntry& fe = arr[i];
-                        if (fe.sym == 0) {
-                            throw std::runtime_error("shapes.intern_shape: field entry must have non-null symbol");
-                        }
-                        if (fe.slot_state() != Runtime::SlotState::Live) {
-                            throw std::runtime_error("shapes.intern_shape: field entry must be Live");
-                        }
-                        uint64_t sub_addr = fe.sub_shape_addr();
-                        if (sub_addr == 0 || !rt.shapes.owns(sub_addr)) {
-                            throw std::runtime_error("shapes.intern_shape: sub-shape must be owned by ShapeArena");
-                        }
-                        const auto* sub = reinterpret_cast<const Runtime::ShapeLayout*>(sub_addr);
-                        if (fe.offset() > sl.size || sub->size > sl.size - fe.offset()) {
-                            throw std::runtime_error("shapes.intern_shape: field exceeds shape size");
-                        }
-                        entries.push_back(fe);
-                    }
-                    uint64_t addr = rt.shapes.intern_struct(entries, sl.size, sl.align);
-                    return rt.make_pointer(Runtime::PointerLayout{addr, rt.shapes.shape_meta, 0});
+                    return rt.make_pointer(rt.intern_shape(sl));
                 }
                 case K::SymbolByteLen: {
                     auto sym = rt.as<Runtime::SymbolId>(read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol"));
@@ -800,80 +767,26 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                 case K::SymbolByteAt: {
                     auto sym = rt.as<Runtime::SymbolId>(read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol"));
                     auto idx = rt.as<uint64_t>(read_typed_slot(rt, "index", rt.shapes.raw8_shape, "raw8"));
-                    std::string_view sv = rt.symbols.name(sym);
-                    if (idx >= sv.size()) throw std::out_of_range("symbols.byte_at: out of range");
-                    return rt.push<uint8_t>(rt.shapes.raw1_shape, static_cast<uint8_t>(sv[idx]));
+                    return rt.push<uint8_t>(rt.shapes.raw1_shape, rt.symbol_byte_at(sym, idx));
                 }
                 case K::SymbolToBytes: {
                     auto sym = rt.as<Runtime::SymbolId>(read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol"));
                     return rt.make_raw_bytes(rt.symbols.name(sym));
                 }
                 case K::SymbolInternBytes: {
-                    Runtime::Value v = read_named_slot(rt, "bytes");
-                    const auto* sl = v.shape();
-                    if (!sl || !sl->is_leaf() || sl->align != 1) {
-                        throw std::runtime_error(
-                            "symbols.intern_bytes: field 'bytes' must be a RawBytes leaf value (align = 1, got " +
-                            rt.describe_shape(v.shape_addr) + ")");
-                    }
-                    auto raw = rt.bytes(v);
-                    return rt.make_symbol(rt.symbols.intern(
-                        std::string_view(reinterpret_cast<const char*>(raw.data()), raw.size())));
+                    return rt.make_symbol(rt.symbol_intern_bytes(read_named_slot(rt, "bytes")));
                 }
                 case K::BytesAt: {
-                    Runtime::Value v = read_named_slot(rt, "bytes");
-                    const auto* sl = v.shape();
-                    if (!sl || !sl->is_leaf() || sl->align != 1) {
-                        throw std::runtime_error(
-                            "intrinsics.bytes_at: field 'bytes' must be a RawBytes leaf value (align = 1, got " +
-                            rt.describe_shape(v.shape_addr) + ")");
-                    }
                     auto idx = rt.as<uint64_t>(read_typed_slot(rt, "index", rt.shapes.raw8_shape, "raw8"));
-                    auto raw = rt.bytes(v);
-                    uint8_t ch = lang_bc_bytes_at(raw.data(), raw.size(), idx);
-                    return rt.push<uint8_t>(rt.shapes.raw1_shape, ch);
+                    return rt.push<uint8_t>(rt.shapes.raw1_shape, rt.bytes_at(read_named_slot(rt, "bytes"), idx));
                 }
                 case K::BytesSlice: {
-                    Runtime::Value v = read_named_slot(rt, "bytes");
-                    const auto* sl = v.shape();
-                    if (!sl || !sl->is_leaf() || sl->align != 1) {
-                        throw std::runtime_error(
-                            "intrinsics.bytes_slice: field 'bytes' must be a RawBytes leaf value (align = 1, got " +
-                            rt.describe_shape(v.shape_addr) + ")");
-                    }
                     auto start = rt.as<uint64_t>(read_typed_slot(rt, "start", rt.shapes.raw8_shape, "raw8"));
                     auto len = rt.as<uint64_t>(read_typed_slot(rt, "len", rt.shapes.raw8_shape, "raw8"));
-                    const uint64_t total_sz = sl->size;
-                    if (start > total_sz || len > total_sz - start) {
-                        throw std::out_of_range("intrinsics.bytes_slice: out of range");
-                    }
-                    uint64_t leaf = rt.shapes.intern_leaf(len, 1);
-                    if (len == 0) return Runtime::Value{leaf, 0};
-                    uint64_t dst_off = rt.scratch().alloc(len, 1);
-                    std::memcpy(rt.scratch().base + dst_off, rt.scratch().base + v.offset + start, len);
-                    return Runtime::Value{leaf, dst_off};
+                    return rt.bytes_slice(read_named_slot(rt, "bytes"), start, len);
                 }
                 case K::BytesConcat: {
-                    Runtime::Value lhs = read_named_slot(rt, "lhs");
-                    Runtime::Value rhs = read_named_slot(rt, "rhs");
-                    const auto* sl_l = lhs.shape();
-                    const auto* sl_r = rhs.shape();
-                    if (!sl_l || !sl_l->is_leaf() || sl_l->align != 1 ||
-                        !sl_r || !sl_r->is_leaf() || sl_r->align != 1) {
-                        throw std::runtime_error(
-                            "intrinsics.bytes_concat: fields 'lhs' and 'rhs' must be RawBytes leaf values (align = 1, got lhs=" +
-                            rt.describe_shape(lhs.shape_addr) + ", rhs=" + rt.describe_shape(rhs.shape_addr) + ")");
-                    }
-                    const uint64_t lsz = sl_l->size;
-                    const uint64_t rsz = sl_r->size;
-                    const uint64_t total = lsz + rsz;
-                    uint64_t leaf = rt.shapes.intern_leaf(total, 1);
-                    if (total == 0) return Runtime::Value{leaf, 0};
-                    uint64_t dst_off = rt.scratch().alloc(total, 1);
-                    uint8_t* base = rt.scratch().base;
-                    if (lsz > 0) std::memcpy(base + dst_off, base + lhs.offset, lsz);
-                    if (rsz > 0) std::memcpy(base + dst_off + lsz, base + rhs.offset, rsz);
-                    return Runtime::Value{leaf, dst_off};
+                    return rt.bytes_concat(read_named_slot(rt, "lhs"), read_named_slot(rt, "rhs"));
                 }
             }
             throw std::runtime_error("Evaluator::eval_intrinsic: unknown RuntimeIntrinsicKind");
