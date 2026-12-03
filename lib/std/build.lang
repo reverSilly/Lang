@@ -77,7 +77,7 @@ is_win   := #block(^( a := $.art.target.os.__raw ; b := $.sym_win.__raw ; #break
             \0 := $.p_path_z.addr ;
             \1 := $.mode_755 ;
             #break(#evaluate($.f_chmod))
-        ), $.F)
+        ), $.F, __parent, #this, $.F)
     ))
 ), ^( ok )) ;
 
