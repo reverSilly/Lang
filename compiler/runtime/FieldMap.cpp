@@ -5,40 +5,11 @@
 
 namespace reverSilly::Lang::Runtime {
 
-uint32_t hash_symbol_id(SymbolId sym) noexcept {
-    return static_cast<uint32_t>(sym ^ (sym >> 32));
-}
-
 const FieldEntry& FieldMapInline::at(uint32_t idx) const {
     if (idx >= count) {
         throw std::out_of_range("FieldMapInline::at: index out of range");
     }
     return entries_begin()[idx];
-}
-
-const FieldEntry* FieldMapInline::find(SymbolId sym) const noexcept {
-    if (count == 0 || sym == 0) {
-        return nullptr;
-    }
-    const FieldEntry* arr = entries_begin();
-    if (buckets_ptr == 0) {
-        for (uint32_t i = 0; i < count; ++i) {
-            if (arr[i].sym == sym) {
-                return &arr[i];
-            }
-        }
-        return nullptr;
-    }
-    const auto* buckets = reinterpret_cast<const uint32_t*>(buckets_ptr);
-    uint32_t slot = hash_symbol_id(sym) & bucket_mask;
-    while (true) {
-        uint32_t idx = buckets[slot];
-        if (idx == kEmptyBucket) return nullptr;
-        if (arr[idx].sym == sym) {
-            return &arr[idx];
-        }
-        slot = (slot + 1) & bucket_mask;
-    }
 }
 
 uint32_t FieldMapInline::next_pow2(uint32_t n) noexcept {

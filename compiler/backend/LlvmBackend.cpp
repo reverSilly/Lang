@@ -7,7 +7,12 @@
 
 #if defined(LANG_HAS_LLVM)
 
+#include "EmbeddedPureOps.h"
+
+#include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Config/llvm-config.h>
+#include <llvm/Linker/Linker.h>
+#include <llvm/Support/MemoryBuffer.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
@@ -250,7 +255,21 @@ int32_t HybridLowerer::shape_id_of_intrinsic(const Ast::IntrinsicVal& iv) const 
                 return raw_shape_id_for_width(op.to_width);
             },
             [&](const Ast::AstCmpOp&) -> int32_t { return Analysis::SH_RAW1; },
-            [&](const Ast::AstRuntimeOp&) -> int32_t { return 0; },
+            [&](const Ast::AstRuntimeOp& op) -> int32_t {
+                using K = Ast::RuntimeIntrinsicKind;
+                switch (op.op) {
+                    case K::FieldMapIsEmpty:
+                    case K::SymbolByteAt:
+                    case K::BytesAt:           return Analysis::SH_RAW1;
+                    case K::FieldMapCount:
+                    case K::SymbolByteLen:     return Analysis::SH_RAW8;
+                    case K::FieldMapGet:
+                    case K::FieldMapPtrShape:
+                    case K::InternShape:       return Analysis::SH_POINTER;
+                    case K::SymbolInternBytes: return Analysis::SH_SYMBOL;
+                    default:                   return 0;
+                }
+            },
         },
         iv.spec);
 }
@@ -614,9 +633,6 @@ llvm::Function* HybridLowerer::resolve_direct_proto_fn(int32_t proto_id) {
         return ap->ast ? get_or_emit_ast_proto_fn(ap->ast) : nullptr;
     }
     if (const auto* iv = std::get_if<Ast::IntrinsicVal>(&av->data)) {
-        if (std::holds_alternative<Ast::AstRuntimeOp>(iv->spec)) {
-            return nullptr;
-        }
         return get_or_emit_intrinsic_fn(*iv);
     }
     return nullptr;
@@ -1293,6 +1309,38 @@ LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast, const LlvmEmitOptions& opts) {
     if (llvm::verifyModule(mod, &verify_os)) {
         verify_os.flush();
         throw std::runtime_error("LlvmBackend: LLVM module verification failed:\n" + verify_err);
+    }
+
+    // Link needed @lang_bc_* definitions from embedded_ops.bc (ADR-0003 Decision 3).
+    {
+        auto bc_span = embedded_pure_ops_bc();
+        llvm::StringRef bc_ref(reinterpret_cast<const char*>(bc_span.data()), bc_span.size());
+        auto bc_buf = llvm::MemoryBuffer::getMemBuffer(bc_ref, "embedded_ops.bc", /*RequiresNullTerminator=*/false);
+        auto bc_or_err = llvm::parseBitcodeFile(bc_buf->getMemBufferRef(), ctx);
+        if (!bc_or_err) {
+            throw std::runtime_error(
+                "LlvmBackend: failed to parse embedded_ops.bc: " + llvm::toString(bc_or_err.takeError()));
+        }
+        std::unique_ptr<llvm::Module> bc_mod = std::move(*bc_or_err);
+        set_module_triple_compat(*bc_mod, triple);
+        bc_mod->setDataLayout(mod.getDataLayout());
+        for (llvm::Function& f : *bc_mod) {
+            f.removeFnAttr("target-cpu");
+            f.removeFnAttr("target-features");
+        }
+        if (llvm::Linker::linkModules(mod, std::move(bc_mod), llvm::Linker::Flags::LinkOnlyNeeded)) {
+            throw std::runtime_error("LlvmBackend: failed to link embedded_ops.bc into user module");
+        }
+        for (llvm::Function& f : mod) {
+            if (!f.isDeclaration() && f.getName().starts_with("lang_bc_")) {
+                f.setLinkage(llvm::GlobalValue::InternalLinkage);
+            }
+        }
+        verify_err.clear();
+        if (llvm::verifyModule(mod, &verify_os)) {
+            verify_os.flush();
+            throw std::runtime_error("LlvmBackend: LLVM module verification failed after linking pure ops:\n" + verify_err);
+        }
     }
 
     run_opt_pipeline(mod, tm.get(), opts.opt_level);

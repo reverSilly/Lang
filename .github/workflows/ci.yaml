@@ -55,7 +55,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++-14 libffi-dev pkg-config llvm-18-dev
+          sudo apt-get install -y g++-14 libffi-dev pkg-config llvm-18-dev clang-18
 
       - name: Install Soufflé 2.5
         run: |

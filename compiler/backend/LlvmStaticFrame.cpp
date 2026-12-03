@@ -181,6 +181,31 @@ llvm::Value* HybridLowerer::emit_read_slot_scalar(std::string_view slot_name, ll
     return builder_.CreateLoad(ty, emit_read_slot_data_ptr(slot_name));
 }
 
+llvm::Value* HybridLowerer::emit_read_slot_dyn_val(std::string_view slot_name) {
+    if (const StaticSlotLayout* slot = find_current_static_slot_by_name(slot_name)) {
+        StaticPlace place{
+            fn_ctx_.cur_sf_id,
+            slot->offset,
+            slot->sym_id,
+            slot->shape_id,
+            slot->mutability,
+            /*is_frame=*/false,
+            /*is_subfield=*/false,
+            fn_ctx_.cur_sf_ptr,
+        };
+        return materialize_dyn(emit_load_static_place(place));
+    }
+    ++fn_ctx_.scratch_ops_counter;
+    llvm::Value* self_ptr = builder_.CreateCall(rt_fn("lang_rt_this", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg()});
+    llvm::Value* sym_val = emit_make_sym(slot_name);
+    llvm::Value* f_ptr = builder_.CreateCall(
+        rt_fn("lang_rt_field", lang_val_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
+        {rt_ctx_arg(), self_ptr, sym_val});
+    return builder_.CreateCall(
+        rt_fn("lang_rt_deref", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
+        {rt_ctx_arg(), f_ptr});
+}
+
 const Ast::AstValue* HybridLowerer::lookup_proto_val(int32_t proto_id) const {
     return analysis_.index ? analysis_.index->value(proto_id) : nullptr;
 }

@@ -1,13 +1,19 @@
 #pragma once
 
-#include "../utility/SymbolPool.h"
+#include <stddef.h>
+#include <stdint.h>
 
-#include <cstddef>
-#include <cstdint>
+#if !defined(LANG_PURE_OPS_BITCODE)
+#include "../utility/SymbolPool.h"
 #include <memory>
 #include <vector>
+#endif
 
 namespace reverSilly::Lang::Runtime {
+
+#if defined(LANG_PURE_OPS_BITCODE)
+using SymbolId = uint64_t;
+#endif
 
 enum class SlotState : uint8_t {
     Uninitialized = 0,
@@ -52,7 +58,9 @@ static_assert(offsetof(FieldEntry, sym) == 0, "FieldEntry::sym must be at offset
 static_assert(offsetof(FieldEntry, state) == 8, "FieldEntry::state must be at offset 8");
 static_assert(offsetof(FieldEntry, rel_ptr) == 16, "FieldEntry::rel_ptr must be at offset 16");
 
-uint32_t hash_symbol_id(SymbolId sym) noexcept;
+inline uint32_t hash_symbol_id(SymbolId sym) noexcept {
+    return static_cast<uint32_t>(sym ^ (sym >> 32));
+}
 
 // Inlined 24-byte layout embedded inside ShapeLayout.fields.
 struct alignas(8) FieldMapInline {
@@ -70,16 +78,43 @@ struct alignas(8) FieldMapInline {
         return reinterpret_cast<const FieldEntry*>(entries_ptr);
     }
 
+    const FieldEntry* find(SymbolId sym) const noexcept {
+        if (count == 0 || sym == 0 || entries_ptr == 0) {
+            return nullptr;
+        }
+        const FieldEntry* arr = entries_begin();
+        if (buckets_ptr == 0) {
+            for (uint32_t i = 0; i < count; ++i) {
+                if (arr[i].sym == sym) {
+                    return &arr[i];
+                }
+            }
+            return nullptr;
+        }
+        const auto* buckets = reinterpret_cast<const uint32_t*>(buckets_ptr);
+        uint32_t slot = hash_symbol_id(sym) & bucket_mask;
+        while (true) {
+            uint32_t idx = buckets[slot];
+            if (idx == kEmptyBucket) return nullptr;
+            if (arr[idx].sym == sym) {
+                return &arr[idx];
+            }
+            slot = (slot + 1) & bucket_mask;
+        }
+    }
+
+#if !defined(LANG_PURE_OPS_BITCODE)
     const FieldEntry& at(uint32_t idx) const;
-    const FieldEntry* find(SymbolId sym) const noexcept;
 
     static uint32_t next_pow2(uint32_t n) noexcept;
     static FieldMapInline build_view(const std::vector<FieldEntry>& entries, std::vector<uint32_t>& buckets_buf);
+#endif
 };
 
 static_assert(sizeof(FieldMapInline) == 24, "FieldMapInline must be 24 bytes");
 static_assert(alignof(FieldMapInline) == 8, "FieldMapInline must be 8-byte aligned");
 
+#if !defined(LANG_PURE_OPS_BITCODE)
 // Owns immutable flat FieldEntry[] & open-addressing uint32_t[] buffers for closed .rodata Shapes.
 class FieldMapArena {
 private:
@@ -100,5 +135,6 @@ public:
     FieldMapInline build(const std::vector<FieldEntry>& entries);
     FieldMapInline insert(const FieldMapInline& base, SymbolId sym, const PointerLayout& rel_ptr);
 };
+#endif
 
 } // namespace reverSilly::Lang::Runtime

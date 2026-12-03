@@ -189,8 +189,6 @@ private:
                         reads("lhs"); reads("rhs");
                         break;
                 }
-                // Keep proto_may_escape_this until ADR-0003 PR 4 lowers AstRuntimeOp via Embedded .bc / AotBridge.
-                out_.proto_may_escape_this.push_back(pid);
             },
         }, spec);
     }

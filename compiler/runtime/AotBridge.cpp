@@ -21,7 +21,6 @@ struct LangRtCtx {
     RuntimeContext rt;
     Evaluator ev;
     std::unordered_map<const void*, uint64_t> aot_proto_cache;
-    std::unordered_map<uint8_t, uint64_t> rt_intrinsic_cache;
 
     LangRtCtx() : rt(), ev(rt) {}
 };
@@ -62,6 +61,15 @@ uint64_t unbox_shape_addr(LangRtCtx* ctx, Value v, const char* fn_name) {
         fatal_error(std::string(fn_name) + ": expected valid Pointer(Shape)");
     }
     return sp.addr;
+}
+
+template <typename Fn>
+auto aot_try(Fn&& fn) -> decltype(fn()) {
+    try {
+        return fn();
+    } catch (const std::exception& ex) {
+        fatal_error(ex.what());
+    }
 }
 
 } // namespace
@@ -181,16 +189,6 @@ uint64_t lang_rt_register_aot_proto(LangRtCtx* ctx, const char* name, LangAotPro
     return addr;
 }
 
-uint64_t lang_rt_make_runtime_intrinsic(LangRtCtx* ctx, uint8_t runtime_op_kind) {
-    if (auto it = ctx->rt_intrinsic_cache.find(runtime_op_kind); it != ctx->rt_intrinsic_cache.end()) {
-        return it->second;
-    }
-    uint64_t addr = ctx->rt.prototypes.create_intrinsic(
-        RuntimeOp{static_cast<Ast::RuntimeIntrinsicKind>(runtime_op_kind)});
-    ctx->rt_intrinsic_cache.emplace(runtime_op_kind, addr);
-    return addr;
-}
-
 uint64_t lang_rt_make_ffi_extern(
     LangRtCtx* ctx,
     const char* lib_name,
@@ -226,6 +224,51 @@ uint64_t lang_rt_make_ffi_bind_ptr(
         ctx->rt.symbols.intern(std::string_view(cc ? cc : "", static_cast<size_t>(cc_len))),
     };
     return ctx->rt.prototypes.create_ffi_bind_ptr(spec);
+}
+
+void lang_rt_field_map_insert(
+    LangRtCtx* ctx, const void* fm, uint64_t sym, const void* rel_ptr, void* out_fm) {
+    FieldMapInline base{};
+    PointerLayout rel{};
+    std::memcpy(&base, fm, sizeof(FieldMapInline));
+    std::memcpy(&rel, rel_ptr, sizeof(PointerLayout));
+    FieldMapInline next = ctx->rt.shapes.field_maps.insert(base, sym, rel);
+    std::memcpy(out_fm, &next, sizeof(FieldMapInline));
+}
+
+void lang_rt_intern_shape(LangRtCtx* ctx, const void* shape_layout, void* out_ptr) {
+    ShapeLayout sl{};
+    std::memcpy(&sl, shape_layout, sizeof(ShapeLayout));
+    PointerLayout out = aot_try([&] { return ctx->rt.intern_shape(sl); });
+    std::memcpy(out_ptr, &out, sizeof(PointerLayout));
+}
+
+uint64_t lang_rt_symbol_byte_len(LangRtCtx* ctx, uint64_t sym) {
+    return aot_try([&] { return ctx->rt.symbols.name(sym).size(); });
+}
+
+uint8_t lang_rt_symbol_byte_at(LangRtCtx* ctx, uint64_t sym, uint64_t idx) {
+    return aot_try([&] { return ctx->rt.symbol_byte_at(sym, idx); });
+}
+
+Value lang_rt_symbol_to_bytes(LangRtCtx* ctx, uint64_t sym) {
+    return aot_try([&] { return ctx->rt.make_raw_bytes(ctx->rt.symbols.name(sym)); });
+}
+
+uint64_t lang_rt_symbol_intern_bytes(LangRtCtx* ctx, Value bytes_val) {
+    return aot_try([&] { return ctx->rt.symbol_intern_bytes(bytes_val); });
+}
+
+uint8_t lang_rt_bytes_at(LangRtCtx* ctx, Value bytes_val, uint64_t idx) {
+    return aot_try([&] { return ctx->rt.bytes_at(bytes_val, idx); });
+}
+
+Value lang_rt_bytes_slice(LangRtCtx* ctx, Value bytes_val, uint64_t start, uint64_t len) {
+    return aot_try([&] { return ctx->rt.bytes_slice(bytes_val, start, len); });
+}
+
+Value lang_rt_bytes_concat(LangRtCtx* ctx, Value lhs_val, Value rhs_val) {
+    return aot_try([&] { return ctx->rt.bytes_concat(lhs_val, rhs_val); });
 }
 
 Value lang_rt_this(LangRtCtx* ctx) {

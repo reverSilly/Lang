@@ -767,12 +767,79 @@ static void test_phase_b_unified_static_frame_abi() {
     assert(ft_ir.find("@lang_rt_make_sf_shape") == std::string::npos);
 }
 
+
+static void test_embedded_pure_ops_and_runtime_op_lowering_ir() {
+    if (!Backend::llvm_backend_available()) return;
+    using K = Ast::BuiltinKind;
+    auto make_raw1 = [](uint8_t v) { return make_raw1_expr(v); };
+    auto make_raw8 = [](uint64_t v) { return make_raw8_expr(v); };
+    auto keep_val = [&](Ast::ExprPtr v) {
+        return Ast::make_expr<Ast::BuiltinExpr>(
+            K::AllocateVal, std::vector<Ast::ExprPtr>{std::move(v), make_raw1(0)});
+    };
+
+    auto add_op = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "lhs", "rhs"}}));
+    auto eq_bytes_12 = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::EqBytes, 12, "lhs", "rhs"}}));
+    auto fm_count = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::IntrinsicVal{Ast::AstRuntimeOp{Ast::RuntimeIntrinsicKind::FieldMapCount}}));
+    auto fm_at = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::IntrinsicVal{Ast::AstRuntimeOp{Ast::RuntimeIntrinsicKind::FieldMapAt}}));
+    auto fm_insert = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::IntrinsicVal{Ast::AstRuntimeOp{Ast::RuntimeIntrinsicKind::FieldMapInsert}}));
+    auto sym_len = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::IntrinsicVal{Ast::AstRuntimeOp{Ast::RuntimeIntrinsicKind::SymbolByteLen}}));
+    auto bytes_concat = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::IntrinsicVal{Ast::AstRuntimeOp{Ast::RuntimeIntrinsicKind::BytesConcat}}));
+
+    auto ast = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        keep_val(add_op),
+        keep_val(eq_bytes_12),
+        keep_val(fm_count),
+        keep_val(fm_at),
+        keep_val(fm_insert),
+        keep_val(sym_len),
+        keep_val(bytes_concat),
+        make_raw8(0),
+    });
+
+    // At O0: embedded_ops.bc definitions are linked as internal @lang_bc_*; scalar ops emit direct LLVM IR.
+    Backend::LlvmEmitOptions o0_opts;
+    o0_opts.kind = Backend::LlvmEmitKind::Ir;
+    o0_opts.opt_level = 0;
+    Backend::LlvmEmitResult r0 = Backend::emit_llvm(ast, o0_opts);
+    std::string ir0(reinterpret_cast<const char*>(r0.bytes.data()), r0.bytes.size());
+    assert(ir0.find("define internal ") != std::string::npos);
+    assert(ir0.find("@lang_bc_add_i64") != std::string::npos);
+    assert(ir0.find("add i64") != std::string::npos);
+    assert(ir0.find("@lang_bc_eq_bytes") != std::string::npos);
+    assert(ir0.find("@lang_bc_field_map_count") != std::string::npos);
+    assert(ir0.find("@lang_bc_field_map_at") != std::string::npos);
+    assert(ir0.find("@lang_rt_field_map_insert") != std::string::npos);
+    assert(ir0.find("@lang_rt_symbol_byte_len") != std::string::npos);
+    assert(ir0.find("@lang_rt_bytes_concat") != std::string::npos);
+    assert(ir0.find("@lang_rt_make_runtime_intrinsic") == std::string::npos);
+
+    // At O2: internal @lang_bc_* pure helpers are inlined & DCE'd away.
+    Backend::LlvmEmitOptions o2_opts;
+    o2_opts.kind = Backend::LlvmEmitKind::Ir;
+    o2_opts.opt_level = 2;
+    Backend::LlvmEmitResult r2 = Backend::emit_llvm(ast, o2_opts);
+    std::string ir2(reinterpret_cast<const char*>(r2.bytes.data()), r2.bytes.size());
+    assert(ir2.find("@lang_bc_add_i64") == std::string::npos);
+    assert(ir2.find("@lang_bc_eq_bytes") == std::string::npos);
+    assert(ir2.find("@lang_bc_field_map_count") == std::string::npos);
+    assert(ir2.find("@lang_rt_make_runtime_intrinsic") == std::string::npos);
+}
+
 int main() {
     test_monomorphic_direct_calls_ir();
     test_static_frame_elimination_ir();
     test_lowered_val_boundary_and_zst_ir();
     test_nested_static_block_sret_ir();
     test_phase_b_unified_static_frame_abi();
+    test_embedded_pure_ops_and_runtime_op_lowering_ir();
     test_cpp_api();
     test_capabilities_llvm_emit();
     if (!Backend::llvm_backend_available()) {

@@ -6,10 +6,14 @@
 #include <vector>
 
 int main(int argc, char** argv) {
-    if (argc != 3) {
-        std::cerr << "Usage: embed_stub <input_binary> <output_cpp>\n";
+    if (argc != 3 && argc != 6) {
+        std::cerr << "Usage: embed_stub <input_binary> <output_cpp> [<header> <namespace> <fn_name>]\n";
         return 1;
     }
+
+    const std::string header = (argc == 6) ? argv[3] : "eval/EmbeddedStub.h";
+    const std::string ns = (argc == 6) ? argv[4] : "reverSilly::Lang::Eval";
+    const std::string fn_name = (argc == 6) ? argv[5] : "embedded_lang_stub";
 
     std::ifstream ifs(argv[1], std::ios::binary | std::ios::ate);
     if (!ifs) {
@@ -34,10 +38,10 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::fputs("#include \"eval/EmbeddedStub.h\"\n\n", out);
-    std::fputs("namespace reverSilly::Lang::Eval {\n", out);
+    std::fprintf(out, "#include \"%s\"\n\n", header.c_str());
+    std::fprintf(out, "namespace %s {\n", ns.c_str());
     std::fputs("namespace {\n", out);
-    std::fputs("alignas(16) constexpr uint8_t kStubBytes[] = {\n", out);
+    std::fputs("alignas(16) constexpr uint8_t kEmbeddedBytes[] = {\n", out);
 
     static constexpr char kHex[] = "0123456789abcdef";
     std::string line;
@@ -61,10 +65,10 @@ int main(int argc, char** argv) {
 
     std::fputs("};\n", out);
     std::fputs("} // namespace\n\n", out);
-    std::fputs("std::span<const uint8_t> embedded_lang_stub() {\n", out);
-    std::fputs("    return {kStubBytes, sizeof(kStubBytes)};\n", out);
+    std::fprintf(out, "std::span<const uint8_t> %s() {\n", fn_name.c_str());
+    std::fputs("    return {kEmbeddedBytes, sizeof(kEmbeddedBytes)};\n", out);
     std::fputs("}\n", out);
-    std::fputs("} // namespace reverSilly::Lang::Eval\n", out);
+    std::fprintf(out, "} // namespace %s\n", ns.c_str());
 
     if (std::fclose(out) != 0) {
         std::cerr << "embed_stub: failed to close output '" << argv[2] << "'\n";
