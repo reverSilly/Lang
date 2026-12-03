@@ -27,7 +27,7 @@ const char* enum_name(E v, const char* const (&tbl)[N]) {
 constexpr const char* kBuiltins[] = {
     "this", "caller", "in", "evaluate", "block", "new", "destroy", "coro_root_frame",
     "allocate", "allocate_val", "touch", "bind", "drop", "deref", "write",
-    "parent", "field", "shape", "branch", "break", "resume",
+    "field", "shape", "branch", "break", "resume",
 };
 constexpr const char* kIntBin[] = {
     "add", "sub", "mul", "sdiv", "udiv", "srem", "urem",

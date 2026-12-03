@@ -14,7 +14,7 @@ const std::unordered_map<std::string_view, BuiltinSpec>& builtin_table() {
 
         // 5 evaluation & coroutine lifecycle / reflection primitives
         {"evaluate", {K::Evaluate, 1}},
-        {"block", {K::Block, 2}},
+        {"block", {K::Block, 2, 3}},
         {"new", {K::New, 1}},
         {"destroy", {K::Destroy, 1}},
         {"coro_root_frame", {K::CoroRootFrame, 1}},
@@ -30,8 +30,7 @@ const std::unordered_map<std::string_view, BuiltinSpec>& builtin_table() {
         {"deref", {K::Deref, 1}},
         {"write", {K::Write, 2}},
 
-        // 3 navigation & reflection primitives
-        {"parent", {K::Parent, 1}},
+        // 2 navigation & reflection primitives
         {"field", {K::Field, 2}},
         {"shape", {K::Shape, 1}},
 
@@ -178,10 +177,14 @@ void Frontend::register_layer0() {
                 args.push_back(ctx.eval.evaluate(ctx.grammar, ctx.input, *arg_child));
             }
         }
-        if (args.size() != it->second.arity) {
+        if (!it->second.accepts_arity(args.size())) {
+            std::string expected = std::to_string(it->second.arity);
+            if (it->second.variadic_step > 0) {
+                expected += " + " + std::to_string(it->second.variadic_step) + "*N";
+            }
             throw Peg::ParseError(
                 ctx.location(),
-                "builtin '#" + name + "' expects " + std::to_string(it->second.arity) +
+                "builtin '#" + name + "' expects " + expected +
                     " argument(s), got " + std::to_string(args.size()));
         }
         return Ast::make_expr<Ast::BuiltinExpr>(it->second.kind, std::move(args));

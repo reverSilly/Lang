@@ -31,6 +31,9 @@ public:
     std::optional<int32_t> value_id(const AstValue& av) const;
     std::optional<int32_t> intrinsic_proto_id(const AstIntrinsicSpec& spec) const;
 
+    const Expr* expr(int32_t eid) const noexcept {
+        return (eid > 0 && static_cast<size_t>(eid) < exprs_.size()) ? exprs_[static_cast<size_t>(eid)] : nullptr;
+    }
     const AstValue* value(int32_t vid) const noexcept; // vid=0 -> nullptr (root proto)
     int32_t value_shape(int32_t vid) const noexcept;
     int32_t shape_of_value(const AstValue& av) const;

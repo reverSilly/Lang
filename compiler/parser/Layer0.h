@@ -13,14 +13,20 @@ namespace reverSilly::Lang::Parser {
 
 struct BuiltinSpec {
     Ast::BuiltinKind kind;
-    size_t arity;
+    size_t arity;             // fixed arity (or minimum arity when variadic_step > 0)
+    size_t variadic_step = 0; // 0 = exact arity; >0 = arity + k * variadic_step
+
+    constexpr bool accepts_arity(size_t n) const noexcept {
+        if (variadic_step == 0) return n == arity;
+        return n >= arity && ((n - arity) % variadic_step == 0);
+    }
 };
 
 const std::unordered_map<std::string_view, BuiltinSpec>& builtin_table();
 std::string unescape_word(std::string_view raw);
 
 // Unified extensible Frontend:
-// Layer 0 has 5 hardcoded symbols (\, !...!, #, (,), ;) and 21 symmetric Core builtins.
+// Layer 0 has 5 hardcoded symbols (\, !...!, #, (,), ;) and 20 symmetric Core builtins.
 class Frontend {
 public:
     Peg::Grammar grammar;
