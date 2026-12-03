@@ -52,7 +52,8 @@ static Value sample_struct_block_proto(LangRtCtx* ctx, uint8_t* out_is_break) {
 
 static Value sample_break_proto(LangRtCtx* ctx, uint8_t* out_is_break) {
     Value self = lang_rt_this(ctx);
-    Value par = lang_rt_parent(ctx, self);
+    Value par_slot = lang_rt_field(ctx, self, push_sym(ctx, "__parent", 8));
+    Value par = lang_rt_deref(ctx, par_slot);
     Value sym = push_sym(ctx, "outer_v", 7);
     Value pf = lang_rt_field(ctx, par, sym);
     Value val = lang_rt_deref(ctx, pf);
@@ -95,7 +96,7 @@ static void test_aot_proto_block_break_and_exit_code() {
     uint64_t off_ps = lang_rt_scratch_push(ctx, &p_struct_addr, 8, 8);
     Value p_struct{lang_rt_shape_proto(ctx), off_ps};
 
-    Value blk_ptr = lang_rt_block(ctx, p_struct, 0);
+    Value blk_ptr = lang_rt_block(ctx, p_struct, 0, 0, nullptr, nullptr, nullptr);
     Value closed_val = lang_rt_deref(ctx, blk_ptr);
     assert(lang_rt_extract_exit_code(ctx, closed_val) == 42);
 
@@ -108,7 +109,10 @@ static void test_aot_proto_block_break_and_exit_code() {
     uint64_t off_pb = lang_rt_scratch_push(ctx, &p_brk_addr, 8, 8);
     Value p_brk{lang_rt_shape_proto(ctx), off_pb};
 
-    Value brk_ptr = lang_rt_block(ctx, p_brk, 0);
+    uint64_t par_sym = lang_rt_intern_sym(ctx, "__parent", 8);
+    Value par_val = lang_rt_this(ctx);
+    uint8_t par_mut = 0;
+    Value brk_ptr = lang_rt_block(ctx, p_brk, 0, 1, &par_sym, &par_val, &par_mut);
     Value brk_val = lang_rt_deref(ctx, brk_ptr);
     assert(read_u64(ctx, brk_val) == 77);
 

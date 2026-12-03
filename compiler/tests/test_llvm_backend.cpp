@@ -694,17 +694,17 @@ static void test_phase_b_unified_static_frame_abi() {
         });
     };
     auto this_expr = [&]() { return Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{}); };
-    auto parent_of = [&](Ast::ExprPtr e) {
-        return Ast::make_expr<Ast::BuiltinExpr>(K::Parent, std::vector<Ast::ExprPtr>{std::move(e)});
-    };
     auto field_of = [&](Ast::ExprPtr base, std::string name) {
         return Ast::make_expr<Ast::BuiltinExpr>(K::Field, std::vector<Ast::ExprPtr>{std::move(base), make_sym(std::move(name))});
     };
     auto deref_of = [&](Ast::ExprPtr p) {
         return Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{std::move(p)});
     };
+    auto parent_of = [&](Ast::ExprPtr e) {
+        return deref_of(field_of(std::move(e), "__parent"));
+    };
 
-    // 1. Bare #this stored into slot `self_p`, then accessed via #field(#parent(#deref(#field(#this, self_p))), outer_x)
+    // 1. Bare #this stored into slot `self_p`, then accessed via #field(#deref(#field(#deref(#field(#this, self_p)), __parent)), outer_x)
     auto inner_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
         make_bind("self_p", this_expr(), 0),
         Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{
@@ -713,6 +713,9 @@ static void test_phase_b_unified_static_frame_abi() {
     });
     auto inner_blk = Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
         Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{inner_body})),
+        make_raw1(0),
+        make_sym("__parent"),
+        this_expr(),
         make_raw1(0),
     });
     auto outer_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
@@ -732,7 +735,8 @@ static void test_phase_b_unified_static_frame_abi() {
     Backend::LlvmEmitResult res = Backend::emit_llvm(outer_blk, ir_opts);
     std::string ir(reinterpret_cast<const char*>(res.bytes.data()), res.bytes.size());
     assert(ir.find("call %LangVal @lang_rt_block") == std::string::npos);
-    assert(ir.find("@lang_rt_make_sf_shape") != std::string::npos);
+    assert(ir.find("@lang_rt_make_sf_shape") == std::string::npos);
+    assert(ir.find("@lang_rt_parent") == std::string::npos);
     assert(ir.find("@lang_sf_proto_") != std::string::npos);
 
     // 2. Deterministic fallthrough with temporary #bind + #drop
