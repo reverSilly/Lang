@@ -14,7 +14,7 @@ const HybridLowerer::StaticFrameLayout& HybridLowerer::get_or_create_static_fram
 
     StaticFrameLayout layout;
     layout.frame_id = frame_id;
-    layout.max_align = 8; // parent fatptr (PointerLayout) requires align 8
+    layout.max_align = 1;
 
     std::vector<std::pair<int32_t, int32_t>> sorted_slots;
     if (auto it = analysis_.frame_static_slots.find(frame_id); it != analysis_.frame_static_slots.end()) {
@@ -50,13 +50,9 @@ const HybridLowerer::StaticFrameLayout& HybridLowerer::get_or_create_static_fram
         layout.slots.push_back(std::move(sl));
     }
 
-    // Negative-offset leading header layout:
-    //   [optional pad | parent: PointerLayout (24B)] | (this.addr)[slots...]
-    // header_size is a multiple of max_align (>= 8), so this.addr is max_align-aligned
-    // and *(const PointerLayout*)(this.addr - 24) is always 8-byte aligned.
-    layout.header_size = align_up(24, layout.max_align);
+    // Unified flat open-frame layout: all seeded & bound slots start at offset 0 (no negative header).
     layout.body_size = std::max<uint64_t>(1, align_up(cur_off, layout.max_align));
-    layout.alloc_size = layout.header_size + layout.body_size;
+    layout.alloc_size = layout.body_size;
 
     auto [ins_it, _] = sf_layout_cache_.emplace(frame_id, std::move(layout));
     return ins_it->second;
@@ -216,7 +212,7 @@ llvm::Function* HybridLowerer::get_or_emit_sf_proto_fn(
     if (sret_shape_id > 0) {
         param_tys.push_back(ptr_ty_); // arg 2: out_val (sret)
     }
-    param_tys.push_back(ptr_ty_); // this_sf (parent fatptr lives at this_sf - 24)
+    param_tys.push_back(ptr_ty_); // this_sf
 
     llvm::Type* ret_ty = (sret_shape_id > 0) ? void_ty_ : static_cast<llvm::Type*>(lang_val_ty_);
     auto* fn_ty = llvm::FunctionType::get(ret_ty, param_tys, false);
@@ -279,36 +275,37 @@ LoweredVal HybridLowerer::emit_call_sf_proto(
 }
 
 std::optional<LoweredVal> HybridLowerer::emit_static_block_call(
-    const Ast::Expr* block_expr, const Ast::ExprPtr& body) {
+    const Ast::BuiltinExpr& b, const Ast::Expr* block_expr, const Ast::ExprPtr& body) {
     const int32_t b_id = *analysis_.index->expr_id(block_expr);
     const StaticFrameLayout& layout = get_or_create_static_frame_layout(b_id);
+
+    // Evaluate all (sym_i, val_i, mut_i) seeds in parent context before entering child frame.
+    struct EvalSeed {
+        const StaticSlotLayout* slot;
+        LoweredVal val;
+    };
+    std::vector<EvalSeed> eval_seeds;
+    for (size_t i = 2; i + 2 < b.args.size(); i += 3) {
+        if (!lower_expr(b.args[i])) return std::nullopt;
+        auto val = lower_expr(b.args[i + 1]);
+        if (!val) return std::nullopt;
+        if (!lower_expr(b.args[i + 2])) return std::nullopt;
+        if (auto sym_name = analysis_.expr_const_symbol(b.args[i].get())) {
+            auto nit = layout.sym_name_to_idx.find(*sym_name);
+            if (nit != layout.sym_name_to_idx.end()) {
+                eval_seeds.push_back(EvalSeed{&layout.slots[static_cast<size_t>(nit->second)], *val});
+            }
+        }
+    }
 
     auto* backing_ty = llvm::ArrayType::get(i8_ty_, layout.alloc_size);
     llvm::AllocaInst* backing = create_entry_alloca(backing_ty, ("sf.frame." + std::to_string(b_id)).c_str());
     backing->setAlignment(llvm::Align(layout.max_align));
+    llvm::Value* this_sf = backing;
 
-    llvm::Value* this_sf = builder_.CreateInBoundsGEP(
-        i8_ty_, backing, llvm::ConstantInt::get(i64_ty_, layout.header_size), "sf.this");
-    llvm::Value* parent_hdr = builder_.CreateInBoundsGEP(
-        i8_ty_, this_sf, llvm::ConstantInt::getSigned(i64_ty_, -24), "sf.parent.hdr");
-
-    // Initialize leading parent fatptr at this.addr - 24.
-    if (fn_ctx_.cur_sf_id > 0) {
-        emit_store_pointer_layout(
-            parent_hdr,
-            builder_.CreatePtrToInt(fn_ctx_.cur_sf_ptr, i64_ty_),
-            emit_sf_shape_addr(fn_ctx_.cur_sf_id),
-            llvm::ConstantInt::get(i64_ty_, 1));
-    } else {
-        ++fn_ctx_.scratch_ops_counter;
-        llvm::Value* dyn_parent = builder_.CreateCall(
-            rt_fn("lang_rt_this", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg()});
-        llvm::Value* off = builder_.CreateExtractValue(dyn_parent, {1});
-        llvm::Value* src_ptr = scratch_data_ptr(off);
-        builder_.CreateMemCpy(
-            parent_hdr, llvm::MaybeAlign(8),
-            src_ptr, llvm::MaybeAlign(1),
-            llvm::ConstantInt::get(i64_ty_, 24));
+    for (const auto& seed : eval_seeds) {
+        llvm::Value* slot_ptr = emit_sf_slot_ptr(this_sf, *seed.slot);
+        emit_store_lowered_to_ptr(slot_ptr, seed.slot->shape_id, seed.val);
     }
 
     const int32_t sret_shape_id = analysis_.frame_break_sret_shape(b_id);
@@ -398,7 +395,7 @@ std::optional<LoweredVal> HybridLowerer::try_emit_static_block(
                     if (!lower_expr(b.args[0])) return std::nullopt;
                     auto mut_val = lower_expr(b.args[1]);
                     if (!mut_val) return std::nullopt;
-                    auto out = emit_static_block_call(expr, ap->ast);
+                    auto out = emit_static_block_call(b, expr, ap->ast);
                     if (!out) return std::nullopt;
                     if (unwrap_deref) {
                         return out;

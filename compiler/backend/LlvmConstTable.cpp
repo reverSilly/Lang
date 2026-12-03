@@ -235,7 +235,7 @@ llvm::Value* HybridLowerer::emit_sf_shape_addr(int32_t frame_id) {
             sh.fields.push_back(Ast::AstField{
                 sl.name, sl.offset, fsh ? *fsh : Ast::AstShape{}, sl.mutability});
         }
-        cid = register_const_entry(0, 0, 1, false, nullptr, ConstStaticFrameShapeSpec{std::move(sh)});
+        cid = register_const_entry(0, 0, 1, false, nullptr, ConstRuntimeShapeSpec{std::move(sh)});
         sf_shape_cid_cache_.emplace(frame_id, cid);
     }
     llvm::Value* sh_ptr = builder_.CreateInBoundsGEP(
@@ -450,13 +450,6 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                 },
                 [&](const ConstRuntimeShapeSpec& sp) {
                     store_shape(e.id, lower_shape(sp.shape));
-                },
-                [&](const ConstStaticFrameShapeSpec& sp) {
-                    llvm::Value* base_sh = lower_shape(sp.shape);
-                    llvm::Value* sf_sh = builder_.CreateCall(
-                        rt_fn("lang_rt_make_sf_shape", i64_ty_, {ptr_ty_, i64_ty_}),
-                        {rt_ctx_arg(), base_sh});
-                    store_shape(e.id, sf_sh);
                 },
             },
             e.spec);

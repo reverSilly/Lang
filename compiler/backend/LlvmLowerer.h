@@ -85,10 +85,9 @@ private:
 
     struct StaticFrameLayout {
         int32_t frame_id = 0;
-        uint64_t max_align = 8;
-        uint64_t header_size = 24; // align_up(24, max_align); parent fatptr lives at this.addr - 24
+        uint64_t max_align = 1;
         uint64_t body_size = 1;    // >= 1 so ShapeLayout::size > 0
-        uint64_t alloc_size = 25;  // header_size + body_size
+        uint64_t alloc_size = 1;   // == body_size (no negative-offset header)
         std::vector<StaticSlotLayout> slots;
         std::unordered_map<int32_t, size_t> sym_id_to_idx;
         SymNameMap sym_name_to_idx;
@@ -137,7 +136,6 @@ private:
     struct ConstStructFieldRef { std::string name; uint64_t offset = 0; uint8_t mutability = 0; uint32_t child_id = 0; };
     struct ConstStructSpec { uint64_t size = 0; uint64_t align = 1; std::vector<ConstStructFieldRef> fields; };
     struct ConstRuntimeShapeSpec { Ast::AstShape shape; };
-    struct ConstStaticFrameShapeSpec { Ast::AstShape shape; };
 
     using ConstSpec = std::variant<
         ConstRawSpec,
@@ -148,8 +146,7 @@ private:
         ConstFfiExternSpec,
         ConstFfiBindPtrSpec,
         ConstStructSpec,
-        ConstRuntimeShapeSpec,
-        ConstStaticFrameShapeSpec>;
+        ConstRuntimeShapeSpec>;
 
     struct ConstEntry {
         uint32_t id = 0;
@@ -211,8 +208,15 @@ private:
     LoweredVal emit_eval_proto_and_check_break(llvm::Value* proto_val);
     llvm::Function* try_monomorphic_target(const Ast::Expr* expr, int branch_idx = 0);
     std::optional<LoweredVal> try_lower_static_frame_builtin(const Ast::BuiltinExpr& b, bool& handled);
-    std::optional<LoweredVal> lower_memory_builtin(const Ast::BuiltinExpr& b);
+    std::optional<LoweredVal> lower_memory_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr);
     std::optional<LoweredVal> lower_control_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled);
+    struct PackedBlockSeeds {
+        llvm::Value* count = nullptr;
+        llvm::Value* syms = nullptr;
+        llvm::Value* vals = nullptr;
+        llvm::Value* muts = nullptr;
+    };
+    PackedBlockSeeds emit_pack_block_seeds(llvm::ArrayRef<LoweredVal> seed_args);
     std::optional<LoweredVal> lower_dynamic_builtin(const Ast::BuiltinExpr& b);
     std::optional<LoweredVal> lower_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr);
     std::optional<LoweredVal> lower_expr(const Ast::ExprPtr& expr);
@@ -260,7 +264,7 @@ private:
         int32_t sret_shape_id,
         llvm::Value* this_sf_ptr,
         bool propagate_break);
-    std::optional<LoweredVal> emit_static_block_call(const Ast::Expr* block_expr, const Ast::ExprPtr& body);
+    std::optional<LoweredVal> emit_static_block_call(const Ast::BuiltinExpr& b, const Ast::Expr* block_expr, const Ast::ExprPtr& body);
     std::optional<LoweredVal> try_emit_static_block(
         const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool unwrap_deref);
     std::optional<LoweredVal> emit_monomorphic_proto_in_static_frame(int32_t proto_id);
