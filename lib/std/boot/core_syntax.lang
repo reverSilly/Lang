@@ -26,7 +26,7 @@ p_sub_i64   := $#block(^( width := $#parent(#this).W8 ; lhs := a ; rhs := b ; #b
 p_mul_i64   := $#block(^( width := $#parent(#this).W8 ; lhs := a ; rhs := b ; #break(#evaluate($#parent(#this).caps.intrinsics.mul_int)) ), $.F) ;
 p_lt_i64    := $#block(^( signed := $#parent(#this).T ; width := $#parent(#this).W8 ; lhs := a ; rhs := b ; #break(#evaluate($#parent(#this).caps.intrinsics.lt_int)) ), $.F) ;
 p_eq_i64    := $#block(^( width := $#parent(#this).W8 ; lhs := a ; rhs := b ; #break(#evaluate($#parent(#this).caps.intrinsics.eq_bytes)) ), $.F) ;
-p_eq_sym    := $#block(^( width := $#parent(#this).W4 ; lhs := a ; rhs := b ; #break(#evaluate($#parent(#this).caps.intrinsics.eq_bytes)) ), $.F) ;
+p_eq_sym    := $#block(^( width := $#parent(#this).W8 ; lhs := a ; rhs := b ; #break(#evaluate($#parent(#this).caps.intrinsics.eq_bytes)) ), $.F) ;
 p_eq_raw1   := $#block(^( width := $#parent(#this).W1 ; lhs := a ; rhs := b ; #break(#evaluate($#parent(#this).caps.intrinsics.eq_bytes)) ), $.F) ;
 p_u8_to_i64 := $#block(^( signed := $#parent(#this).F ; from := $#parent(#this).W1 ; to := $#parent(#this).W8 ; src := b ; #break(#evaluate($#parent(#this).caps.intrinsics.ext_int)) ), $.F) ;
 ! Pure stageable Pointer(Shape) O(1) equality: compares a.addr == b.addr via p_eq_i64 !
