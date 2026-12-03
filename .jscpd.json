@@ -1,0 +1,18 @@
+{
+  "minLines": 15,
+  "minTokens": 90,
+  "mode": "mild",
+  "format": ["cpp"],
+  "pattern": "compiler/**/*.{h,cpp}",
+  "ignore": [
+    "compiler/tests/**",
+    "**/build*/**"
+  ],
+  "ignorePattern": [
+    "(?s)/\\* jscpd:ignore-start \\*/.*?/\\* jscpd:ignore-end \\*/"
+  ],
+  "reporters": ["console"],
+  "exitCode": 1,
+  "noColors": true,
+  "noTips": true
+}
