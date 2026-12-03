@@ -346,14 +346,8 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                 },
                 [&](const ConstShapeSpec& sp) {
                     llvm::Value* target_sh = lower_shape(sp.shape);
-                    llvm::Value* base = data_slot_ptr(e.data_off);
-                    builder_.CreateStore(target_sh, base);
-                    builder_.CreateStore(
-                        get_meta_sh(),
-                        builder_.CreateInBoundsGEP(i8_ty_, base, llvm::ConstantInt::get(i64_ty_, 8)));
-                    builder_.CreateStore(
-                        llvm::ConstantInt::get(i64_ty_, 0),
-                        builder_.CreateInBoundsGEP(i8_ty_, base, llvm::ConstantInt::get(i64_ty_, 16)));
+                    emit_store_pointer_layout(
+                        data_slot_ptr(e.data_off), target_sh, get_meta_sh(), llvm::ConstantInt::get(i64_ty_, 0));
                     store_shape(e.id, get_ptr_sh());
                 },
                 [&](const ConstProtoSpec& sp) {

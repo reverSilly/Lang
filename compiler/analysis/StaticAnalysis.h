@@ -113,8 +113,12 @@ struct AnalysisResult {
     std::unordered_map<int32_t, std::pair<int32_t, int32_t>> expr_static_slots; // expr_id -> (target_frame_id, sym_id)
     std::unordered_map<int32_t, std::vector<std::pair<int32_t, int32_t>>> frame_static_slots; // frame -> [(sym_id, shape_id)]
     std::unordered_map<int32_t, StaticFallthroughPlan> frame_fallthrough_plans; // frame_id -> deterministic fallthrough plan
+    std::unordered_map<uint64_t, int32_t> proto_sret_shapes;                    // (frame_id<<32 | proto_id) -> shape_id
+    std::unordered_map<int32_t, int32_t> frame_break_sret_shapes;               // frame_id -> break sret shape_id
 
     bool is_static_frame(const Ast::Expr* block_expr) const;
+    int32_t proto_sret_shape(int32_t frame_id, int32_t proto_id) const noexcept;
+    int32_t frame_break_sret_shape(int32_t frame_id) const noexcept;
     bool frame_always_breaks_by_id(int32_t frame_id) const;
     const StaticFallthroughPlan* frame_fallthrough_plan(int32_t frame_id) const;
     std::optional<int32_t> monomorphic_eval_proto(const Ast::Expr* eval_expr) const;

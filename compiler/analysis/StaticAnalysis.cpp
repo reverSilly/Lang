@@ -222,6 +222,18 @@ ExtractedFacts extract_facts(const Ast::ExprPtr& root) {
     return FactExtractor().run(root);
 }
 
+int32_t AnalysisResult::proto_sret_shape(int32_t frame_id, int32_t proto_id) const noexcept {
+    const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(frame_id)) << 32) |
+                         static_cast<uint32_t>(proto_id);
+    auto it = proto_sret_shapes.find(key);
+    return (it != proto_sret_shapes.end()) ? it->second : 0;
+}
+
+int32_t AnalysisResult::frame_break_sret_shape(int32_t frame_id) const noexcept {
+    auto it = frame_break_sret_shapes.find(frame_id);
+    return (it != frame_break_sret_shapes.end()) ? it->second : 0;
+}
+
 bool AnalysisResult::is_static_frame(const Ast::Expr* block_expr) const {
     auto eid = index ? index->expr_id(block_expr) : std::nullopt;
     return eid && static_frames.contains(*eid);
@@ -416,6 +428,22 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
     for (auto& t : *rel("expr_const_raw1")) {
         souffle::RamSigned e = 0, b = 0; t >> e >> b;
         res.expr_const_raw1s.emplace(static_cast<int32_t>(e), static_cast<uint8_t>(b ? 1 : 0));
+    }
+    for (auto& t : *rel("proto_sret_shape")) {
+        souffle::RamSigned f = 0, p = 0, sh = 0; t >> f >> p >> sh;
+        const int32_t sh_id = static_cast<int32_t>(sh);
+        if (res.shape_layout(sh_id) != nullptr) {
+            const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(f)) << 32) |
+                                 static_cast<uint32_t>(p);
+            res.proto_sret_shapes.emplace(key, sh_id);
+        }
+    }
+    for (auto& t : *rel("frame_break_sret_shape")) {
+        souffle::RamSigned f = 0, sh = 0; t >> f >> sh;
+        const int32_t sh_id = static_cast<int32_t>(sh);
+        if (res.shape_layout(sh_id) != nullptr) {
+            res.frame_break_sret_shapes.emplace(static_cast<int32_t>(f), sh_id);
+        }
     }
 
     // Build deterministic fallthrough closure plans for static frames that may fall through.
