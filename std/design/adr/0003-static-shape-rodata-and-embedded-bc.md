@@ -61,18 +61,21 @@
   - `FieldMapInsert`、`InternShape`、`Symbol*`、`BytesSlice`、`BytesConcat` 直接降级为 `AotBridge` 调用，绕开 `lang_rt_eval_proto` 与 `Evaluator.cpp` 的 `switch` 解释派发。
 - **构建前提**：启用 `LANG_ENABLE_LLVM=ON` 时，CMake 查找并绑定与 `LLVM_VERSION_MAJOR` 同大版本的 `clang++`。
 
-### 决策 4：删除 `#parent` Core Builtin，以 `__parent: Pointer`（offset 0）与显式 `#drop` 统一帧模型
+### 决策 4：删除 `#parent` Core Builtin，以 `#block(proto, is_mut, with_parent)` 与 `__parent @ 0` 统一帧模型
 
 - **删除 `#parent` 原语（Core Builtins 21 → 20）**：
   - 不再保留独立的 `#parent(ptr)` Core Builtin；父帧导航统一为普通字段查找与解引用（`#deref(#field(ptr, __parent))`）。
+- **`#block` 显式控制父帧注入（3 参：`#block(proto, is_mut, with_parent: raw1)`）**：
+  - **`with_parent = 0`（隔离块 / 纯数据块）**：不注入 `__parent`，零 24B 槽位开销且天然与外层词法环境隔离；`{}` 天然闭合为 0B `Unit`，纯字面量结构体无需任何 `#drop`。
+  - **`with_parent = 1`（词法嵌套块）**：进入子帧时注入只读绑定槽 **`__parent: Pointer`**（`offset 0`，24B，`mutability = 0`；根帧存空指针 `{0, 0, 0}`）。
 - **开放帧布局统一（offset 0，零负偏移头、零外部追踪表）**：
-  - **进入 `#block` 时**：自动在子帧中注入只读绑定槽 **`__parent: Pointer`**（`offset 0`，24B，`mutability = 0`；根帧存空指针 `{0, 0, 0}`）。
-  - **静态开放帧**：取消 `-24B` 负偏移头与 `header_size`，直接作为普通 `alloca` 结构体排布（`__parent @ 0`，用户槽位从 offset 24 起按对齐紧密排布）；其 `ShapeLayout` 走统一 `.rodata` 发射。
-  - **动态开放帧（`ConstructingFrame`）**：在 `live_shape` 中以同一方式暴露 `__parent` 绑定槽。
-  - **收益**：彻底删除 `LangRtCtx::sf_shapes`、`lang_rt_make_sf_shape` 与 `lang_rt_parent` / `find_open_frame` 路径；父帧访问退化为唯一的纯只读 `#field` + `#deref`，LLVM 可透过 `.rodata` + `.bc` 直接将其折叠为单条 `load`（开放帧）或常量空指针（不含 `__parent` 的闭合结构体）。
-- **闭合语义（确认采用路线 A：Core 零隐式删除，由 stdlib 显式 `#drop`）**：
+  - **静态开放帧**：取消 `-24B` 负偏移头与 `header_size`，直接作为普通 `alloca` 结构体排布（`with_parent = 1` 时 `__parent @ 0`、用户槽位从 offset 24 起紧密排布；`with_parent = 0` 时用户槽位直接从 offset 0 起）；其 `ShapeLayout` 走统一 `.rodata` 发射。
+  - **动态开放帧（`ConstructingFrame`）**：在 `with_parent = 1` 时以同一方式在 `live_shape` 中暴露 `__parent` 绑定槽。
+  - **收益**：彻底删除 `LangRtCtx::sf_shapes`、`lang_rt_make_sf_shape` 与 `lang_rt_parent` / `find_open_frame` 路径；父帧访问退化为唯一的纯只读 `#field` + `#deref`，LLVM 可透过 `.rodata` + `.bc` 直接折叠为单条 `load`（开放帧）或常量空指针（不含 `__parent` 的闭合结构体）。
+- **闭合语义（Core 零隐式注入、零隐式删除）**：
   - Core `#block` 闭合规则保持极简且零特判：仅保留全部 `Live` 已绑定槽、丢弃 `Uninitialized` 与未绑定槽，**绝不隐式删除 `__parent`**。
-  - 由 `#break(v)` 退出的函数/循环/分支块本身不发生 fallthrough 闭合，无需任何额外操作；需要 fallthrough 闭合为干净结构体的块，由 Layer 1 语法 / stdlib 在块尾显式插入 `#drop(#field(#this, __parent))`（静态帧的 `StaticFallthroughPlan` 天然支持识别并剔除 `#drop` 槽位）。
+  - 走 `#break(v)` 退出的函数/循环/分支块本身不发生 fallthrough 闭合，无需 `#drop`；
+  - 对 `with_parent = 1` 且需要 fallthrough 闭合为干净结构体的块（例如捕获外层变量的 `{ x = a; y = 20 }`），由 Layer 1 语法 / stdlib 在块尾显式插入 `#drop(#field(#this, __parent))`（静态帧的 `StaticFallthroughPlan` 天然支持识别并剔除 `#drop` 槽位）。
 - **淘汰方案记录（`ptr.addr - 24` + 外部标记）**：
   - 若将 `__parent` 藏在 `ptr.addr - 24` 且不作为 `FieldEntry` 暴露，则无法删除 `#parent` 原语，且仍需维护独立追踪表或额外标记位区分“有 `-24B` 头的开放帧”与“普通闭合结构体”，会重新引入第二套事实并阻碍 LLVM 特化。因此不采用。
 - **后续可选演进：基于 `mmap` 的连续不搬家动态 `OpenFrame` 栈**：
@@ -102,9 +105,9 @@
    - 落地 64 位确定性内容哈希 `SymbolId`（`SymbolHash.h`、`SymbolPool`、`FieldEntry` 40B、`CORE_SPEC.md` 同步）；
    - 修复 `LlvmBackend.cpp:359` `emit_runtime_shape_addr` 错用 `sf_shape` 的 bug；
    - 补齐 `StaticAnalysis.cpp` 对 15 个 `AstRuntimeOp` 的 `intrinsic_reads_slot`、`proto_return_shape` 与纯只读逃逸放开。
-2. **PR 2（删除 `#parent`，落地 `__parent @ 0` 统一帧模型）**：
-   - 移除 Core `#parent` Builtin（21 → 20），`#block` 注入只读 `__parent @ 0` 槽位；
-   - 更新 Layer 1 语法 / stdlib 在 fallthrough 块尾显式 `#drop(#field(#this, __parent))`；
+2. **PR 2（删除 `#parent`，落地 `#block(proto, is_mut, with_parent)` 与 `__parent @ 0` 统一帧模型）**：
+   - 移除 Core `#parent` Builtin（21 → 20），`#block` 改为 3 参按 `with_parent` 显式注入只读 `__parent @ 0` 槽位；
+   - 更新 Layer 1 语法 / stdlib（纯隔离块传 `with_parent = 0`，捕获外层变量的 fallthrough 结构体块传 `with_parent = 1` 并在块尾显式 `#drop(#field(#this, __parent))`）；
    - 删除 `LangRtCtx::sf_shapes`、`lang_rt_make_sf_shape` 与 `-24B` 负偏移头，同步更新 `CORE_SPEC.md` 与 `static_analysis.dl`。
 3. **PR 3（`.rodata` 静态 Shape + 单一真相源 Embedded `.bc`）**：
    - 12 个内置 `ShapeLayout` 静态化 + `ShapeArena::register_static_shape` + `linkonce_odr` COMDAT 发射；
