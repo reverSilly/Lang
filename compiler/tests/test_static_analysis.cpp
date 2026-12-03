@@ -370,7 +370,7 @@ void test_branch_static_slot_and_parent_disqualification() {
     auto slot_info = res.expr_static_slot(x_field.get());
     assert(slot_info.has_value());
     assert(slot_info->first == br_blk_id);
-    assert(res.index->symbols().name(static_cast<Utility::SymbolId>(slot_info->second)) == "x");
+    assert(res.index->sym_name(slot_info->second) == "x");
 
     // Transitive disqualification: inner_esc_blk uses #touch -> outer_blk must NOT be a StaticFrame!
     assert(!res.is_static_frame(inner_esc_blk.get()));

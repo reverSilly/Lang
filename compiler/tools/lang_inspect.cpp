@@ -302,8 +302,8 @@ void dump_facts(const fs::path& dir,
     {
         std::ofstream f(dir / "sym_table.tsv");
         f << "sym_id\tname\n";
-        for (uint32_t sid = 1; sid <= facts.index->symbols().size(); ++sid) {
-            f << sid << "\t" << facts.index->symbols().name(sid) << "\n";
+        for (size_t sid = 1; sid <= facts.index->sym_count(); ++sid) {
+            f << sid << "\t" << facts.index->sym_name(static_cast<int32_t>(sid)) << "\n";
         }
     }
     {
