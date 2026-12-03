@@ -39,7 +39,15 @@ HybridLowerer::HybridLowerer(llvm::LLVMContext& ctx, llvm::Module& mod)
       f32_ty_(llvm::Type::getFloatTy(ctx)),
       f64_ty_(llvm::Type::getDoubleTy(ctx)),
       empty_struct_ty_(llvm::StructType::get(ctx)),
-      lang_val_ty_(llvm::StructType::create(ctx, {i64_ty_, i64_ty_}, "LangVal")) {}
+      lang_val_ty_(llvm::StructType::create(ctx, {i64_ty_, i64_ty_}, "LangVal")),
+      ptr_layout_ty_(llvm::StructType::create(
+          ctx, {i64_ty_, i64_ty_, i8_ty_, llvm::ArrayType::get(i8_ty_, 7)}, "LangPointerLayout")),
+      field_entry_ty_(llvm::StructType::create(
+          ctx, {i64_ty_, i8_ty_, llvm::ArrayType::get(i8_ty_, 7), ptr_layout_ty_}, "LangFieldEntry")),
+      field_map_ty_(llvm::StructType::create(
+          ctx, {i64_ty_, i32_ty_, i32_ty_, i64_ty_}, "LangFieldMapInline")),
+      shape_layout_ty_(llvm::StructType::create(
+          ctx, {i64_ty_, i64_ty_, field_map_ty_}, "LangShapeLayout")) {}
 
 void HybridLowerer::emit_entry(const Ast::ExprPtr& root) {
     if (!root) {
@@ -50,8 +58,6 @@ void HybridLowerer::emit_entry(const Ast::ExprPtr& root) {
     const_ctx_gv_ = new llvm::GlobalVariable(
         mod_, ptr_ty_, false, llvm::GlobalValue::InternalLinkage,
         llvm::ConstantPointerNull::get(ptr_ty_), ".lang_const_ctx");
-    const_shapes_gv_ = new llvm::GlobalVariable(
-        mod_, i64_ty_, false, llvm::GlobalValue::InternalLinkage, nullptr, ".lang_const_shapes.tmp");
     const_data_gv_ = new llvm::GlobalVariable(
         mod_, i8_ty_, false, llvm::GlobalValue::InternalLinkage, nullptr, ".lang_const_data.tmp");
     const_init_fn_ = llvm::Function::Create(
@@ -317,29 +323,27 @@ llvm::Value* HybridLowerer::emit_push_bytes(
 }
 
 llvm::Value* HybridLowerer::emit_shape_for_raw_width(uint8_t width) {
-    const char* fn_name = nullptr;
     switch (width) {
-        case 1: fn_name = "lang_rt_shape_raw1"; break;
-        case 2: fn_name = "lang_rt_shape_raw2"; break;
-        case 4: fn_name = "lang_rt_shape_raw4"; break;
-        case 8: fn_name = "lang_rt_shape_raw8"; break;
+        case 1: return emit_builtin_shape_addr_const(BuiltinShapeKind::Raw1);
+        case 2: return emit_builtin_shape_addr_const(BuiltinShapeKind::Raw2);
+        case 4: return emit_builtin_shape_addr_const(BuiltinShapeKind::Raw4);
+        case 8: return emit_builtin_shape_addr_const(BuiltinShapeKind::Raw8);
         default:
             throw std::runtime_error("LlvmBackend: unsupported raw width " + std::to_string(width));
     }
-    return builder_.CreateCall(rt_fn(fn_name, i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
 }
 
 llvm::Value* HybridLowerer::emit_builtin_shape_addr(int32_t shape_id) {
     switch (shape_id) {
-        case Analysis::SH_UNIT:      return builder_.CreateCall(rt_fn("lang_rt_shape_unit", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
-        case Analysis::SH_RAW1:      return builder_.CreateCall(rt_fn("lang_rt_shape_raw1", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
-        case Analysis::SH_RAW2:      return builder_.CreateCall(rt_fn("lang_rt_shape_raw2", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
-        case Analysis::SH_RAW4:      return builder_.CreateCall(rt_fn("lang_rt_shape_raw4", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
-        case Analysis::SH_RAW8:      return builder_.CreateCall(rt_fn("lang_rt_shape_raw8", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
-        case Analysis::SH_SYMBOL:    return builder_.CreateCall(rt_fn("lang_rt_shape_symbol", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
-        case Analysis::SH_POINTER:   return builder_.CreateCall(rt_fn("lang_rt_shape_pointer", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
-        case Analysis::SH_PROTOTYPE: return builder_.CreateCall(rt_fn("lang_rt_shape_proto", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
-        case Analysis::SH_HANDLE:    return builder_.CreateCall(rt_fn("lang_rt_shape_handle", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
+        case Analysis::SH_UNIT:      return emit_builtin_shape_addr_const(BuiltinShapeKind::Unit);
+        case Analysis::SH_RAW1:      return emit_builtin_shape_addr_const(BuiltinShapeKind::Raw1);
+        case Analysis::SH_RAW2:      return emit_builtin_shape_addr_const(BuiltinShapeKind::Raw2);
+        case Analysis::SH_RAW4:      return emit_builtin_shape_addr_const(BuiltinShapeKind::Raw4);
+        case Analysis::SH_RAW8:      return emit_builtin_shape_addr_const(BuiltinShapeKind::Raw8);
+        case Analysis::SH_SYMBOL:    return emit_builtin_shape_addr_const(BuiltinShapeKind::Symbol);
+        case Analysis::SH_POINTER:   return emit_builtin_shape_addr_const(BuiltinShapeKind::Pointer);
+        case Analysis::SH_PROTOTYPE: return emit_builtin_shape_addr_const(BuiltinShapeKind::Prototype);
+        case Analysis::SH_HANDLE:    return emit_builtin_shape_addr_const(BuiltinShapeKind::Handle);
         default:                     return nullptr;
     }
 }
@@ -348,20 +352,11 @@ llvm::Value* HybridLowerer::emit_runtime_shape_addr(int32_t shape_id) {
     if (llvm::Value* builtin_sh = emit_builtin_shape_addr(shape_id)) {
         return builtin_sh;
     }
-    uint32_t cid = 0;
-    if (auto it = runtime_shape_cid_cache_.find(shape_id); it != runtime_shape_cid_cache_.end()) {
-        cid = it->second;
-    } else {
-        const Ast::AstShape* sh = analysis_.shape_layout(shape_id);
-        if (!sh) {
-            throw std::runtime_error("LlvmBackend: unknown ShapeId " + std::to_string(shape_id));
-        }
-        cid = register_const_entry(0, 0, 1, false, nullptr, ConstRuntimeShapeSpec{*sh});
-        runtime_shape_cid_cache_.emplace(shape_id, cid);
+    const Ast::AstShape* sh = analysis_.shape_layout(shape_id);
+    if (!sh) {
+        throw std::runtime_error("LlvmBackend: unknown ShapeId " + std::to_string(shape_id));
     }
-    llvm::Value* sh_ptr = builder_.CreateInBoundsGEP(
-        i64_ty_, const_shapes_gv_, llvm::ConstantInt::get(i64_ty_, cid));
-    return builder_.CreateLoad(i64_ty_, sh_ptr, "sh.cached");
+    return emit_static_shape_addr(*sh);
 }
 
 llvm::Value* HybridLowerer::emit_read_i8(const LoweredVal& lv) {
@@ -566,8 +561,7 @@ llvm::Value* HybridLowerer::materialize_dyn(const LoweredVal& val) {
                 llvm::Value* dst = scratch_data_ptr(off);
                 emit_store_pointer_layout(
                     dst, addr_i64, target_sh, llvm::ConstantInt::get(i64_ty_, p.mutability));
-                llvm::Value* ptr_sh = builder_.CreateCall(
-                    rt_fn("lang_rt_shape_pointer", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
+                llvm::Value* ptr_sh = emit_builtin_shape_addr_const(BuiltinShapeKind::Pointer);
                 return make_lang_val(ptr_sh, off);
             },
         },
