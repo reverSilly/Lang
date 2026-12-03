@@ -521,10 +521,6 @@ uint32_t HybridLowerer::intern_const_value(const Ast::AstValue& av) {
             },
             [&](const Ast::IntrinsicVal& v) -> uint32_t {
                 llvm::Constant* proto_sh = emit_builtin_shape_addr_const(BuiltinShapeKind::Prototype);
-                if (const auto* rtop = std::get_if<Ast::AstRuntimeOp>(&v.spec)) {
-                    return register_const_entry(
-                        sid, 8, 8, false, nullptr, proto_sh, ConstRuntimeIntrSpec{rtop->op});
-                }
                 llvm::Function* ifn = get_or_emit_intrinsic_fn(v);
                 return register_const_entry(sid, 8, 8, false, nullptr, proto_sh, ConstProtoSpec{ifn});
             },
@@ -620,12 +616,6 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                     llvm::Value* paddr = builder_.CreateCall(
                         rt_fn("lang_rt_register_aot_proto", i64_ty_, {ptr_ty_, ptr_ty_, ptr_ty_}),
                         {rt_ctx_arg(), name_ptr, sp.fn});
-                    builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
-                },
-                [&](const ConstRuntimeIntrSpec& sp) {
-                    llvm::Value* paddr = builder_.CreateCall(
-                        rt_fn("lang_rt_make_runtime_intrinsic", i64_ty_, {ptr_ty_, i8_ty_}),
-                        {rt_ctx_arg(), llvm::ConstantInt::get(i8_ty_, static_cast<uint8_t>(sp.op))});
                     builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
                 },
                 [&](const ConstFfiExternSpec& sp) {

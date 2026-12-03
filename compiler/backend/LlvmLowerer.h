@@ -137,7 +137,6 @@ private:
 
     struct ConstRodataSpec {};
     struct ConstProtoSpec { llvm::Function* fn = nullptr; };
-    struct ConstRuntimeIntrSpec { Ast::RuntimeIntrinsicKind op; };
     struct ConstFfiExternSpec { std::string lib, sym, cc; llvm::Constant* args_sh = nullptr; llvm::Constant* ret_sh = nullptr; };
     struct ConstFfiBindPtrSpec { std::string fn_slot, cc; llvm::Constant* args_sh = nullptr; llvm::Constant* ret_sh = nullptr; };
     struct ConstStructFieldRef { uint64_t offset = 0; uint32_t child_id = 0; };
@@ -146,7 +145,6 @@ private:
     using ConstSpec = std::variant<
         ConstRodataSpec,
         ConstProtoSpec,
-        ConstRuntimeIntrSpec,
         ConstFfiExternSpec,
         ConstFfiBindPtrSpec,
         ConstStructSpec>;
@@ -262,6 +260,7 @@ private:
     std::optional<StaticPlace> try_step_static_field(const StaticPlace& base, std::string_view field_name);
     llvm::Value* emit_read_slot_scalar(std::string_view slot_name, llvm::Type* ty);
     llvm::Value* emit_read_slot_data_ptr(std::string_view slot_name);
+    llvm::Value* emit_read_slot_dyn_val(std::string_view slot_name);
     const Ast::AstValue* lookup_proto_val(int32_t proto_id) const;
     llvm::Function* get_or_emit_sf_proto_fn(
         int32_t frame_id,
