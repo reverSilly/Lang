@@ -11,6 +11,7 @@
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -63,6 +64,21 @@ public:
     void emit_entry(const Ast::ExprPtr& root);
 
 private:
+    enum class BuiltinShapeKind : uint8_t {
+        Unit = 0,
+        Raw1,
+        Raw2,
+        Raw4,
+        Raw8,
+        FieldMap,
+        Meta,
+        Symbol,
+        Pointer,
+        FieldEntry,
+        Prototype,
+        Handle,
+    };
+
     struct TransparentStringHash {
         using is_transparent = void;
         size_t operator()(std::string_view sv) const noexcept {
@@ -119,34 +135,21 @@ private:
         ~FnScopeGuard();
     };
 
-    struct ShapeStructFieldArg {
-        std::string_view name;
-        uint64_t offset = 0;
-        uint8_t mutability = 0;
-        llvm::Value* sub_shape = nullptr;
-    };
-
-    struct ConstRawSpec { uint64_t size = 0; uint64_t align = 1; };
-    struct ConstSymSpec { std::string name; };
-    struct ConstShapeSpec { Ast::AstShape shape; };
+    struct ConstRodataSpec {};
     struct ConstProtoSpec { llvm::Function* fn = nullptr; };
     struct ConstRuntimeIntrSpec { Ast::RuntimeIntrinsicKind op; };
-    struct ConstFfiExternSpec { std::string lib, sym, cc; Ast::AstShape args, ret; };
-    struct ConstFfiBindPtrSpec { std::string fn_slot, cc; Ast::AstShape args, ret; };
-    struct ConstStructFieldRef { std::string name; uint64_t offset = 0; uint8_t mutability = 0; uint32_t child_id = 0; };
+    struct ConstFfiExternSpec { std::string lib, sym, cc; llvm::Constant* args_sh = nullptr; llvm::Constant* ret_sh = nullptr; };
+    struct ConstFfiBindPtrSpec { std::string fn_slot, cc; llvm::Constant* args_sh = nullptr; llvm::Constant* ret_sh = nullptr; };
+    struct ConstStructFieldRef { uint64_t offset = 0; uint32_t child_id = 0; };
     struct ConstStructSpec { uint64_t size = 0; uint64_t align = 1; std::vector<ConstStructFieldRef> fields; };
-    struct ConstRuntimeShapeSpec { Ast::AstShape shape; };
 
     using ConstSpec = std::variant<
-        ConstRawSpec,
-        ConstSymSpec,
-        ConstShapeSpec,
+        ConstRodataSpec,
         ConstProtoSpec,
         ConstRuntimeIntrSpec,
         ConstFfiExternSpec,
         ConstFfiBindPtrSpec,
-        ConstStructSpec,
-        ConstRuntimeShapeSpec>;
+        ConstStructSpec>;
 
     struct ConstEntry {
         uint32_t id = 0;
@@ -155,6 +158,7 @@ private:
         uint64_t data_off = 0;
         bool is_rodata = false;
         llvm::Value* rodata_ptr = nullptr;
+        llvm::Constant* shape_const = nullptr;
         ConstSpec spec;
     };
 
@@ -221,19 +225,24 @@ private:
     std::optional<LoweredVal> lower_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr);
     std::optional<LoweredVal> lower_expr(const Ast::ExprPtr& expr);
 
-    // Constant table & shapes (LlvmConstTable.cpp) — deduplicated via canonical AstIndex ValueIds
+    // Constant table & .rodata static shapes (LlvmConstTable.cpp)
     llvm::Value* emit_bytes_global(const uint8_t* data, size_t len, const char* prefix);
     llvm::Value* emit_cstr_global(std::string_view text, const char* prefix);
     static uint64_t align_up(uint64_t off, uint64_t align);
+    llvm::Constant* make_const_field_entry(
+        uint64_t sym_id, uint64_t offset, llvm::GlobalVariable* sub_gv, uint8_t mutability);
+    llvm::GlobalVariable* get_builtin_shape_gv(BuiltinShapeKind kind);
+    llvm::Constant* emit_builtin_shape_addr_const(BuiltinShapeKind kind);
+    std::optional<BuiltinShapeKind> match_builtin_shape(const Ast::AstShape& s) const;
+    llvm::GlobalVariable* emit_static_shape_gv(const Ast::AstShape& s);
+    llvm::Constant* emit_static_shape_addr(const Ast::AstShape& s);
+    Ast::AstShape shape_of_ast_value(const Ast::AstValue& av) const;
     uint32_t register_const_entry(
         int32_t value_id, uint64_t size, uint64_t align,
-        bool is_rodata, llvm::Value* rodata_ptr, ConstSpec spec);
+        bool is_rodata, llvm::Value* rodata_ptr, llvm::Constant* shape_const, ConstSpec spec);
     llvm::Value* emit_load_const(uint32_t cid);
     uint32_t intern_const_sym(std::string_view text);
     llvm::Value* emit_make_sym(std::string_view text);
-    llvm::Value* emit_make_shape_struct(
-        uint64_t size, uint64_t align, llvm::ArrayRef<ShapeStructFieldArg> fields, const char* prefix);
-    llvm::Value* lower_shape(const Ast::AstShape& s);
     uint32_t intern_const_value(const Ast::AstValue& av);
     llvm::Value* emit_sf_shape_addr(int32_t frame_id);
     void finalize_const_table_and_emit_init();
@@ -282,6 +291,10 @@ private:
     llvm::Type* f64_ty_;
     llvm::StructType* empty_struct_ty_;
     llvm::StructType* lang_val_ty_;
+    llvm::StructType* ptr_layout_ty_;
+    llvm::StructType* field_entry_ty_;
+    llvm::StructType* field_map_ty_;
+    llvm::StructType* shape_layout_ty_;
 
     Ast::AstValue unit_ast_val_{Ast::RawBytes{1, {}}};
     Ast::AstValue true_raw1_ast_val_{Ast::RawBytes{1, {1}}};
@@ -292,18 +305,19 @@ private:
     uint64_t const_data_size_ = 0;
     uint64_t const_data_max_align_ = 8;
     llvm::GlobalVariable* const_ctx_gv_ = nullptr;
-    llvm::GlobalVariable* const_shapes_gv_ = nullptr;
     llvm::GlobalVariable* const_data_gv_ = nullptr;
     llvm::Function* const_init_fn_ = nullptr;
     std::vector<ConstEntry> const_entries_;
     std::unordered_map<int32_t, uint32_t> const_id_by_value_id_;
     std::unordered_map<std::string, uint32_t> synth_sym_const_id_;
-    std::unordered_map<int32_t, uint32_t> runtime_shape_cid_cache_;
+    std::array<llvm::GlobalVariable*, 12> builtin_shape_gvs_{};
+    std::unordered_map<std::string, llvm::GlobalVariable*> static_shape_gv_cache_;
+    std::vector<llvm::GlobalVariable*> static_shapes_to_register_;
+    std::unordered_set<std::string> static_sym_names_to_register_;
     std::unordered_map<int32_t, llvm::Function*> ast_proto_fn_cache_;
     std::unordered_map<int32_t, uint32_t> sf_proto_name_count_;
     std::unordered_map<std::string, llvm::Function*> sf_proto_fn_cache_;
     std::unordered_map<int32_t, StaticFrameLayout> sf_layout_cache_;
-    std::unordered_map<int32_t, uint32_t> sf_shape_cid_cache_;
     std::unordered_map<std::string, llvm::Function*> intrinsic_fn_cache_;
     std::unordered_map<std::string, llvm::GlobalVariable*> bytes_global_cache_;
     std::unordered_map<std::string, llvm::GlobalVariable*> cstr_global_cache_;

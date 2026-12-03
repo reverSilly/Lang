@@ -148,44 +148,14 @@ Value lang_rt_scratch_commit(LangRtCtx* ctx, uint64_t mark, Value keep) {
     return ctx->rt.commit(mark, keep);
 }
 
-uint64_t lang_rt_shape_unit(LangRtCtx* ctx) { return ctx->rt.shapes.unit_shape; }
-uint64_t lang_rt_shape_raw1(LangRtCtx* ctx) { return ctx->rt.shapes.raw1_shape; }
-uint64_t lang_rt_shape_raw2(LangRtCtx* ctx) { return ctx->rt.shapes.raw2_shape; }
-uint64_t lang_rt_shape_raw4(LangRtCtx* ctx) { return ctx->rt.shapes.raw4_shape; }
-uint64_t lang_rt_shape_raw8(LangRtCtx* ctx) { return ctx->rt.shapes.raw8_shape; }
-uint64_t lang_rt_shape_leaf(LangRtCtx* ctx, uint64_t size, uint64_t align) {
-    return ctx->rt.shapes.intern_leaf(size, align);
+void lang_rt_register_static_shape(LangRtCtx* ctx, const ShapeLayout* layout) {
+    if (ctx && layout) {
+        ctx->rt.shapes.register_static_shape(layout);
+    }
 }
-uint64_t lang_rt_shape_symbol(LangRtCtx* ctx) { return ctx->rt.shapes.symbol_shape; }
-uint64_t lang_rt_shape_pointer(LangRtCtx* ctx) { return ctx->rt.shapes.pointer_shape; }
-uint64_t lang_rt_shape_proto(LangRtCtx* ctx) { return ctx->rt.shapes.prototype_shape; }
-uint64_t lang_rt_shape_meta(LangRtCtx* ctx) { return ctx->rt.shapes.shape_meta; }
 
 uint64_t lang_rt_intern_sym(LangRtCtx* ctx, const char* name, uint64_t len) {
     return ctx->rt.symbols.intern(std::string_view(name ? name : "", static_cast<size_t>(len)));
-}
-
-uint64_t lang_rt_make_shape_struct(
-    LangRtCtx* ctx,
-    uint64_t size,
-    uint64_t align,
-    uint64_t field_count,
-    const char* const* names,
-    const uint64_t* name_lens,
-    const uint64_t* offsets,
-    const uint8_t* muts,
-    const uint64_t* sub_shapes) {
-    std::vector<FieldEntry> entries;
-    entries.reserve(static_cast<size_t>(field_count));
-    for (uint64_t i = 0; i < field_count; ++i) {
-        FieldEntry fe{};
-        std::string_view fname(names[i] ? names[i] : "", static_cast<size_t>(name_lens[i]));
-        fe.sym = ctx->rt.symbols.intern(fname);
-        fe.state = static_cast<uint8_t>(SlotState::Live);
-        fe.rel_ptr = PointerLayout{offsets[i], sub_shapes[i], muts[i]};
-        entries.push_back(fe);
-    }
-    return ctx->rt.shapes.intern_struct(entries, size, align);
 }
 
 uint64_t lang_rt_register_aot_proto(LangRtCtx* ctx, const char* name, LangAotProtoFn fn) {

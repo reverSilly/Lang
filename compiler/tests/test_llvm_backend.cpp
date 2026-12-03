@@ -60,7 +60,8 @@ static void test_cpp_api() {
     assert(pure_ir.find("@lang_user_main") != std::string::npos);
     assert(pure_ir.find("@lang_rt_scratch_reset") == std::string::npos);
     assert(pure_ir.find("@lang_rt_scratch_commit") != std::string::npos);
-    assert(pure_ir.find("@lang_rt_shape_raw8") != std::string::npos);
+    assert(pure_ir.find("@lang_builtin_shape_raw8 = available_externally constant") != std::string::npos);
+    assert(pure_ir.find("@lang_rt_shape_") == std::string::npos);
 
     // 1b. Dynamic sequence: dropped scratch-allocating statement emits mark + reset
     auto seq_ast = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
@@ -184,7 +185,8 @@ static void test_cpp_api() {
     assert(dup_str.find("define internal %LangVal @lang_proto_" + std::to_string(*clone_pid) + "(") != std::string::npos);
     assert(count_substr(dup_str, "define internal %LangVal @lang_intrinsic_") == 1);
     assert(dup_str.find("define internal void @lang_module_const_init(") != std::string::npos);
-    assert(dup_str.find("@.lang_const_shapes") != std::string::npos);
+    assert(dup_str.find("@.lang_const_shapes") == std::string::npos);
+    assert(count_substr(dup_str, "linkonce_odr unnamed_addr constant %LangShapeLayout") == 1);
     assert(dup_str.find("@.lang_const_data") != std::string::npos);
     assert(dup_str.find("@.lang_const_ctx") != std::string::npos);
 }
@@ -594,7 +596,7 @@ static void test_lowered_val_boundary_and_zst_ir() {
     std::string het_ir(reinterpret_cast<const char*>(het_res.bytes.data()), het_res.bytes.size());
     assert(het_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(het_ir.find("call %LangVal @lang_rt_bind") == std::string::npos);
-    assert(het_ir.find("@lang_rt_shape_pointer") != std::string::npos);
+    assert(het_ir.find("@lang_builtin_shape_pointer = available_externally constant") != std::string::npos);
     assert(het_ir.find("%br.res = phi %LangVal") != std::string::npos);
     (void)extract_fn_ir;
 }
@@ -755,10 +757,13 @@ static void test_phase_b_unified_static_frame_abi() {
     std::string ft_ir(reinterpret_cast<const char*>(ft_res.bytes.data()), ft_res.bytes.size());
     assert(ft_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(ft_ir.find("@lang_sf_proto_") != std::string::npos);
-    // Regression test for ADR-0003 PR 1 (LlvmBackend.cpp emit_runtime_shape_addr):
-    // Closed static-frame fallthrough struct shape must be interned via ShapeArena
-    // (@lang_rt_make_shape_struct), NOT allocated as an un-interned @lang_rt_make_sf_shape.
-    assert(ft_ir.find("@lang_rt_make_shape_struct") != std::string::npos);
+    // ADR-0003 PR 3A: Closed static-frame fallthrough struct shape is emitted as a
+    // linkonce_odr unnamed_addr constant .rodata ShapeLayout with COMDAT and registered
+    // non-owningly via @lang_rt_register_static_shape (zero @lang_rt_make_shape_struct).
+    assert(ft_ir.find("@.lang.shape.") != std::string::npos);
+    assert(ft_ir.find("linkonce_odr unnamed_addr constant %LangShapeLayout") != std::string::npos);
+    assert(ft_ir.find("@lang_rt_register_static_shape") != std::string::npos);
+    assert(ft_ir.find("@lang_rt_make_shape_struct") == std::string::npos);
     assert(ft_ir.find("@lang_rt_make_sf_shape") == std::string::npos);
 }
 

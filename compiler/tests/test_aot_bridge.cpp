@@ -1,4 +1,5 @@
 #include "../runtime/AotBridge.h"
+#include "../utility/SymbolHash.h"
 
 #include <cassert>
 #include <cstdint>
@@ -9,17 +10,17 @@ using reverSilly::Lang::Runtime::Value;
 
 static Value push_raw8(LangRtCtx* ctx, uint64_t v) {
     uint64_t off = lang_rt_scratch_push(ctx, &v, 8, 8);
-    return Value{lang_rt_shape_raw8(ctx), off};
+    return Value{reinterpret_cast<uint64_t>(&lang_builtin_shape_raw8), off};
 }
 
 static Value push_sym(LangRtCtx* ctx, const char* s, uint64_t len) {
     uint64_t id = lang_rt_intern_sym(ctx, s, len);
     uint64_t off = lang_rt_scratch_push(ctx, &id, 8, 8);
-    return Value{lang_rt_shape_symbol(ctx), off};
+    return Value{reinterpret_cast<uint64_t>(&lang_builtin_shape_symbol), off};
 }
 
-static Value push_unit(LangRtCtx* ctx) {
-    return Value{lang_rt_shape_unit(ctx), 0};
+static Value push_unit() {
+    return Value{reinterpret_cast<uint64_t>(&lang_builtin_shape_unit), 0};
 }
 
 static uint64_t read_u64(LangRtCtx* ctx, Value v) {
@@ -43,11 +44,11 @@ static Value sample_struct_block_proto(LangRtCtx* ctx, uint8_t* out_is_break) {
     assert(read_u8(ctx, ok1) == 1);
 
     Value s_tag = push_sym(ctx, "__i64_tag", 9);
-    Value pu = lang_rt_alloc_val(ctx, push_unit(ctx), 0);
+    Value pu = lang_rt_alloc_val(ctx, push_unit(), 0);
     Value ok2 = lang_rt_bind(ctx, s_tag, pu);
     assert(read_u8(ctx, ok2) == 1);
 
-    return lang_rt_scratch_commit(ctx, m, push_unit(ctx));
+    return lang_rt_scratch_commit(ctx, m, push_unit());
 }
 
 static Value sample_break_proto(LangRtCtx* ctx, uint8_t* out_is_break) {
@@ -94,7 +95,7 @@ static void test_aot_proto_block_break_and_exit_code() {
     // 1. Register AOT proto that closes a struct `{ __raw: 42, __i64_tag: {} }` -> exit code 42
     uint64_t p_struct_addr = lang_rt_register_aot_proto(ctx, "make_i64_42", &sample_struct_block_proto);
     uint64_t off_ps = lang_rt_scratch_push(ctx, &p_struct_addr, 8, 8);
-    Value p_struct{lang_rt_shape_proto(ctx), off_ps};
+    Value p_struct{reinterpret_cast<uint64_t>(&lang_builtin_shape_prototype), off_ps};
 
     Value blk_ptr = lang_rt_block(ctx, p_struct, 0, 0, nullptr, nullptr, nullptr);
     Value closed_val = lang_rt_deref(ctx, blk_ptr);
@@ -107,7 +108,7 @@ static void test_aot_proto_block_break_and_exit_code() {
 
     uint64_t p_brk_addr = lang_rt_register_aot_proto(ctx, "break_parent_val", &sample_break_proto);
     uint64_t off_pb = lang_rt_scratch_push(ctx, &p_brk_addr, 8, 8);
-    Value p_brk{lang_rt_shape_proto(ctx), off_pb};
+    Value p_brk{reinterpret_cast<uint64_t>(&lang_builtin_shape_prototype), off_pb};
 
     uint64_t par_sym = lang_rt_intern_sym(ctx, "__parent", 8);
     Value par_val = lang_rt_this(ctx);
@@ -140,5 +141,23 @@ int main() {
     test_cli_args_and_slots();
     test_aot_proto_block_break_and_exit_code();
     std::cout << "All AOT Bridge C++ tests passed!" << std::endl;
+    // Verify static .rodata ShapeLayout registration & identity with runtime ShapeArena
+    {
+        using namespace reverSilly::Lang::Runtime;
+        using reverSilly::Lang::Utility::hash_symbol;
+        static const FieldEntry kStaticEntries[2] = {
+            FieldEntry{hash_symbol("x"), 1, {}, PointerLayout{0, reinterpret_cast<uint64_t>(&lang_builtin_shape_raw8), 0}},
+            FieldEntry{hash_symbol("y"), 1, {}, PointerLayout{8, reinterpret_cast<uint64_t>(&lang_builtin_shape_raw8), 0}},
+        };
+        static const ShapeLayout kStaticVec2{
+            16, 8, FieldMapInline{reinterpret_cast<uint64_t>(kStaticEntries), 2, 0, 0},
+        };
+        LangRtCtx* ctx = lang_rt_ctx_create(0, nullptr);
+        lang_rt_register_static_shape(ctx, &kStaticVec2);
+        assert(lang_builtin_shape_raw8.size == 8 && lang_builtin_shape_raw8.align == 8);
+        assert(lang_builtin_shape_pointer.size == 24 && lang_builtin_shape_pointer.fields.count == 4);
+        assert(lang_builtin_shape_meta.size == 40 && lang_builtin_shape_meta.fields.count == 4);
+        lang_rt_ctx_destroy(ctx);
+    }
     return 0;
 }
