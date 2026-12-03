@@ -142,8 +142,8 @@ void test_nested_struct_field_projection_and_parent_frame() {
     //   #block(^(
     //     #bind(a, #allocate_val(raw8(1), F)) ;
     //     #bind(b, #allocate_val(raw8(1), F)) ;
-    //     #break(#evaluate(#deref(#field(#field(#parent(#this), iops), eq))))
-    //   ), F)
+    //     #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), iops), eq))))
+    //   ), F, __parent, #this, F)
     Ast::StructVal iops_sv;
     iops_sv.size = 8;
     iops_sv.align = 8;

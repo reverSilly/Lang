@@ -106,7 +106,7 @@ raw_h := ^(
             s_out := #evaluate($.env.smart_bind) ;
             #drop(.sb_w_key) ; #drop(.sb_rhs) ;
 
-            ! Inner stmt: #bind(<i>, #allocate_val(#deref(#field(#parent(#this), __tp_<i>_<bs>)), false)) ; #drop(#field(#parent(#this), __tp_<i>_<bs>)) !
+            ! Inner stmt: #bind(<i>, #allocate_val(#deref(#field(__parent, __tp_<i>_<bs>)), false)) ; #drop(#field(__parent, __tp_<i>_<bs>)) !
             p_pt  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := field ; \0 := $#deref(#field(#this, __parent)).a_par ; \1 := $#deref(#field(#this, __parent)).w_tmp ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
             d_pt  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := deref ; \0 := $#deref(#field(#this, __parent)).p_pt ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
             al_f  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := allocate_val ; \0 := $#deref(#field(#this, __parent)).d_pt ; \1 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;

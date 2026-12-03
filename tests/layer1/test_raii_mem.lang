@@ -183,7 +183,7 @@ $.mem.drop (.c2) ;
 cond := $.log == 56 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 ! ---------------------------------------------------------------------------- !
-! 8. cleanup_unbound & cleanup_all (auto-skips active child frames via #parent)!
+! 8. cleanup_unbound & cleanup_all (auto-skips active child frames via __parent)!
 ! ---------------------------------------------------------------------------- !
 .log = 0 ;
 #block(^(

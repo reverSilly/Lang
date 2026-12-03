@@ -21,7 +21,7 @@ assert_true := ^(
     ok if $.cond else #deref(#field(#this, __assertion_failed__))
 ) ;
 
-! 1. Zero-FFI stack NUL-terminated C string: `{ body := $.s ; nul := $#parent(#this).F_raw }` -> strlen == 12 !
+! 1. Zero-FFI stack NUL-terminated C string: `{ body := $.s ; nul := $.F_raw }` -> strlen == 12 !
 s := "hello_layer1" ;
 cs_hello := { body := $#deref(#field(#this, __parent)).s ; nul := $#deref(#field(#this, __parent)).F_raw } ;
 p_cs := .cs_hello ;

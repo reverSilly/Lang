@@ -1,6 +1,6 @@
 ! ============================================================================ !
 ! tests/layer1/test_blocks_and_bindings.lang                                   !
-! Smart `:=`, mutability, closed blocks `{}`, `#parent`, dynamic symbols,      !
+! Smart `:=`, mutability, closed blocks `{}`, `__parent`, dynamic symbols,     !
 ! nested same-frame `:=` reentrancy, and `#block(p, is_mut)`.                  !
 ! ============================================================================ !
 
@@ -22,7 +22,7 @@ empty_u := {} ;
 pt := { px := 10 ; py := 32 } ;
 cond := $.pt.px + $.pt.py == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
-! 3. Multi-level ancestor block access via #parent(#parent(#this)) !
+! 3. Multi-level ancestor block access via __parent chain !
 nested_gp := {
     outer_v := 99 ;
     mid := {

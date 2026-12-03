@@ -102,7 +102,7 @@ private:
         int32_t sret_shape_id = 0;           // >0 iff current_fn() returns void via ptr %out_val (arg 2)
         llvm::Value* sret_out_ptr = nullptr;
         int32_t cur_sf_id = 0;               // >0 iff lowering inside a static-frame proto
-        llvm::Value* cur_sf_ptr = nullptr;   // this.addr (parent fatptr at cur_sf_ptr - 24)
+        llvm::Value* cur_sf_ptr = nullptr;   // this.addr (flat 0-offset open frame)
         std::unordered_map<int32_t, uint8_t> cur_sf_slot_mut; // sym_id -> mutability set by #bind
     };
 

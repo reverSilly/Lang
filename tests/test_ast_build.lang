@@ -1,7 +1,7 @@
 ! ============================================================================ !
 ! tests/test_ast_build.lang — Compile-Time AST Construction & Backend Test     !
 ! Staged via `ast.to_proto` + `#block` (runs in compile-time env with          !
-! `#parent(#this).capabilities` and `#parent(#this).fe`).                      !
+! `__parent.capabilities` and `__parent.fe`).                                  !
 ! ============================================================================ !
 
 assert_true := ^(
@@ -74,7 +74,7 @@ p_staged := #block(^( ast := $#deref(#field(#this, __parent)).a_prog ; #break(#e
 staged_res := #block($.p_staged, $.caps.constants.\false) ;
 cond := $.staged_res == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
-! 1b. Staged `#block` shares compile-time `#parent(#this)` !
+! 1b. Staged `#block` shares compile-time `__parent` !
 host_val := 77 ;
 a_sym_par := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := __parent ; #break(#evaluate($#deref(#field(#this, __parent)).c_ast.word)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 a_parf   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := field ; \0 := $#deref(#field(#this, __parent)).a_this ; \1 := $#deref(#field(#this, __parent)).a_sym_par ; #break(#evaluate($#deref(#field(#this, __parent)).c_ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
@@ -112,7 +112,7 @@ combined_ast := #block(^(
 iso_res := #block(^( ast := $#deref(#field(#this, __parent)).combined_ast ; #break(#evaluate($#deref(#field(#this, __parent)).c_run)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 cond := $.iso_res == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
-! 3. Verify strict isolation: `capabilities` and `#parent(#this)` are null in `backends.interpreter.run` !
+! 3. Verify strict isolation: `capabilities` and `__parent` are absent in `backends.interpreter.run` !
 src_caps := "p := #field(#this, capabilities) ; $.p.addr" ;
 ast_caps := #block(^( fe := $#deref(#field(#this, __parent)).fe ; arena := $#deref(#field(#this, __parent)).arena ; src := $#deref(#field(#this, __parent)).src_caps ; #break(#evaluate($#deref(#field(#this, __parent)).c_syn.parse)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 caps_addr := #block(^( ast := $#deref(#field(#this, __parent)).ast_caps ; #break(#evaluate($#deref(#field(#this, __parent)).c_run)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
