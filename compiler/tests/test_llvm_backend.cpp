@@ -811,7 +811,7 @@ static void test_embedded_pure_ops_and_runtime_op_lowering_ir() {
     Backend::LlvmEmitResult r0 = Backend::emit_llvm(ast, o0_opts);
     std::string ir0(reinterpret_cast<const char*>(r0.bytes.data()), r0.bytes.size());
     assert(ir0.find("define internal ") != std::string::npos);
-    assert(ir0.find("@lang_bc_add_i64") == std::string::npos);
+    assert(ir0.find("@lang_bc_add_i64") != std::string::npos);
     assert(ir0.find("add i64") != std::string::npos);
     assert(ir0.find("@lang_bc_eq_bytes") != std::string::npos);
     assert(ir0.find("@lang_bc_field_map_count") != std::string::npos);
@@ -827,6 +827,7 @@ static void test_embedded_pure_ops_and_runtime_op_lowering_ir() {
     o2_opts.opt_level = 2;
     Backend::LlvmEmitResult r2 = Backend::emit_llvm(ast, o2_opts);
     std::string ir2(reinterpret_cast<const char*>(r2.bytes.data()), r2.bytes.size());
+    assert(ir2.find("@lang_bc_add_i64") == std::string::npos);
     assert(ir2.find("@lang_bc_eq_bytes") == std::string::npos);
     assert(ir2.find("@lang_bc_field_map_count") == std::string::npos);
     assert(ir2.find("@lang_rt_make_runtime_intrinsic") == std::string::npos);
