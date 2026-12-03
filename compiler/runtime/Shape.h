@@ -68,14 +68,14 @@ private:
 public:
     FieldMapArena field_maps;
 
-    // Bootstrapped leaf Shapes
+    // Bootstrapped leaf Shapes (pointing to static .rodata globals)
     uint64_t unit_shape = 0;  // 0B / align 1
     uint64_t raw1_shape = 0;  // 1B / align 1
     uint64_t raw2_shape = 0;  // 2B / align 2
     uint64_t raw4_shape = 0;  // 4B / align 4
     uint64_t raw8_shape = 0;  // 8B / align 8
 
-    // Bootstrapped builtin transparent Shapes
+    // Bootstrapped builtin transparent Shapes (pointing to static .rodata globals)
     uint64_t field_map_shape = 0;   // 24B/8
     uint64_t shape_meta = 0;        // 40B/8
     uint64_t symbol_shape = 0;      // 8B/8
@@ -92,6 +92,9 @@ public:
 
     explicit ShapeArena(SymbolPool& syms);
 
+    // Non-owning registration of a static .rodata ShapeLayout into intern_table_ & owned_addrs_.
+    uint64_t register_static_shape(const ShapeLayout* layout);
+
     uint64_t intern_leaf(uint64_t size, uint64_t align);
     uint64_t intern_struct(const std::vector<FieldEntry>& entries, uint64_t size, uint64_t align);
     uint64_t intern_struct_auto(const std::vector<FieldSpec>& specs);
@@ -100,7 +103,26 @@ public:
     PointerLayout field_of(const PointerLayout& ptr, SymbolId sym) const noexcept;
 
     bool owns(uint64_t addr) const noexcept { return owned_addrs_.contains(addr); }
-    size_t interned_count() const noexcept { return shapes_.size(); }
+    size_t interned_count() const noexcept { return intern_table_.size(); }
 };
 
 } // namespace reverSilly::Lang::Runtime
+
+extern "C" {
+
+// 12 static builtin ShapeLayout objects owned by liblang_runtime (ADR-0003 Decision 2).
+// LLVM modules declare these as `available_externally constant` and resolve to these symbols at link time.
+extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_unit;
+extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_raw1;
+extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_raw2;
+extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_raw4;
+extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_raw8;
+extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_field_map;
+extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_meta;
+extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_symbol;
+extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_pointer;
+extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_field_entry;
+extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_prototype;
+extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_handle;
+
+} // extern "C"

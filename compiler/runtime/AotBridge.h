@@ -26,29 +26,10 @@ void lang_rt_scratch_reset(LangRtCtx* ctx, uint64_t mark);
 reverSilly::Lang::Runtime::Value lang_rt_scratch_commit(
     LangRtCtx* ctx, uint64_t mark, reverSilly::Lang::Runtime::Value keep);
 
-// --- Shape / Symbol / Prototype Constants ---
-uint64_t lang_rt_shape_unit(LangRtCtx* ctx);
-uint64_t lang_rt_shape_raw1(LangRtCtx* ctx);
-uint64_t lang_rt_shape_raw2(LangRtCtx* ctx);
-uint64_t lang_rt_shape_raw4(LangRtCtx* ctx);
-uint64_t lang_rt_shape_raw8(LangRtCtx* ctx);
-uint64_t lang_rt_shape_leaf(LangRtCtx* ctx, uint64_t size, uint64_t align);
-uint64_t lang_rt_shape_symbol(LangRtCtx* ctx);
-uint64_t lang_rt_shape_pointer(LangRtCtx* ctx);
-uint64_t lang_rt_shape_proto(LangRtCtx* ctx);
-uint64_t lang_rt_shape_meta(LangRtCtx* ctx);
-
+// --- Static .rodata Shape / Symbol / Prototype Registration ---
+void lang_rt_register_static_shape(
+    LangRtCtx* ctx, const reverSilly::Lang::Runtime::ShapeLayout* layout);
 uint64_t lang_rt_intern_sym(LangRtCtx* ctx, const char* name, uint64_t len);
-uint64_t lang_rt_make_shape_struct(
-    LangRtCtx* ctx,
-    uint64_t size,
-    uint64_t align,
-    uint64_t field_count,
-    const char* const* names,
-    const uint64_t* name_lens,
-    const uint64_t* offsets,
-    const uint8_t* muts,
-    const uint64_t* sub_shapes);
 
 uint64_t lang_rt_register_aot_proto(LangRtCtx* ctx, const char* name, LangAotProtoFn fn);
 uint64_t lang_rt_make_runtime_intrinsic(LangRtCtx* ctx, uint8_t runtime_op_kind);
