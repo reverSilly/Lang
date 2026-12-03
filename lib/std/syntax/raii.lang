@@ -68,70 +68,28 @@ fn_is_unbound_child := {
         #bind(__Z, #allocate_val(#deref(#field(#field(#this, __fn_env), Z)), #deref(#field(#this, __F)))) ;
         #bind(fp, #allocate_val(#deref(#field(#field(#this, __arg), \0)), #deref(#field(#this, __F)))) ;
         #bind(cp, #allocate_val(#deref(#field(#field(#this, __arg), \1)), #deref(#field(#this, __F)))) ;
-        #bind(f_sh, #allocate_val(#deref(#block(^(
-            #bind(ptr, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), fp)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-            #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __fn_env), fm_ptr_sh))))
-        ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+        #bind(f_sh, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), ptr, #deref(#field(#this, fp)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __fn_env), fm_ptr_sh)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
         #bind(f_fields, #allocate_val(#deref(#field(#deref(#field(#this, f_sh)), fields)), #deref(#field(#this, __F)))) ;
-        #bind(cnt, #allocate_val(#deref(#block(^(
-            #bind(map, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), f_fields)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-            #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __fn_env), fm_count))))
-        ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+        #bind(cnt, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), map, #deref(#field(#this, f_fields)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __fn_env), fm_count)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
         #bind(res_slot, #allocate_val(#deref(#field(#this, __F)), #deref(#field(#this, __T)))) ;
         #bind(i_slot, #allocate_val(#deref(#field(#this, __Z)), #deref(#field(#this, __T)))) ;
         #bind(loop_p, #allocate_val(^(
-            #bind(not_yet, #allocate_val(#deref(#block(^(
-                #bind(a, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), res_slot)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #bind(b, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), __F)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __fn_env), eq1))))
-            ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
-            #bind(in_rng, #allocate_val(#deref(#block(^(
-                #bind(a, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), i_slot)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #bind(b, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), cnt)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __fn_env), lt8))))
-            ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+            #bind(not_yet, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), a, #deref(#field(#this, res_slot)), #deref(#field(#this, __F)), b, #deref(#field(#this, __F)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __fn_env), eq1)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+            #bind(in_rng, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), a, #deref(#field(#this, i_slot)), #deref(#field(#this, __F)), b, #deref(#field(#this, cnt)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __fn_env), lt8)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
             #branch(#deref(#field(#this, not_yet)), ^(
                 #branch(#deref(#field(#this, in_rng)), ^(
-                    #bind(fe, #allocate_val(#deref(#block(^(
-                        #bind(map, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), f_fields)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                        #bind(index, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), i_slot)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                        #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __fn_env), fm_at))))
-                    ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
-                    #bind(is_live, #allocate_val(#deref(#block(^(
-                        #bind(a, #allocate_val(#deref(#field(#field(#deref(#field(#this, __parent)), fe), state)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                        #bind(b, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), __T)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                        #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __fn_env), eq1))))
-                    ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
-                    #bind(is_anon, #allocate_val(#deref(#block(^(
-                        #bind(a, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), fe), sym), __raw)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                        #bind(b, #allocate_val(#deref(#field(#field(#deref(#field(#this, __parent)), __fn_env), Z)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                        #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __fn_env), eq8))))
-                    ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+                    #bind(fe, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), map, #deref(#field(#this, f_fields)), #deref(#field(#this, __F)), index, #deref(#field(#this, i_slot)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __fn_env), fm_at)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+                    #bind(is_live, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), a, #deref(#field(#field(#this, fe), state)), #deref(#field(#this, __F)), b, #deref(#field(#this, __T)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __fn_env), eq1)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+                    #bind(is_anon, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), a, #deref(#field(#field(#field(#this, fe), sym), __raw)), #deref(#field(#this, __F)), b, #deref(#field(#field(#this, __fn_env), Z)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __fn_env), eq8)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
                     #branch(#deref(#field(#this, is_live)), ^(
                         #branch(#deref(#field(#this, is_anon)), ^(
-                            #bind(abs_a, #allocate_val(#deref(#block(^(
-                                #bind(a, #allocate_val(#deref(#field(#field(#deref(#field(#this, __parent)), fp), addr)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                                #bind(b, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), fe), ptr), addr)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                                #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __fn_env), add8))))
-                            ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
-                            #bind(same_a, #allocate_val(#deref(#block(^(
-                                #bind(a, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), abs_a)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                                #bind(b, #allocate_val(#deref(#field(#field(#deref(#field(#this, __parent)), cp), addr)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                                #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __fn_env), eq8))))
-                            ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
-                            #bind(same_s, #allocate_val(#deref(#block(^(
-                                #bind(a, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), fe), ptr), shape_ptr)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                                #bind(b, #allocate_val(#deref(#field(#field(#deref(#field(#this, __parent)), cp), shape_ptr)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                                #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __fn_env), eq8))))
-                            ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+                            #bind(abs_a, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), a, #deref(#field(#field(#this, fp), addr)), #deref(#field(#this, __F)), b, #deref(#field(#field(#field(#this, fe), ptr), addr)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __fn_env), add8)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+                            #bind(same_a, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), a, #deref(#field(#this, abs_a)), #deref(#field(#this, __F)), b, #deref(#field(#field(#this, cp), addr)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __fn_env), eq8)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+                            #bind(same_s, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), a, #deref(#field(#field(#field(#this, fe), ptr), shape_ptr)), #deref(#field(#this, __F)), b, #deref(#field(#field(#this, cp), shape_ptr)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __fn_env), eq8)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
                             #branch(#deref(#field(#this, same_a)), ^(
                                 #branch(#deref(#field(#this, same_s)), ^(
                                     #bind(par, #allocate_val(#field(#deref(#field(#this, cp)), __parent), #deref(#field(#this, __F)))) ;
-                                    #bind(not_ch, #allocate_val(#deref(#block(^(
-                                        #bind(a, #allocate_val(#deref(#field(#field(#deref(#field(#this, __parent)), par), shape_ptr)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                                        #bind(b, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), __Z)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                                        #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __fn_env), eq8))))
-                                    ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+                                    #bind(not_ch, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), a, #deref(#field(#field(#this, par), shape_ptr)), #deref(#field(#this, __F)), b, #deref(#field(#this, __Z)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __fn_env), eq8)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
                                     #branch(#deref(#field(#this, not_ch)), ^(
                                         #write(#field(#this, res_slot), #deref(#field(#this, __T)))
                                     ), ^( {} )) ;
@@ -141,11 +99,7 @@ fn_is_unbound_child := {
                             #drop(#field(#this, abs_a)) ; #drop(#field(#this, same_a)) ; #drop(#field(#this, same_s))
                         ), ^( {} ))
                     ), ^( {} )) ;
-                    #bind(ni, #allocate_val(#deref(#block(^(
-                        #bind(a, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), i_slot)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                        #bind(b, #allocate_val(#deref(#field(#field(#deref(#field(#this, __parent)), __fn_env), ONE)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                        #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __fn_env), add8))))
-                    ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+                    #bind(ni, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), a, #deref(#field(#this, i_slot)), #deref(#field(#this, __F)), b, #deref(#field(#field(#this, __fn_env), ONE)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __fn_env), add8)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
                     #write(#field(#this, i_slot), #deref(#field(#this, ni))) ;
                     #drop(#field(#this, fe)) ; #drop(#field(#this, is_live)) ; #drop(#field(#this, is_anon)) ; #drop(#field(#this, ni)) ;
                     #drop(#field(#this, not_yet)) ; #drop(#field(#this, in_rng)) ;
@@ -182,22 +136,11 @@ raii_ops2 := {
 ! Runtime Runners (Prototype-first, 100% stageable)                            !
 ! ============================================================================ !
 
-! 1. Deref runner (hot-path: pure Core #bind/#field, zero lookup/smart_bind) !
+! 1. Deref runner (direct-seeded `ptr`, zero __parent, zero __cfg) !
 raii_raw := ^(
     #bind(__F, #allocate_val(#deref(#field(#field(#this, __ro), F)), #deref(#field(#field(#this, __ro), F)))) ;
-    #bind(__p, #allocate_val(#field(#deref(#field(#this, __parent)), #deref(#field(#field(#this, __cfg), s))), #deref(#field(#this, __F)))) ;
-    #bind(ptr, #allocate_val(#deref(#deref(#field(#this, __p))), #deref(#field(#this, __F)))) ;
-    #drop(#deref(#field(#this, __p))) ;
-    #bind(s_ptr, #allocate_val(#deref(#block(^(
-        #bind(ptr, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), ptr)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-        #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __ro), fm_ptr_sh))))
-    ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
-    #bind(pod_b, #allocate_val(#deref(#block(^(
-        #bind(__fn_env, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), is_pod), __env)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-        #bind(__code, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), is_pod), __code)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-        #bind(__arg, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), s_ptr)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-        #break(#evaluate(#deref(#field(#this, __code))))
-    ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+    #bind(s_ptr, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), ptr, #deref(#field(#this, ptr)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __ro), fm_ptr_sh)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+    #bind(pod_b, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __code)))) ), #deref(#field(#this, __F)), __fn_env, #deref(#field(#field(#field(#this, __ro), is_pod), __env)), #deref(#field(#this, __F)), __code, #deref(#field(#field(#field(#this, __ro), is_pod), __code)), #deref(#field(#this, __F)), __arg, #deref(#field(#this, s_ptr)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
     #branch(#deref(#field(#field(#this, pod_b), __raw)), ^(
         #break(#deref(#deref(#field(#this, ptr))))
     ), ^(
@@ -206,21 +149,11 @@ raii_raw := ^(
 ) ;
 p_raii_deref := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ;
 
-! 2. Assign runner (hot-path: pure Core #bind/#field) !
+! 2. Assign runner (direct-seeded `dst`, `rhs`, zero __cfg / caller temps) !
 raii_raw := ^(
     #bind(__F, #allocate_val(#deref(#field(#field(#this, __ro), F)), #deref(#field(#field(#this, __ro), F)))) ;
-    #bind(__pd, #allocate_val(#field(#deref(#field(#this, __parent)), #deref(#field(#field(#this, __cfg), sd))), #deref(#field(#this, __F)))) ;
-    #bind(__pr, #allocate_val(#field(#deref(#field(#this, __parent)), #deref(#field(#field(#this, __cfg), sr))), #deref(#field(#this, __F)))) ;
-    #bind(dst, #allocate_val(#deref(#deref(#field(#this, __pd))), #deref(#field(#this, __F)))) ;
-    #bind(rhs, #allocate_val(#deref(#deref(#field(#this, __pr))), #deref(#field(#this, __F)))) ;
-    #drop(#deref(#field(#this, __pd))) ;
-    #drop(#deref(#field(#this, __pr))) ;
     #bind(sh_r, #allocate_val(#shape(#deref(#field(#this, rhs))), #deref(#field(#this, __F)))) ;
-    #bind(is_p, #allocate_val(#deref(#block(^(
-        #bind(a, #allocate_val(#deref(#field(#field(#deref(#field(#this, __parent)), sh_r), addr)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-        #bind(b, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), pointer_shape), addr)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-        #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __ro), eq8))))
-    ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+    #bind(is_p, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), a, #deref(#field(#field(#this, sh_r), addr)), #deref(#field(#this, __F)), b, #deref(#field(#field(#field(#this, __ro), pointer_shape), addr)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __ro), eq8)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
     #branch(#deref(#field(#this, is_p)), ^(
         #bind(unb, #allocate_val(#deref(#block(^(
             #bind(__fn_env, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), is_unb), __env)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
@@ -232,19 +165,9 @@ raii_raw := ^(
             #break(#evaluate(#deref(#field(#this, __code))))
         ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
         #branch(#deref(#field(#this, unb)), ^(
-            #bind(dst_s, #allocate_val(#deref(#block(^(
-                #bind(ptr, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), dst)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __ro), fm_ptr_sh))))
-            ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
-            #bind(rhs_s, #allocate_val(#deref(#block(^(
-                #bind(ptr, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), rhs)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __ro), fm_ptr_sh))))
-            ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
-            #bind(same_t, #allocate_val(#deref(#block(^(
-                #bind(a, #allocate_val(#deref(#field(#field(#deref(#field(#this, __parent)), dst_s), addr)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #bind(b, #allocate_val(#deref(#field(#field(#deref(#field(#this, __parent)), rhs_s), addr)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __ro), eq8))))
-            ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+            #bind(dst_s, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), ptr, #deref(#field(#this, dst)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __ro), fm_ptr_sh)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+            #bind(rhs_s, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), ptr, #deref(#field(#this, rhs)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __ro), fm_ptr_sh)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+            #bind(same_t, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), a, #deref(#field(#field(#this, dst_s), addr)), #deref(#field(#this, __F)), b, #deref(#field(#field(#this, rhs_s), addr)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __ro), eq8)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
             #branch(#deref(#field(#this, same_t)), ^(
                 #block(^(
                     #bind(__fn_env, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), move_into), __env)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
@@ -265,12 +188,7 @@ raii_raw := ^(
             #break(#deref({}))
         ))
     ), ^(
-        #bind(pod_b, #allocate_val(#deref(#block(^(
-            #bind(__fn_env, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), is_pod), __env)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-            #bind(__code, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), is_pod), __code)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-            #bind(__arg, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), sh_r)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-            #break(#evaluate(#deref(#field(#this, __code))))
-        ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+        #bind(pod_b, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __code)))) ), #deref(#field(#this, __F)), __fn_env, #deref(#field(#field(#field(#this, __ro), is_pod), __env)), #deref(#field(#this, __F)), __code, #deref(#field(#field(#field(#this, __ro), is_pod), __code)), #deref(#field(#this, __F)), __arg, #deref(#field(#this, sh_r)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
         #branch(#deref(#field(#field(#this, pod_b), __raw)), ^(
             #write(#deref(#field(#this, dst)), #deref(#field(#this, rhs))) ;
             #break(#deref({}))
@@ -281,14 +199,8 @@ raii_raw := ^(
 ) ;
 p_raii_assign := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ;
 
-! 3. Coro resume runner: unbound-slot move-resume or POD `#resume` !
+! 3. Coro resume runner (direct-seeded `coro`, `rhs`, zero __cfg / caller temps) !
 raii_raw := ^(
-    __pc := #field(#deref(#field(#this, __parent)), $.__cfg.sc) ;
-    __pr := #field(#deref(#field(#this, __parent)), $.__cfg.sr) ;
-    coro := #deref($.__pc) ;
-    rhs  := #deref($.__pr) ;
-    #drop($.__pc) ;
-    #drop($.__pr) ;
     sh_r := #shape($.rhs) ;
     is_p := #block(^(
         a := #deref(#field(#field(#deref(#field(#this, __parent)), sh_r), addr)) ;
@@ -320,72 +232,32 @@ p_raii_resume := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ;
 
 ! 4. Block-close anonymous temp cleanup (hot-path: pure Core #bind/#field) !
 raii_raw := ^(
-    #bind(__cu_r, #allocate_val(#deref(#block(^(
-        #bind(__fn_env, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), cleanup_unbound), __env)), #deref(#field(#field(#deref(#field(#this, __parent)), __ro), F)))) ;
-        #bind(__code, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), cleanup_unbound), __code)), #deref(#field(#field(#deref(#field(#this, __parent)), __ro), F)))) ;
-        #bind(__arg, #allocate_val(#deref(#field(#this, __parent)), #deref(#field(#field(#deref(#field(#this, __parent)), __ro), F)))) ;
-        #break(#evaluate(#deref(#field(#this, __code))))
-    ), #deref(#field(#field(#this, __ro), F)), __parent, #this, #deref(#field(#field(#this, __ro), F)))), #deref(#field(#field(#this, __ro), F)))) ;
+    #bind(__cu_r, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __code)))) ), #deref(#field(#field(#this, __ro), F)), __parent, #this, #deref(#field(#field(#this, __ro), F)), __fn_env, #deref(#field(#field(#field(#this, __ro), cleanup_unbound), __env)), #deref(#field(#field(#this, __ro), F)), __code, #deref(#field(#field(#field(#this, __ro), cleanup_unbound), __code)), #deref(#field(#field(#this, __ro), F)), __arg, #this, #deref(#field(#field(#this, __ro), F)))), #deref(#field(#field(#this, __ro), F)))) ;
     #drop(#field(#this, __cu_r)) ;
     #drop(#field(#this, __ro))
 ) ;
 p_raii_cleanup_unbound := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ;
 
-! 5. Unified break-prep runner (Frame B, hot-path: pure Core #bind/#field) !
+! 5. Unified break-prep runner (direct-seeded `rv`, zero __cfg / caller temp) !
 raii_raw := ^(
     #bind(__F, #allocate_val(#deref(#field(#field(#this, __ro), F)), #deref(#field(#field(#this, __ro), F)))) ;
-    #bind(__pr, #allocate_val(#field(#deref(#field(#this, __parent)), #deref(#field(#field(#this, __cfg), s))), #deref(#field(#this, __F)))) ;
-    #bind(rv, #allocate_val(#deref(#deref(#field(#this, __pr))), #deref(#field(#this, __F)))) ;
-    #drop(#deref(#field(#this, __pr))) ;
     #bind(sh_r, #allocate_val(#shape(#deref(#field(#this, rv))), #deref(#field(#this, __F)))) ;
-    #bind(is_p, #allocate_val(#deref(#block(^(
-        #bind(a, #allocate_val(#deref(#field(#field(#deref(#field(#this, __parent)), sh_r), addr)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-        #bind(b, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), pointer_shape), addr)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-        #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __ro), eq8))))
-    ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+    #bind(is_p, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __f)))) ), #deref(#field(#this, __F)), a, #deref(#field(#field(#this, sh_r), addr)), #deref(#field(#this, __F)), b, #deref(#field(#field(#field(#this, __ro), pointer_shape), addr)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __ro), eq8)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
     #branch(#deref(#field(#this, is_p)), ^(
-        #bind(unb, #allocate_val(#deref(#block(^(
-            #bind(__fn_env, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), is_unb), __env)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-            #bind(__code, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), is_unb), __code)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-            #bind(__arg, #allocate_val(#deref(#block(^(
-                #bind(\0, #allocate_val(#deref(#field(#deref(#field(#deref(#field(#this, __parent)), __parent)), __parent)), #deref(#field(#deref(#field(#deref(#field(#this, __parent)), __parent)), __F)))) ;
-                #bind(\1, #allocate_val(#deref(#field(#deref(#field(#deref(#field(#this, __parent)), __parent)), rv)), #deref(#field(#deref(#field(#deref(#field(#this, __parent)), __parent)), __F))))
-             ; #drop(#field(#this, __parent))), #deref(#field(#deref(#field(#this, __parent)), __F)), __parent, #this, #deref(#field(#deref(#field(#this, __parent)), __F)))), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-            #break(#evaluate(#deref(#field(#this, __code))))
-        ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+        #bind(unb, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __code)))) ), #deref(#field(#this, __F)), __fn_env, #deref(#field(#field(#field(#this, __ro), is_unb), __env)), #deref(#field(#this, __F)), __code, #deref(#field(#field(#field(#this, __ro), is_unb), __code)), #deref(#field(#this, __F)), __arg, #deref(#block(^( #this ), #deref(#field(#this, __F)), \0, #deref(#field(#this, __parent)), #deref(#field(#this, __F)), \1, #deref(#field(#this, rv)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
         #branch(#deref(#field(#this, unb)), ^(
             #bind(val, #allocate_val(#deref(#deref(#field(#this, rv))), #deref(#field(#this, __F)))) ;
             #drop(#deref(#field(#this, rv))) ;
-            #block(^(
-                #bind(__fn_env, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), cleanup_all), __env)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #bind(__code, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), cleanup_all), __code)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #bind(__arg, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), __parent)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #break(#evaluate(#deref(#field(#this, __code))))
-            ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F))) ;
+            #block(^( #break(#evaluate(#deref(#field(#this, __code)))) ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)), __fn_env, #deref(#field(#field(#field(#this, __ro), cleanup_all), __env)), #deref(#field(#this, __F)), __code, #deref(#field(#field(#field(#this, __ro), cleanup_all), __code)), #deref(#field(#this, __F)), __arg, #deref(#field(#this, __parent)), #deref(#field(#this, __F))) ;
             #break(#deref(#field(#this, val)))
         ), ^(
-            #block(^(
-                #bind(__fn_env, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), cleanup_all), __env)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #bind(__code, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), cleanup_all), __code)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #bind(__arg, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), __parent)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #break(#evaluate(#deref(#field(#this, __code))))
-            ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F))) ;
+            #block(^( #break(#evaluate(#deref(#field(#this, __code)))) ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)), __fn_env, #deref(#field(#field(#field(#this, __ro), cleanup_all), __env)), #deref(#field(#this, __F)), __code, #deref(#field(#field(#field(#this, __ro), cleanup_all), __code)), #deref(#field(#this, __F)), __arg, #deref(#field(#this, __parent)), #deref(#field(#this, __F))) ;
             #break(#deref(#field(#this, rv)))
         ))
     ), ^(
-        #bind(pod_b, #allocate_val(#deref(#block(^(
-            #bind(__fn_env, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), is_pod), __env)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-            #bind(__code, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), is_pod), __code)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-            #bind(__arg, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), sh_r)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-            #break(#evaluate(#deref(#field(#this, __code))))
-        ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+        #bind(pod_b, #allocate_val(#deref(#block(^( #break(#evaluate(#deref(#field(#this, __code)))) ), #deref(#field(#this, __F)), __fn_env, #deref(#field(#field(#field(#this, __ro), is_pod), __env)), #deref(#field(#this, __F)), __code, #deref(#field(#field(#field(#this, __ro), is_pod), __code)), #deref(#field(#this, __F)), __arg, #deref(#field(#this, sh_r)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
         #branch(#deref(#field(#field(#this, pod_b), __raw)), ^(
-            #block(^(
-                #bind(__fn_env, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), cleanup_all), __env)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #bind(__code, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), cleanup_all), __code)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #bind(__arg, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), __parent)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-                #break(#evaluate(#deref(#field(#this, __code))))
-            ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F))) ;
+            #block(^( #break(#evaluate(#deref(#field(#this, __code)))) ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)), __fn_env, #deref(#field(#field(#field(#this, __ro), cleanup_all), __env)), #deref(#field(#this, __F)), __code, #deref(#field(#field(#field(#this, __ro), cleanup_all), __code)), #deref(#field(#this, __F)), __arg, #deref(#field(#this, __parent)), #deref(#field(#this, __F))) ;
             #break(#deref(#field(#this, rv)))
         ), ^(
             #deref(#field(#this, pod_gate_break_non_pod))
@@ -409,13 +281,7 @@ raii_raw := ^(
     #bind(__fn_env, #allocate_val(#deref(#field(#field(#this, __fn), __env)), #deref(#field(#this, __F)))) ;
     #bind(__code, #allocate_val(#deref(#field(#field(#this, __fn), __code)), #deref(#field(#this, __F)))) ;
     #drop(#field(#this, __fn)) ;
-    #bind(__fn_rv, #allocate_val(#evaluate(#deref(#field(#this, __code))), #deref(#field(#this, __F)))) ;
-    #break(#deref(#block(^(
-        #bind(__cfg, #allocate_val(#deref(#block(^(
-            #bind(s, #allocate_val(__fn_rv, #deref(#field(#deref(#field(#deref(#field(#this, __parent)), __parent)), __F))))
-         ; #drop(#field(#this, __parent))), #deref(#field(#deref(#field(#this, __parent)), __F)), __parent, #this, #deref(#field(#deref(#field(#this, __parent)), __F)))), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
-        #evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), __ap_cfg), p_brk)))
-    ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))))
+    #break(#deref(#block(#deref(#field(#field(#this, __ap_cfg), p_brk)), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)), rv, #evaluate(#deref(#field(#this, __code))), #deref(#field(#this, __F)))))
 ) ;
 p_raii_apply_body := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ;
 
@@ -437,70 +303,35 @@ raii_h_env := {
 
 ! --- 1. Override Deref (`$ptr`) --- !
 raw_h := ^(
-    F    := $#field(#this, caps).constants.\false ;
-    Z    := $#field(#this, caps).constants.u64_zero ;
-    n_F  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    arg  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    bs   := #evaluate($#field(#this, caps).syntax.cst_view_bytes) ;
-    s_nm := #block(^(
-        lhs := "__rd_" ; rhs := $#deref(#field(#this, __parent)).bs ;
-        bytes := #evaluate($#deref(#field(#this, __parent)).caps.intrinsics.bytes_concat) ;
-        #break(#evaluate($#deref(#field(#this, __parent)).caps.symbols.intern_bytes))
-    ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    w_s   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := $#deref(#field(#this, __parent)).s_nm ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    w_cfg := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := __cfg ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    al_a  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := allocate_val ; \0 := $#deref(#field(#this, __parent)).arg ; \1 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    s_b   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := bind ; \0 := $#deref(#field(#this, __parent)).w_s ; \1 := $#deref(#field(#this, __parent)).al_a ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    cfg_v := { s := $#deref(#field(#this, __parent)).s_nm } ;
-    n_cfg := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).cfg_v ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    al_c  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := allocate_val ; \0 := $#deref(#field(#this, __parent)).n_cfg ; \1 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    b_c   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := bind ; \0 := $#deref(#field(#this, __parent)).w_cfg ; \1 := $#deref(#field(#this, __parent)).al_c ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+    F     := $#field(#this, caps).constants.\false ;
+    Z     := $#field(#this, caps).constants.u64_zero ;
+    n_F   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+    arg   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
     v_op  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).env.p_deref ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    ev_op := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := evaluate ; \0 := $#deref(#field(#this, __parent)).v_op ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    in_s  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; \0 := $#deref(#field(#this, __parent)).b_c ; \1 := $#deref(#field(#this, __parent)).ev_op ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.seq)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    v_ip  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; ast := $#deref(#field(#this, __parent)).in_s ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.proto)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    w_par := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := __parent ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    a_th  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := this ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    blk_p := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).v_ip ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_par ; \3 := $#deref(#field(#this, __parent)).a_th ; \4 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    dr_p  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := deref ; \0 := $#deref(#field(#this, __parent)).blk_p ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    \0 := $#field(#this, s_b) ; \1 := $#field(#this, dr_p) ;
-    #evaluate($#field(#this, caps).ast.seq)
+    w_ptr := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := ptr ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+    blk_p := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).v_op ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_ptr ; \3 := $#deref(#field(#this, __parent)).arg ; \4 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+    kind := deref ; \0 := $#field(#this, blk_p) ;
+    #evaluate($#field(#this, caps).ast.builtin)
 ) ;
 h_raii_deref := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
 #block(^( fe := $#deref(#field(#this, __parent)).fe ; name := Deref ; expr := $#deref(#field(#this, __parent)).e_deref2 ; hidden := $#deref(#field(#this, __parent)).F ; handler := $#deref(#field(#this, __parent)).h_raii_deref ; #evaluate($#deref(#field(#this, __parent)).c_syn.set_rule)  ; #drop(#field(#this, __parent))), $.F, __parent, #this, $.F) ;
 
 ! --- 2. Override AssignInfix (`dst = rhs`) --- !
 raw_h := ^(
-    F    := $#field(#this, caps).constants.\false ;
-    Z    := $#field(#this, caps).constants.u64_zero ;
-    ONE  := $#field(#this, caps).constants.u64_one ;
-    n_F  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    lhs  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z   ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    rhs  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    bs   := #evaluate($#field(#this, caps).syntax.cst_view_bytes) ;
-    sd_n := #block(^( lhs := "__ad_" ; rhs := $#deref(#field(#this, __parent)).bs ; bytes := #evaluate($#deref(#field(#this, __parent)).caps.intrinsics.bytes_concat) ; #break(#evaluate($#deref(#field(#this, __parent)).caps.symbols.intern_bytes)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    sr_n := #block(^( lhs := "__ar_" ; rhs := $#deref(#field(#this, __parent)).bs ; bytes := #evaluate($#deref(#field(#this, __parent)).caps.intrinsics.bytes_concat) ; #break(#evaluate($#deref(#field(#this, __parent)).caps.symbols.intern_bytes)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    w_d  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := $#deref(#field(#this, __parent)).sd_n ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    w_r  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := $#deref(#field(#this, __parent)).sr_n ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    w_cfg := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := __cfg ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    al_r := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := allocate_val ; \0 := $#deref(#field(#this, __parent)).rhs ; \1 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    s_r  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := bind ; \0 := $#deref(#field(#this, __parent)).w_r ; \1 := $#deref(#field(#this, __parent)).al_r ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    al_d := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := allocate_val ; \0 := $#deref(#field(#this, __parent)).lhs ; \1 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    s_d  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := bind ; \0 := $#deref(#field(#this, __parent)).w_d ; \1 := $#deref(#field(#this, __parent)).al_d ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    cfg_v := { sd := $#deref(#field(#this, __parent)).sd_n ; sr := $#deref(#field(#this, __parent)).sr_n } ;
-    n_cfg := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).cfg_v ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    al_c  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := allocate_val ; \0 := $#deref(#field(#this, __parent)).n_cfg ; \1 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    b_c   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := bind ; \0 := $#deref(#field(#this, __parent)).w_cfg ; \1 := $#deref(#field(#this, __parent)).al_c ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+    F     := $#field(#this, caps).constants.\false ;
+    Z     := $#field(#this, caps).constants.u64_zero ;
+    ONE   := $#field(#this, caps).constants.u64_one ;
+    n_F   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+    lhs   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z   ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+    rhs   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
     v_op  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).env.p_assign ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    ev_op := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := evaluate ; \0 := $#deref(#field(#this, __parent)).v_op ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    in_s  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; \0 := $#deref(#field(#this, __parent)).b_c ; \1 := $#deref(#field(#this, __parent)).ev_op ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.seq)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    v_ip  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; ast := $#deref(#field(#this, __parent)).in_s ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.proto)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
     w_par := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := __parent ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
     a_th  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := this ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    blk_p := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).v_ip ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_par ; \3 := $#deref(#field(#this, __parent)).a_th ; \4 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    dr_p  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := deref ; \0 := $#deref(#field(#this, __parent)).blk_p ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    \0 := $#field(#this, s_r) ; \1 := $#field(#this, s_d) ; \2 := $#field(#this, dr_p) ;
-    #evaluate($#field(#this, caps).ast.seq)
+    w_r   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := rhs ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+    w_d   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := dst ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+    blk_p := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).v_op ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_par ; \3 := $#deref(#field(#this, __parent)).a_th ; \4 := $#deref(#field(#this, __parent)).n_F ; \5 := $#deref(#field(#this, __parent)).w_r ; \6 := $#deref(#field(#this, __parent)).rhs ; \7 := $#deref(#field(#this, __parent)).n_F ; \8 := $#deref(#field(#this, __parent)).w_d ; \9 := $#deref(#field(#this, __parent)).lhs ; \10 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+    kind := deref ; \0 := $#field(#this, blk_p) ;
+    #evaluate($#field(#this, caps).ast.builtin)
 ) ;
 h_raii_assign := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
 #block(^( fe := $#deref(#field(#this, __parent)).fe ; name := AssignInfix ; expr := $#deref(#field(#this, __parent)).e_assign ; hidden := $#deref(#field(#this, __parent)).F ; handler := $#deref(#field(#this, __parent)).h_raii_assign ; #evaluate($#deref(#field(#this, __parent)).c_syn.set_rule)  ; #drop(#field(#this, __parent))), $.F, __parent, #this, $.F) ;
@@ -515,38 +346,22 @@ raw_h := ^(
     (
         $#field(#this, first)
     ) if ($#field(#this, cnt) == $#field(#this, ONE)) else (
-        T   := $#field(#this, caps).constants.\true ;
-        acc := #allocate_val($#field(#this, first), $#field(#this, T)) ;
-        n_F := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-        bs  := #evaluate($#field(#this, caps).syntax.cst_view_bytes) ;
-        sc_n := #block(^( lhs := "__cc_" ; rhs := $#deref(#field(#this, __parent)).bs ; bytes := #evaluate($#deref(#field(#this, __parent)).caps.intrinsics.bytes_concat) ; #break(#evaluate($#deref(#field(#this, __parent)).caps.symbols.intern_bytes)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-        sr_n := #block(^( lhs := "__cr_" ; rhs := $#deref(#field(#this, __parent)).bs ; bytes := #evaluate($#deref(#field(#this, __parent)).caps.intrinsics.bytes_concat) ; #break(#evaluate($#deref(#field(#this, __parent)).caps.symbols.intern_bytes)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-        w_c  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := $#deref(#field(#this, __parent)).sc_n ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-        w_r  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := $#deref(#field(#this, __parent)).sr_n ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-        w_cfg := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := __cfg ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+        T     := $#field(#this, caps).constants.\true ;
+        acc   := #allocate_val($#field(#this, first), $#field(#this, T)) ;
+        n_F   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+        v_op  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).env.p_resume ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+        w_par := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := __parent ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+        a_th  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := this ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+        w_c   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := coro ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+        w_r   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := rhs ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
         i := #allocate_val($#field(#this, ONE), $#field(#this, T)) ;
         (
-            rhs  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).i ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            al_c := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := allocate_val ; \0 := $#deref(#field(#this, __parent)).acc ; \1 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            s_c  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := bind ; \0 := $#deref(#field(#this, __parent)).w_c ; \1 := $#deref(#field(#this, __parent)).al_c ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            al_r := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := allocate_val ; \0 := $#deref(#field(#this, __parent)).rhs ; \1 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            s_r  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := bind ; \0 := $#deref(#field(#this, __parent)).w_r ; \1 := $#deref(#field(#this, __parent)).al_r ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            cfg_v := { sc := $#deref(#field(#this, __parent)).sc_n ; sr := $#deref(#field(#this, __parent)).sr_n } ;
-            n_cfg := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).cfg_v ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            al_k  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := allocate_val ; \0 := $#deref(#field(#this, __parent)).n_cfg ; \1 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            b_k   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := bind ; \0 := $#deref(#field(#this, __parent)).w_cfg ; \1 := $#deref(#field(#this, __parent)).al_k ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            v_op  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).env.p_resume ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            ev_op := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := evaluate ; \0 := $#deref(#field(#this, __parent)).v_op ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            in_s  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; \0 := $#deref(#field(#this, __parent)).b_k ; \1 := $#deref(#field(#this, __parent)).ev_op ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.seq)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            v_ip  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; ast := $#deref(#field(#this, __parent)).in_s ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.proto)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            w_par := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := __parent ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            a_th  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := this ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            blk_p := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).v_ip ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_par ; \3 := $#deref(#field(#this, __parent)).a_th ; \4 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            dr_p  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := deref ; \0 := $#deref(#field(#this, __parent)).blk_p ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            nxt   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; \0 := $#deref(#field(#this, __parent)).s_c ; \1 := $#deref(#field(#this, __parent)).s_r ; \2 := $#deref(#field(#this, __parent)).dr_p ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.seq)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+            rhs   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).i ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+            blk_p := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).v_op ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_par ; \3 := $#deref(#field(#this, __parent)).a_th ; \4 := $#deref(#field(#this, __parent)).n_F ; \5 := $#deref(#field(#this, __parent)).w_c ; \6 := $#deref(#field(#this, __parent)).acc ; \7 := $#deref(#field(#this, __parent)).n_F ; \8 := $#deref(#field(#this, __parent)).w_r ; \9 := $#deref(#field(#this, __parent)).rhs ; \10 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+            nxt   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := deref ; \0 := $#deref(#field(#this, __parent)).blk_p ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
             #field(#this, acc)  = $#field(#this, nxt) ;
             #field(#this, i)    = $#block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate($#deref(#field(#this, __parent)).env.iops.add_i64)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-            #drop(#field(#this, rhs)) ; #drop(#field(#this, al_c)) ; #drop(#field(#this, s_c)) ; #drop(#field(#this, al_r)) ; #drop(#field(#this, s_r)) ; #drop(#field(#this, cfg_v)) ; #drop(#field(#this, n_cfg)) ; #drop(#field(#this, al_k)) ; #drop(#field(#this, b_k)) ; #drop(#field(#this, v_op)) ; #drop(#field(#this, ev_op)) ; #drop(#field(#this, in_s)) ; #drop(#field(#this, v_ip)) ; #drop(#field(#this, w_par)) ; #drop(#field(#this, a_th)) ; #drop(#field(#this, blk_p)) ; #drop(#field(#this, dr_p)) ; #drop(#field(#this, nxt))
+            #drop(#field(#this, rhs)) ; #drop(#field(#this, blk_p)) ; #drop(#field(#this, nxt))
         ) while ($#field(#this, i) < $#field(#this, cnt)) ;
         $#field(#this, acc)
     )
@@ -581,31 +396,18 @@ h_raii_blk := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
 
 ! --- 5. Register BreakExpr (`break Expr`) & upgrade ApplyExpr (`p_raii_apply_body`) --- !
 raw_h := ^(
-    F    := $#field(#this, caps).constants.\false ;
-    Z    := $#field(#this, caps).constants.u64_zero ;
-    n_F  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    arg  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    bs   := #evaluate($#field(#this, caps).syntax.cst_view_bytes) ;
-    s_nm := #block(^( lhs := "__bv_" ; rhs := $#deref(#field(#this, __parent)).bs ; bytes := #evaluate($#deref(#field(#this, __parent)).caps.intrinsics.bytes_concat) ; #break(#evaluate($#deref(#field(#this, __parent)).caps.symbols.intern_bytes)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    w_s  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := $#deref(#field(#this, __parent)).s_nm ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    w_cfg := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := __cfg ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    al_a := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := allocate_val ; \0 := $#deref(#field(#this, __parent)).arg ; \1 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    s_b  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := bind ; \0 := $#deref(#field(#this, __parent)).w_s ; \1 := $#deref(#field(#this, __parent)).al_a ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    cfg_v := { s := $#deref(#field(#this, __parent)).s_nm } ;
-    n_cfg := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).cfg_v ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    al_c  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := allocate_val ; \0 := $#deref(#field(#this, __parent)).n_cfg ; \1 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    b_c   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := bind ; \0 := $#deref(#field(#this, __parent)).w_cfg ; \1 := $#deref(#field(#this, __parent)).al_c ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+    F     := $#field(#this, caps).constants.\false ;
+    Z     := $#field(#this, caps).constants.u64_zero ;
+    n_F   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+    arg   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
     v_op  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).env.p_brk ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    ev_op := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := evaluate ; \0 := $#deref(#field(#this, __parent)).v_op ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    in_s  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; \0 := $#deref(#field(#this, __parent)).b_c ; \1 := $#deref(#field(#this, __parent)).ev_op ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.seq)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    v_ip  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; ast := $#deref(#field(#this, __parent)).in_s ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.proto)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
     w_par := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := __parent ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
     a_th  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := this ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    blk_p := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).v_ip ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_par ; \3 := $#deref(#field(#this, __parent)).a_th ; \4 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+    w_rv  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := rv ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+    blk_p := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).v_op ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_par ; \3 := $#deref(#field(#this, __parent)).a_th ; \4 := $#deref(#field(#this, __parent)).n_F ; \5 := $#deref(#field(#this, __parent)).w_rv ; \6 := $#deref(#field(#this, __parent)).arg ; \7 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
     dr_p  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := deref ; \0 := $#deref(#field(#this, __parent)).blk_p ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    brk_a := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := break ; \0 := $#deref(#field(#this, __parent)).dr_p ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    \0 := $#field(#this, s_b) ; \1 := $#field(#this, brk_a) ;
-    #evaluate($#field(#this, caps).ast.seq)
+    kind := break ; \0 := $#field(#this, dr_p) ;
+    #evaluate($#field(#this, caps).ast.builtin)
 ) ;
 h_raii_break := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
 
