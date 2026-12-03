@@ -21,7 +21,6 @@ std::shared_ptr<AstIndex> AstIndex::build(const ExprPtr& root) {
 std::string AstIndex::value_key(const AstValue& av, bool intern_children) const {
     return ast_value_key(
         av,
-        symbols_,
         shapes_,
         [](const ExprPtr& ast) -> uint64_t {
             return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ast.get()));
@@ -41,8 +40,7 @@ int32_t AstIndex::compute_value_shape(const AstValue& av, int32_t vid) const {
             [&](const RawBytes& rb) -> int32_t {
                 return shapes_.intern(AstShape{rb.bytes.size(), rb.align ? rb.align : 1, {}});
             },
-            [&](const SymbolVal& sv) -> int32_t {
-                if (mut_self) (void)symbols_.intern(sv.name);
+            [&](const SymbolVal&) -> int32_t {
                 return SH_SYMBOL;
             },
             [&](const ShapeVal& sv) -> int32_t {
@@ -61,7 +59,7 @@ int32_t AstIndex::compute_value_shape(const AstValue& av, int32_t vid) const {
             },
             [&](const IntrinsicVal& iv) -> int32_t {
                 if (mut_self) {
-                    mut_self->intrinsic_id_by_key_.emplace(intrinsic_spec_key(iv.spec, symbols_), vid);
+                    mut_self->intrinsic_id_by_key_.emplace(intrinsic_spec_key(iv.spec), vid);
                 }
                 return SH_PROTOTYPE;
             },
@@ -78,7 +76,6 @@ int32_t AstIndex::compute_value_shape(const AstValue& av, int32_t vid) const {
                 for (const auto& f : st.fields) {
                     int32_t child_sh = 0;
                     if (mut_self) {
-                        (void)symbols_.intern(f.name);
                         child_sh = value_shapes_[static_cast<size_t>(mut_self->intern_value(f.value))];
                     } else {
                         child_sh = shape_of_value(f.value);
@@ -151,7 +148,7 @@ std::optional<int32_t> AstIndex::value_id(const AstValue& av) const {
 }
 
 std::optional<int32_t> AstIndex::intrinsic_proto_id(const AstIntrinsicSpec& spec) const {
-    auto it = intrinsic_id_by_key_.find(intrinsic_spec_key(spec, symbols_));
+    auto it = intrinsic_id_by_key_.find(intrinsic_spec_key(spec));
     return it != intrinsic_id_by_key_.end() ? std::optional<int32_t>(it->second) : std::nullopt;
 }
 

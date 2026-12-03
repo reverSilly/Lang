@@ -2,7 +2,6 @@
 
 #include "Ast.h"
 #include "AstInterner.h"
-#include "../utility/SymbolPool.h"
 
 #include <cstdint>
 #include <memory>
@@ -37,8 +36,6 @@ public:
     int32_t shape_of_value(const AstValue& av) const;
     const Expr* proto_root(int32_t pid) const noexcept;
 
-    Utility::SymbolPool& symbols_mut() noexcept { return symbols_; }
-    const Utility::SymbolPool& symbols() const noexcept { return symbols_; }
     int32_t intern_sym_index(std::string_view name) {
         std::string key(name);
         if (auto it = sym_idx_by_name_.find(key); it != sym_idx_by_name_.end()) {
@@ -70,7 +67,6 @@ private:
     int32_t visit_expr(const ExprPtr& expr);
 
     ExprPtr root_;
-    mutable Utility::SymbolPool symbols_;
     mutable ShapeInterner shapes_;
 
     std::vector<const Expr*> exprs_;

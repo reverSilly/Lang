@@ -3,7 +3,6 @@
 #include "../ast/Ast.h"
 #include "../ast/AstIndex.h"
 #include "../ast/AstInterner.h"
-#include "../utility/SymbolPool.h"
 
 #include <cstdint>
 #include <memory>
@@ -54,7 +53,7 @@ struct ExtractedFacts {
     std::vector<int32_t> proto_may_escape_this;
     std::vector<std::pair<int32_t, int32_t>> intrinsic_reads_slot;
 
-    // Single source of truth for ExprId, ValueId (== ProtoId), ShapeId, and SymbolId.
+    // Single source of truth for ExprId, ValueId (== ProtoId), ShapeId, and SymIdx.
     std::shared_ptr<Ast::AstIndex> index;
 
     size_t total_block_sites = 0;
@@ -78,7 +77,7 @@ struct AnalysisResult {
     bool available = false; // true iff compiled with LANG_HAS_SOUFFLE
     AnalysisStats stats;
 
-    // Single source of truth for ExprId, ValueId (== ProtoId), ShapeId, and SymbolId.
+    // Single source of truth for ExprId, ValueId (== ProtoId), ShapeId, and SymIdx.
     std::shared_ptr<Ast::AstIndex> index;
 
     struct StaticFallthroughField {
