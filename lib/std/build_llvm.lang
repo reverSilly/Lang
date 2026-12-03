@@ -25,21 +25,22 @@ src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
 user_ast := #evaluate($.c_syn.parse) ; #drop(.src) ;
 
 ! 4. Lift `libc` and `mem` into target Ast !
-a_false := #block(^( arena := $.arena ; val := $.F ; #break(#evaluate($.c_ast.value)) ), $.F, __parent, #this, $.F) ;
-a_w_libc := #block(^( arena := $.arena ; sym := libc ; #break(#evaluate($.c_ast.word)) ), $.F, __parent, #this, $.F) ;
-a_v_libc := #block(^( arena := $.arena ; val := #deref(.libc) ; #break(#evaluate($.c_ast.value)) ), $.F, __parent, #this, $.F) ;
-a_alloc_libc := #block(^( arena := $.arena ; kind := allocate_val ; \0 := $.a_v_libc ; \1 := $.a_false ; #break(#evaluate($.c_ast.builtin)) ), $.F, __parent, #this, $.F) ;
-a_bind_libc  := #block(^( arena := $.arena ; kind := bind ; \0 := $.a_w_libc ; \1 := $.a_alloc_libc ; #break(#evaluate($.c_ast.builtin)) ), $.F, __parent, #this, $.F) ;
+ev := ^( #break(#evaluate($.f)) ) ;
+a_false      := #block($.ev, $.F, f, $.c_ast.value,   $.F, arena, $.arena, $.F, val, $.F, $.F) ;
+a_w_libc     := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym, libc, $.F) ;
+a_v_libc     := #block($.ev, $.F, f, $.c_ast.value,   $.F, arena, $.arena, $.F, val, #deref(.libc), $.F) ;
+a_alloc_libc := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, allocate_val, $.F, \0, $.a_v_libc, $.F, \1, $.a_false, $.F) ;
+a_bind_libc  := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind,         $.F, \0, $.a_w_libc, $.F, \1, $.a_alloc_libc, $.F) ;
 
-a_w_mem := #block(^( arena := $.arena ; sym := mem ; #break(#evaluate($.c_ast.word)) ), $.F, __parent, #this, $.F) ;
-a_v_mem := #block(^( arena := $.arena ; val := #deref(.mem) ; #break(#evaluate($.c_ast.value)) ), $.F, __parent, #this, $.F) ;
-a_alloc_mem := #block(^( arena := $.arena ; kind := allocate_val ; \0 := $.a_v_mem ; \1 := $.a_false ; #break(#evaluate($.c_ast.builtin)) ), $.F, __parent, #this, $.F) ;
-a_bind_mem  := #block(^( arena := $.arena ; kind := bind ; \0 := $.a_w_mem ; \1 := $.a_alloc_mem ; #break(#evaluate($.c_ast.builtin)) ), $.F, __parent, #this, $.F) ;
+a_w_mem      := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym, mem, $.F) ;
+a_v_mem      := #block($.ev, $.F, f, $.c_ast.value,   $.F, arena, $.arena, $.F, val, #deref(.mem), $.F) ;
+a_alloc_mem  := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, allocate_val, $.F, \0, $.a_v_mem, $.F, \1, $.a_false, $.F) ;
+a_bind_mem   := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind,         $.F, \0, $.a_w_mem, $.F, \1, $.a_alloc_mem, $.F) ;
 
-ast := #block(^( arena := $.arena ; \0 := $.a_bind_libc ; \1 := $.a_bind_mem ; \2 := $.user_ast ; #break(#evaluate($.c_ast.seq)) ), $.F, __parent, #this, $.F) ;
+ast := #block($.ev, $.F, f, $.c_ast.seq, $.F, arena, $.arena, $.F, \0, $.a_bind_libc, $.F, \1, $.a_bind_mem, $.F, \2, $.user_ast, $.F) ;
 
 ! 5. Emit relocatable object file Artifact from LLVM backend !
-options := { kind := object ; opt_level := O2 } ;
+options := $#block(^( #this ), $.F, kind, object, $.F, opt_level, O2, $.F) ;
 art := #evaluate($.caps.backends.llvm.emit) ;
 #drop(.options) ;
 #drop(.ast) ;

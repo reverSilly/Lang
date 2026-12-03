@@ -1,6 +1,6 @@
 ! lib/std/libc.lang — Standard C89/C99 Declarative FFI Module (Pure Layer 1)   !
 !                                                                              !
-! Evaluates inside a `#block` (reading `#parent(#this).capabilities`) and `#break`s   !
+! Evaluates inside a `#block` (reading `__parent.capabilities`) and `#break`s  !
 ! a 100% pure stageable module struct (zero OS `Handle`, zero `open_lib`)      !
 ! exporting:                                                                   !
 !   - `shapes` : Common C ABI Shapes (`c_void`, `c_u8`, `c_int`, `c_size`,     !
@@ -13,6 +13,7 @@ c_con := $.caps.constants ;
 F     := $.c_con.\false ;
 c_ffi := $.caps.ffi ;
 c_int := $.caps.intrinsics ;
+ev    := ^( #break(#evaluate($.f)) ) ;
 
 ! Common C ABI Shapes (64-bit portable; c_ptr is raw 8B address, not fat Pointer) !
 c_void  := $.c_con.unit_shape ;
@@ -22,111 +23,75 @@ c_size  := $.c_con.raw8_shape ;
 c_ptr   := $.c_con.raw8_shape ;
 
 ! Construct a deterministic 4-byte 0 via Prototype-Factory trunc_int(8 -> 4) !
-trunc_8_4 := #block(^(
-    from := $(($#deref(#field(#this, __parent)).c_con.raw8_shape).size) ;
-    to   := $(($#deref(#field(#this, __parent)).c_con.raw4_shape).size) ;
-    src  := x ;
-    #break(#evaluate($#deref(#field(#this, __parent)).c_int.trunc_int))
-), $.F, __parent, #this, $.F) ;
-i32_0 := #block(^(
-    x := $#deref(#field(#this, __parent)).c_con.u64_zero ;
-    #break(#evaluate($#deref(#field(#this, __parent)).trunc_8_4))
-), $.F, __parent, #this, $.F) ;
+trunc_8_4 := #block($.ev, $.F, f, $.c_int.trunc_int, $.F, from, $(($.c_con.raw8_shape).size), $.F, to, $(($.c_con.raw4_shape).size), $.F, src, x, $.F) ;
+i32_0 := #block($.ev, $.F, f, $.trunc_8_4, $.F, x, $.c_con.u64_zero, $.F) ;
 
-f64_s   := #shape($({ __raw := $#deref(#field(#this, __parent)).c_con.u64_zero ; __f64_tag := {} })) ;
-div_t_s := #shape($({ quot := $#deref(#field(#this, __parent)).i32_0 ; rem := $#deref(#field(#this, __parent)).i32_0 })) ;
+f64_s   := #shape($#block(^( #this ), $.F, __raw, $.c_con.u64_zero, $.F, __f64_tag, {}, $.F)) ;
+div_t_s := #shape($#block(^( #this ), $.F, quot, $.i32_0, $.F, rem, $.i32_0, $.F)) ;
 
 ! Reusable positional argument Shapes (`0`, `1`, `2`, `3`) !
-args_8       := #shape($({ \0 := $#deref(#field(#this, __parent)).c_con.u64_zero })) ;
-args_4       := #shape($({ \0 := $#deref(#field(#this, __parent)).i32_0 })) ;
-args_8_8     := #shape($({ \0 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \1 := $#deref(#field(#this, __parent)).c_con.u64_zero })) ;
-args_4_4     := #shape($({ \0 := $#deref(#field(#this, __parent)).i32_0 ; \1 := $#deref(#field(#this, __parent)).i32_0 })) ;
-args_8_8_8   := #shape($({ \0 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \1 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \2 := $#deref(#field(#this, __parent)).c_con.u64_zero })) ;
-args_8_4_8   := #shape($({ \0 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \1 := $#deref(#field(#this, __parent)).i32_0 ; \2 := $#deref(#field(#this, __parent)).c_con.u64_zero })) ;
-args_8_8_4   := #shape($({ \0 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \1 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \2 := $#deref(#field(#this, __parent)).i32_0 })) ;
-args_8_8_8_8 := #shape($({ \0 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \1 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \2 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \3 := $#deref(#field(#this, __parent)).c_con.u64_zero })) ;
+args_8       := #shape($#block(^( #this ), $.F, \0, $.c_con.u64_zero, $.F)) ;
+args_4       := #shape($#block(^( #this ), $.F, \0, $.i32_0, $.F)) ;
+args_8_8     := #shape($#block(^( #this ), $.F, \0, $.c_con.u64_zero, $.F, \1, $.c_con.u64_zero, $.F)) ;
+args_4_4     := #shape($#block(^( #this ), $.F, \0, $.i32_0, $.F, \1, $.i32_0, $.F)) ;
+args_8_8_8   := #shape($#block(^( #this ), $.F, \0, $.c_con.u64_zero, $.F, \1, $.c_con.u64_zero, $.F, \2, $.c_con.u64_zero, $.F)) ;
+args_8_4_8   := #shape($#block(^( #this ), $.F, \0, $.c_con.u64_zero, $.F, \1, $.i32_0, $.F, \2, $.c_con.u64_zero, $.F)) ;
+args_8_8_4   := #shape($#block(^( #this ), $.F, \0, $.c_con.u64_zero, $.F, \1, $.c_con.u64_zero, $.F, \2, $.i32_0, $.F)) ;
+args_8_8_8_8 := #shape($#block(^( #this ), $.F, \0, $.c_con.u64_zero, $.F, \1, $.c_con.u64_zero, $.F, \2, $.c_con.u64_zero, $.F, \3, $.c_con.u64_zero, $.F)) ;
 
 ! Helper: declare a single external C symbol with `lib := ""` and `cc := c` !
-decl_c := ^(
-    $#block(^(
-        lib    := "" ;
-        name   := $#deref(#field(#this, __parent)).sym_name ;
-        a_args := $#deref(#field(#this, __parent)).sym_args ;
-        a_ret  := $#deref(#field(#this, __parent)).sym_ret ;
-        abi    := { args := $#deref(#field(#this, __parent)).a_args ; ret := $#deref(#field(#this, __parent)).a_ret ; cc := c } ;
-        #break(#evaluate($#deref(#field(#this, __parent)).c_ffi.extern_symbol))
-    ), $.F, __parent, #this, $.F)
+p_decl_c := ^(
+    lib := "" ;
+    abi := $#block(^( #this ), $.F, args, $.a_args, $.F, ret, $.a_ret, $.F, cc, c, $.F) ;
+    #break(#evaluate($.c_ext))
 ) ;
+c_ext := $.c_ffi.extern_symbol ;
 
 ! --- Memory allocation (<stdlib.h>) --- !
-sym_name := "malloc"  ; sym_args := $.args_8   ; sym_ret := $.c_ptr  ; f_malloc  := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "calloc"  ; sym_args := $.args_8_8 ; sym_ret := $.c_ptr  ; f_calloc  := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "realloc" ; sym_args := $.args_8_8 ; sym_ret := $.c_ptr  ; f_realloc := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "free"    ; sym_args := $.args_8   ; sym_ret := $.c_void ; f_free    := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
+f_malloc  := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "malloc",  $.F, a_args, $.args_8,   $.F, a_ret, $.c_ptr,  $.F) ;
+f_calloc  := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "calloc",  $.F, a_args, $.args_8_8, $.F, a_ret, $.c_ptr,  $.F) ;
+f_realloc := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "realloc", $.F, a_args, $.args_8_8, $.F, a_ret, $.c_ptr,  $.F) ;
+f_free    := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "free",    $.F, a_args, $.args_8,   $.F, a_ret, $.c_void, $.F) ;
 
 ! --- Raw memory operations (<string.h>) --- !
-sym_name := "memcpy"  ; sym_args := $.args_8_8_8 ; sym_ret := $.c_ptr   ; f_memcpy  := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "memmove" ; sym_args := $.args_8_8_8 ; sym_ret := $.c_ptr   ; f_memmove := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "memset"  ; sym_args := $.args_8_4_8 ; sym_ret := $.c_ptr   ; f_memset  := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "memcmp"  ; sym_args := $.args_8_8_8 ; sym_ret := $.c_int_s ; f_memcmp  := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
+f_memcpy  := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "memcpy",  $.F, a_args, $.args_8_8_8, $.F, a_ret, $.c_ptr,   $.F) ;
+f_memmove := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "memmove", $.F, a_args, $.args_8_8_8, $.F, a_ret, $.c_ptr,   $.F) ;
+f_memset  := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "memset",  $.F, a_args, $.args_8_4_8, $.F, a_ret, $.c_ptr,   $.F) ;
+f_memcmp  := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "memcmp",  $.F, a_args, $.args_8_8_8, $.F, a_ret, $.c_int_s, $.F) ;
 
 ! --- NUL-terminated C strings (<string.h>) --- !
-sym_name := "strlen"  ; sym_args := $.args_8     ; sym_ret := $.c_size  ; f_strlen  := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "strcmp"  ; sym_args := $.args_8_8   ; sym_ret := $.c_int_s ; f_strcmp  := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "strncmp" ; sym_args := $.args_8_8_8 ; sym_ret := $.c_int_s ; f_strncmp := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
+f_strlen  := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "strlen",  $.F, a_args, $.args_8,     $.F, a_ret, $.c_size,  $.F) ;
+f_strcmp  := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "strcmp",  $.F, a_args, $.args_8_8,   $.F, a_ret, $.c_int_s, $.F) ;
+f_strncmp := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "strncmp", $.F, a_args, $.args_8_8_8, $.F, a_ret, $.c_int_s, $.F) ;
 
 ! --- Standard I/O (<stdio.h>) --- !
-sym_name := "fopen"   ; sym_args := $.args_8_8     ; sym_ret := $.c_ptr   ; f_fopen   := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "fread"   ; sym_args := $.args_8_8_8_8 ; sym_ret := $.c_size  ; f_fread   := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "fwrite"  ; sym_args := $.args_8_8_8_8 ; sym_ret := $.c_size  ; f_fwrite  := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "fflush"  ; sym_args := $.args_8       ; sym_ret := $.c_int_s ; f_fflush  := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "fclose"  ; sym_args := $.args_8       ; sym_ret := $.c_int_s ; f_fclose  := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "puts"    ; sym_args := $.args_8       ; sym_ret := $.c_int_s ; f_puts    := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "putchar" ; sym_args := $.args_4       ; sym_ret := $.c_int_s ; f_putchar := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "remove"  ; sym_args := $.args_8       ; sym_ret := $.c_int_s ; f_remove  := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
+f_fopen   := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "fopen",   $.F, a_args, $.args_8_8,     $.F, a_ret, $.c_ptr,   $.F) ;
+f_fread   := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "fread",   $.F, a_args, $.args_8_8_8_8, $.F, a_ret, $.c_size,  $.F) ;
+f_fwrite  := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "fwrite",  $.F, a_args, $.args_8_8_8_8, $.F, a_ret, $.c_size,  $.F) ;
+f_fflush  := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "fflush",  $.F, a_args, $.args_8,       $.F, a_ret, $.c_int_s, $.F) ;
+f_fclose  := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "fclose",  $.F, a_args, $.args_8,       $.F, a_ret, $.c_int_s, $.F) ;
+f_puts    := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "puts",    $.F, a_args, $.args_8,       $.F, a_ret, $.c_int_s, $.F) ;
+f_putchar := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "putchar", $.F, a_args, $.args_4,       $.F, a_ret, $.c_int_s, $.F) ;
+f_remove  := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "remove",  $.F, a_args, $.args_8,       $.F, a_ret, $.c_int_s, $.F) ;
 
 ! --- Numeric & process (<stdlib.h>) --- !
-sym_name := "abs"     ; sym_args := $.args_4     ; sym_ret := $.c_int_s ; f_abs     := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "div"     ; sym_args := $.args_4_4   ; sym_ret := $.div_t_s ; f_div     := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "strtod"  ; sym_args := $.args_8_8   ; sym_ret := $.f64_s   ; f_strtod  := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "strtoll" ; sym_args := $.args_8_8_4 ; sym_ret := $.c_size  ; f_strtoll := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
-sym_name := "exit"    ; sym_args := $.args_4     ; sym_ret := $.c_void  ; f_exit    := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
+f_abs     := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "abs",     $.F, a_args, $.args_4,     $.F, a_ret, $.c_int_s, $.F) ;
+f_div     := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "div",     $.F, a_args, $.args_4_4,   $.F, a_ret, $.div_t_s, $.F) ;
+f_strtod  := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "strtod",  $.F, a_args, $.args_8_8,   $.F, a_ret, $.f64_s,   $.F) ;
+f_strtoll := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "strtoll", $.F, a_args, $.args_8_8_4, $.F, a_ret, $.c_size,  $.F) ;
+f_exit    := $#block($.p_decl_c, $.F, F, $.F, $.F, c_ext, $.c_ext, $.F, name, "exit",    $.F, a_args, $.args_4,     $.F, a_ret, $.c_void,  $.F) ;
 
-shapes_obj := {
-    c_void := $#deref(#field(#this, __parent)).c_void ;
-    c_u8   := $#deref(#field(#this, __parent)).c_u8 ;
-    c_int  := $#deref(#field(#this, __parent)).c_int_s ;
-    c_size := $#deref(#field(#this, __parent)).c_size ;
-    c_ptr  := $#deref(#field(#this, __parent)).c_ptr ;
-    f64    := $#deref(#field(#this, __parent)).f64_s ;
-    div_t  := $#deref(#field(#this, __parent)).div_t_s
-} ;
+shapes_obj := $#block(^( #this ), $.F,
+    c_void, $.c_void, $.F, c_u8, $.c_u8, $.F, c_int, $.c_int_s, $.F,
+    c_size, $.c_size, $.F, c_ptr, $.c_ptr, $.F, f64, $.f64_s, $.F, div_t, $.div_t_s, $.F) ;
 
 ! Export 100% pure stageable libc module (zero OS Handle, directly liftable via `ast.value`) !
-#break($({
-    shapes  := $#deref(#field(#this, __parent)).shapes_obj ;
-    malloc  := $#deref(#field(#this, __parent)).f_malloc ;
-    calloc  := $#deref(#field(#this, __parent)).f_calloc ;
-    realloc := $#deref(#field(#this, __parent)).f_realloc ;
-    free    := $#deref(#field(#this, __parent)).f_free ;
-    memcpy  := $#deref(#field(#this, __parent)).f_memcpy ;
-    memmove := $#deref(#field(#this, __parent)).f_memmove ;
-    memset  := $#deref(#field(#this, __parent)).f_memset ;
-    memcmp  := $#deref(#field(#this, __parent)).f_memcmp ;
-    strlen  := $#deref(#field(#this, __parent)).f_strlen ;
-    strcmp  := $#deref(#field(#this, __parent)).f_strcmp ;
-    strncmp := $#deref(#field(#this, __parent)).f_strncmp ;
-    fopen   := $#deref(#field(#this, __parent)).f_fopen ;
-    fread   := $#deref(#field(#this, __parent)).f_fread ;
-    fwrite  := $#deref(#field(#this, __parent)).f_fwrite ;
-    fflush  := $#deref(#field(#this, __parent)).f_fflush ;
-    fclose  := $#deref(#field(#this, __parent)).f_fclose ;
-    puts    := $#deref(#field(#this, __parent)).f_puts ;
-    putchar := $#deref(#field(#this, __parent)).f_putchar ;
-    remove  := $#deref(#field(#this, __parent)).f_remove ;
-    abs     := $#deref(#field(#this, __parent)).f_abs ;
-    div     := $#deref(#field(#this, __parent)).f_div ;
-    strtod  := $#deref(#field(#this, __parent)).f_strtod ;
-    strtoll := $#deref(#field(#this, __parent)).f_strtoll ;
-    exit    := $#deref(#field(#this, __parent)).f_exit
-}))
+#break($#block(^( #this ), $.F,
+    shapes, $.shapes_obj, $.F,
+    malloc, $.f_malloc, $.F, calloc, $.f_calloc, $.F, realloc, $.f_realloc, $.F, free, $.f_free, $.F,
+    memcpy, $.f_memcpy, $.F, memmove, $.f_memmove, $.F, memset, $.f_memset, $.F, memcmp, $.f_memcmp, $.F,
+    strlen, $.f_strlen, $.F, strcmp, $.f_strcmp, $.F, strncmp, $.f_strncmp, $.F,
+    fopen, $.f_fopen, $.F, fread, $.f_fread, $.F, fwrite, $.f_fwrite, $.F,
+    fflush, $.f_fflush, $.F, fclose, $.f_fclose, $.F, puts, $.f_puts, $.F,
+    putchar, $.f_putchar, $.F, remove, $.f_remove, $.F,
+    abs, $.f_abs, $.F, div, $.f_div, $.F, strtod, $.f_strtod, $.F, strtoll, $.f_strtoll, $.F, exit, $.f_exit, $.F))
