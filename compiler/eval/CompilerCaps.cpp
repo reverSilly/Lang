@@ -486,6 +486,12 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
                     if (opts->try_field_ptr("triple")) {
                         emit_opts.target_triple = opts->string_bytes("triple");
                     }
+                    if (opts->try_field_ptr("inline_small_protos")) {
+                        emit_opts.inline_opts.enabled = opts->flag("inline_small_protos");
+                    }
+                    if (opts->try_field_ptr("inline_max_nodes")) {
+                        emit_opts.inline_opts.max_body_nodes = static_cast<size_t>(opts->u64("inline_max_nodes"));
+                    }
                 }
 
                 Backend::LlvmEmitResult res = Backend::emit_llvm(expr, emit_opts);

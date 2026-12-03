@@ -1,5 +1,6 @@
 #include "../analysis/StaticAnalysis.h"
 #include "../ast/AstPrinter.h"
+#include "../opt/AstInline.h"
 #include "../eval/Capabilities.h"
 #include "../eval/CliArgs.h"
 #include "../eval/Evaluator.h"
@@ -33,12 +34,15 @@ struct Options {
     std::string dump_facts_dir;
     std::vector<int32_t> print_protos;
     bool show_summary = false;
+    bool run_inline = false;
+    Opt::InlineOptions inline_opts{};
     size_t top_n = 15;
 };
 
 void print_usage(const char* argv0) {
     std::cerr << "Usage: " << argv0
               << " <file.lang> [--entry <sym>] [--start <start.lang>]"
+              << " [--inline] [--inline-max-nodes <N>]"
               << " [--summary] [--top <N>] [--proto <id>] [--dump-facts <dir>]\n";
 }
 
@@ -60,6 +64,11 @@ bool parse_args(int argc, char** argv, Options& opts) {
             opts.top_n = static_cast<size_t>(std::stoul(argv[++i]));
         } else if (arg == "--summary") {
             opts.show_summary = true;
+        } else if (arg == "--inline") {
+            opts.run_inline = true;
+        } else if (arg == "--inline-max-nodes" && i + 1 < argc) {
+            opts.run_inline = true;
+            opts.inline_opts.max_body_nodes = static_cast<size_t>(std::stoul(argv[++i]));
         } else if (!arg.empty() && arg[0] != '-' && opts.input_path.empty()) {
             opts.input_path = std::string(arg);
         } else {
@@ -317,6 +326,12 @@ int main(int argc, char** argv) {
 
     try {
         Ast::ExprPtr root_ast = load_root_ast(opts);
+        Opt::InlineStats inline_stats{};
+        if (opts.run_inline) {
+            auto inl = Opt::inline_small_protos(root_ast, opts.inline_opts);
+            root_ast = std::move(inl.root);
+            inline_stats = inl.stats;
+        }
         auto facts = Analysis::extract_facts(root_ast);
         auto res = Analysis::analyze_ast(root_ast);
         auto meta = compute_proto_meta(facts);
@@ -330,6 +345,14 @@ int main(int argc, char** argv) {
         if (opts.show_summary) {
             std::cout << "=== Lang Static Analysis Summary ===\n";
             std::cout << "souffle_available: " << (res.available ? "yes" : "no") << "\n";
+            if (opts.run_inline) {
+                std::cout << "inline: sites=" << inline_stats.inlined_eval_sites
+                          << " added_nodes=" << inline_stats.added_expr_nodes
+                          << " skipped_size=" << inline_stats.skipped_by_size
+                          << " skipped_budget=" << inline_stats.skipped_by_budget
+                          << " skipped_depth_cycle=" << inline_stats.skipped_by_depth_or_cycle
+                          << "\n";
+            }
             std::cout << "unique_exprs=" << res.stats.unique_exprs
                       << " unique_values=" << res.stats.unique_values
                       << " unique_shapes=" << res.stats.unique_shapes
