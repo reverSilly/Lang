@@ -31,14 +31,14 @@ cond := $(($.arg1_sh).size) == $.R5 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 ! 3. Verify default injected `libc` (`malloc` + `free`) !
 ptr := #block(^(
-    \0 := $#parent(#this).R16 ;
-    #break(#evaluate($#parent(#this).libc.malloc))
-), $.F_raw) ;
+    \0 := $#deref(#field(#this, __parent)).R16 ;
+    #break(#evaluate($#deref(#field(#this, __parent)).libc.malloc))
+), $.F_raw, __parent, #this, $.F_raw) ;
 cond := $.R0 < $.ptr ; #evaluate($.assert_true) ; #drop(.cond) ;
 #block(^(
-    \0 := $#parent(#this).ptr ;
-    #break(#evaluate($#parent(#this).libc.free))
-), $.F_raw) ;
+    \0 := $#deref(#field(#this, __parent)).ptr ;
+    #break(#evaluate($#deref(#field(#this, __parent)).libc.free))
+), $.F_raw, __parent, #this, $.F_raw) ;
 
 ! 4. Return i64(42) -> exit code 42 !
 42

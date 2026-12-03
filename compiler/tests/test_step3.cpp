@@ -49,16 +49,18 @@ static void test_block_flatten_break_and_branch() {
     Frontend fe;
 
     ExprPtr blk_body = fe.parse(R"(
-        #bind(x, #allocate_val(hello, #deref(#field(#field(#field(#parent(#this), capabilities), constants), false)))) ;
-        #bind(y, #allocate_val(world, #deref(#field(#field(#field(#parent(#this), capabilities), constants), false)))) ;
-        #drop(#field(#this, y))
+        #bind(x, #allocate_val(hello, #deref(#field(#field(#field(#deref(#field(#this, __parent)), capabilities), constants), false)))) ;
+        #bind(y, #allocate_val(world, #deref(#field(#field(#field(#deref(#field(#this, __parent)), capabilities), constants), false)))) ;
+        #drop(#field(#this, y)) ;
+        #drop(#field(#this, __parent))
     )");
     uint64_t blk_proto = rt.prototypes.create_ast(blk_body);
     auto* p_slot = rt.allocate_val(rt.make_proto(blk_proto), false);
     rt.current_frame()->bind(rt.symbols.intern("blk_p"), p_slot->pointer());
 
     Value closed_ptr_val = ev.run(fe.parse(
-        "#block(#deref(#field(#this, blk_p)), #deref(#field(#field(#field(#this, capabilities), constants), false)))"));
+        "#block(#deref(#field(#this, blk_p)), #deref(#field(#field(#field(#this, capabilities), constants), false)), "
+        "__parent, #this, #deref(#field(#field(#field(#this, capabilities), constants), false)))"));
     assert(closed_ptr_val.shape_addr == rt.shapes.pointer_shape);
     PointerLayout closed_ptr = rt.as<PointerLayout>(closed_ptr_val);
     assert(!closed_ptr.is_null() && closed_ptr.mutability == 0);
@@ -104,9 +106,9 @@ static void test_block_flatten_break_and_branch() {
         "#deref(#field(#this, p_yes)), #deref(#field(#this, p_no)))"));
     assert(rt.symbols.name(rt.as<SymbolId>(b_true)) == "yes_branch");
 
-    // Multi-level #parent(#parent(#this)) + null on root frame and non-open-frame pointers
+    // Multi-level seeded __parent chain + direct field lookup returns null on root/unit
     uint64_t inner2_p = rt.prototypes.create_ast(fe.parse(
-        "#break(#deref(#field(#parent(#parent(#this)), outer_tag)))"));
+        "#break(#deref(#field(#deref(#field(#deref(#field(#this, __parent)), __parent)), outer_tag)))"));
     uint64_t mid_p = rt.prototypes.create_ast(make_expr<BuiltinExpr>(
         BuiltinKind::Break,
         std::vector<ExprPtr>{make_expr<BuiltinExpr>(
@@ -115,6 +117,9 @@ static void test_block_flatten_break_and_branch() {
                 BuiltinKind::Block,
                 std::vector<ExprPtr>{
                     make_expr<ValueExpr>(reify_ast_value(rt, rt.make_proto(inner2_p))),
+                    make_expr<ValueExpr>(reify_ast_value(rt, rt.push<uint8_t>(rt.shapes.raw1_shape, 0))),
+                    make_symbol_expr("__parent"),
+                    make_expr<BuiltinExpr>(BuiltinKind::This, std::vector<ExprPtr>{}),
                     make_expr<ValueExpr>(reify_ast_value(rt, rt.push<uint8_t>(rt.shapes.raw1_shape, 0))),
                 })})}));
     rt.current_frame()->bind(
@@ -125,20 +130,21 @@ static void test_block_flatten_break_and_branch() {
         rt.allocate_val(rt.make_proto(mid_p), false)->pointer());
 
     Value gp_ptr_val = ev.run(fe.parse(
-        "#block(#deref(#field(#this, mid_p)), #deref(#field(#field(#field(#this, capabilities), constants), false)))"));
+        "#block(#deref(#field(#this, mid_p)), #deref(#field(#field(#field(#this, capabilities), constants), false)), "
+        "__parent, #this, #deref(#field(#field(#field(#this, capabilities), constants), false)))"));
     assert(gp_ptr_val.shape_addr == rt.shapes.pointer_shape);
     Value gp_res = rt.deref(rt.as<PointerLayout>(gp_ptr_val));
     assert(gp_res.shape_addr == rt.shapes.symbol_shape);
     assert(rt.symbols.name(rt.as<SymbolId>(gp_res)) == "grandparent_ok");
 
-    Value root_par = ev.run(fe.parse("#parent(#this)"));
+    Value root_par = ev.run(fe.parse("#field(#this, __parent)"));
     assert(rt.as<PointerLayout>(root_par).is_null());
 
-    // Empty closed unit struct also has size == 0, must NOT be misidentified as an OpenFrame
+    // Empty closed unit struct has no __parent field
     rt.current_frame()->bind(
         rt.symbols.intern("u_slot"),
         rt.allocate_val(rt.make_unit(), false)->pointer());
-    Value non_frame_par = ev.run(fe.parse("#parent(#field(#this, u_slot))"));
+    Value non_frame_par = ev.run(fe.parse("#field(#field(#this, u_slot), __parent)"));
     assert(rt.as<PointerLayout>(non_frame_par).is_null());
 }
 
@@ -244,8 +250,9 @@ static void test_zero_caret_layer0_bootstrap_of_caret_syntax() {
     Frontend fe;
 
     const std::string target_src =
-        "#block(^#bind(x, #allocate_val(hello, #deref(#field(#field(#field(#parent(#this), capabilities), constants), false)))), "
-        "#deref(#field(#field(#field(#this, capabilities), constants), false)))";
+        "#block(^(#bind(x, #allocate_val(hello, #deref(#field(#field(#field(#deref(#field(#this, __parent)), capabilities), constants), false)))) ; #drop(#field(#this, __parent))), "
+        "#deref(#field(#field(#field(#this, capabilities), constants), false)), "
+        "__parent, #this, #deref(#field(#field(#field(#this, capabilities), constants), false)))";
     rt.current_frame()->bind(
         rt.symbols.intern("target_src"),
         rt.allocate_val(rt.make_raw_bytes(target_src.data(), target_src.size()), false)->pointer());

@@ -369,8 +369,9 @@ Runtime::Value Evaluator::eval_proto_sync(uint64_t proto_addr, bool* out_is_brea
     return std::move(entry.handle.promise().result);
 }
 
-Runtime::Value Evaluator::eval_block_sync(uint64_t proto_addr, bool is_mut) {
-    auto entry = run_block_entry(proto_addr, is_mut);
+Runtime::Value Evaluator::eval_block_sync(
+    uint64_t proto_addr, bool is_mut, std::span<const BlockSeed> seeds) {
+    auto entry = run_block_entry(proto_addr, is_mut, seeds);
     std::coroutine_handle<> prev_handle = rt.active_coro->resume_handle;
     rt.active_coro->resume_handle = entry.handle;
     entry.handle.resume();
@@ -393,12 +394,19 @@ CoroEntry Evaluator::run_proto_entry(uint64_t proto_addr, bool* out_is_break) {
     co_return std::move(out.value);
 }
 
-CoroEntry Evaluator::run_block_entry(uint64_t proto_addr, bool is_mut) {
+CoroEntry Evaluator::run_block_entry(
+    uint64_t proto_addr, bool is_mut, std::span<const BlockSeed> seeds) {
     const uint64_t m = rt.mark();
     Runtime::ConstructingFrame* parent_frame = rt.current_frame();
     Runtime::ConstructingFrame* child_frame = rt.active_coro->push_frame();
     Runtime::FrameSlot* slot = nullptr;
     try {
+        for (const auto& seed : seeds) {
+            Runtime::FrameSlot* s = child_frame->allocate_val(seed.val.shape_addr, rt.bytes(seed.val), seed.is_mut);
+            if (!child_frame->bind(seed.sym, s->pointer())) {
+                throw std::runtime_error("#block: duplicate seed symbol");
+            }
+        }
         EvalOutcome out = co_await eval_proto(proto_addr);
         if (out.is_break) {
             rt.active_coro->pop_frame();
@@ -969,13 +977,6 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
     switch (b.kind) {
         case K::This:
             co_return EvalOutcome{rt.make_pointer(frame ? frame->frame_pointer() : Runtime::PointerLayout{}), false};
-        case K::Parent: {
-            expect_shape(args[0], rt.shapes.pointer_shape, "#parent: argument must be a Pointer");
-            Runtime::ConstructingFrame* target = rt.find_open_frame(rt.as<Runtime::PointerLayout>(args[0]));
-            co_return EvalOutcome{
-                rt.make_pointer((target && target->parent) ? target->parent->frame_pointer() : Runtime::PointerLayout{}),
-                false};
-        }
         case K::Caller:
             co_return EvalOutcome{rt.make_handle(rt.active_coro->caller_handle), false};
         case K::In:
@@ -988,14 +989,37 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
             co_return out;
         }
         case K::Block: {
+            if (args.size() < 2 || ((args.size() - 2) % 3) != 0) {
+                throw std::runtime_error("#block: expects 2 + 3*N arguments (proto, is_mut, [sym, val, mut]...)");
+            }
             expect_shape(args[0], rt.shapes.prototype_shape, "#block: first argument must be a Prototype");
             expect_shape(args[1], rt.shapes.raw1_shape, "#block: second argument (is_mut) must be raw1 (bytes(1, 1))");
             uint64_t proto_addr = rt.as<uint64_t>(args[0]);
             bool is_mut = rt.as<uint8_t>(args[1]) != 0;
+            const size_t seed_count = (args.size() - 2) / 3;
+            std::vector<BlockSeed> seeds;
+            seeds.reserve(seed_count);
+            for (size_t i = 0; i < seed_count; ++i) {
+                const size_t base = 2 + i * 3;
+                expect_shape(args[base], rt.shapes.symbol_shape, "#block: seed symbol must be a Symbol");
+                expect_shape(args[base + 2], rt.shapes.raw1_shape, "#block: seed is_mut must be raw1 (bytes(1, 1))");
+                seeds.push_back(BlockSeed{
+                    rt.as<Runtime::SymbolId>(args[base]),
+                    args[base + 1],
+                    rt.as<uint8_t>(args[base + 2]) != 0,
+                });
+            }
             Runtime::ConstructingFrame* parent_frame = rt.current_frame();
             Runtime::ConstructingFrame* child_frame = rt.active_coro->push_frame();
             Runtime::FrameSlot* slot = nullptr;
             try {
+                for (const auto& seed : seeds) {
+                    Runtime::FrameSlot* s = child_frame->allocate_val(
+                        seed.val.shape_addr, rt.bytes(seed.val), seed.is_mut);
+                    if (!child_frame->bind(seed.sym, s->pointer())) {
+                        throw std::runtime_error("#block: duplicate seed symbol");
+                    }
+                }
                 EvalOutcome out = co_await eval_proto(proto_addr);
                 if (out.is_break) {
                     rt.active_coro->pop_frame();

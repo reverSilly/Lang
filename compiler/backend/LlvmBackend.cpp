@@ -680,32 +680,6 @@ std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
         handled = true;
         return StaticPlace{fn_ctx_.cur_sf_id, 0, 0, 0, 1, /*is_frame=*/true, /*is_subfield=*/false, fn_ctx_.cur_sf_ptr};
     }
-    if (b.kind == K::Parent) {
-        handled = true;
-        auto base = lower_expr(b.args[0]);
-        if (!base) return std::nullopt;
-        if (const auto* sp = std::get_if<StaticPlace>(&*base); sp && sp->is_frame) {
-            llvm::Value* base_ptr = emit_static_place_ptr(*sp);
-            llvm::Value* parent_hdr = builder_.CreateInBoundsGEP(
-                i8_ty_, base_ptr, llvm::ConstantInt::getSigned(i64_ty_, -24), "sf.parent.hdr");
-            if (auto pit = analysis_.frame_static_parents.find(sp->frame_id);
-                pit != analysis_.frame_static_parents.end() &&
-                pit->second > 0 &&
-                analysis_.static_frames.count(pit->second) != 0) {
-                llvm::Value* p_addr = builder_.CreateLoad(i64_ty_, parent_hdr, "sf.parent.addr");
-                llvm::Value* p_ptr = builder_.CreateIntToPtr(p_addr, ptr_ty_, "sf.parent.ptr");
-                return StaticPlace{pit->second, 0, 0, 0, 1, /*is_frame=*/true, /*is_subfield=*/false, p_ptr};
-            }
-            ++fn_ctx_.scratch_ops_counter;
-            llvm::Value* ptr_sh = builder_.CreateCall(
-                rt_fn("lang_rt_shape_pointer", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
-            return DynVal{emit_push_bytes(ptr_sh, parent_hdr, 24, 8)};
-        }
-        ++fn_ctx_.scratch_ops_counter;
-        return DynVal{builder_.CreateCall(
-            rt_fn("lang_rt_parent", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
-            {rt_ctx_arg(), materialize_dyn(*base)})};
-    }
     if (b.kind == K::Field) {
         handled = true;
         auto base = lower_expr(b.args[0]);
@@ -790,7 +764,7 @@ std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
     return std::nullopt;
 }
 
-std::optional<LoweredVal> HybridLowerer::lower_memory_builtin(const Ast::BuiltinExpr& b) {
+std::optional<LoweredVal> HybridLowerer::lower_memory_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr) {
     using K = Ast::BuiltinKind;
     if (b.kind == K::Deref) {
         if (const auto* inner_b = std::get_if<Ast::BuiltinExpr>(&b.args[0]->node);
@@ -802,6 +776,14 @@ std::optional<LoweredVal> HybridLowerer::lower_memory_builtin(const Ast::Builtin
         auto ptr_val = lower_expr(b.args[0]);
         if (!ptr_val) return std::nullopt;
         if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val); sp && !sp->is_frame) {
+            if (auto target_f = analysis_.expr_static_frame(expr);
+                target_f && *target_f > 0 && analysis_.static_frames.count(*target_f) != 0) {
+                // PointerLayout.addr is at offset 0 of the slot -> load directly as StaticPlace frame pointer.
+                llvm::Value* slot_ptr = emit_static_place_ptr(*sp);
+                llvm::Value* p_addr = builder_.CreateLoad(i64_ty_, slot_ptr, "sf.deref.faddr");
+                llvm::Value* p_ptr = builder_.CreateIntToPtr(p_addr, ptr_ty_, "sf.deref.fptr");
+                return StaticPlace{*target_f, 0, 0, 0, 1, /*is_frame=*/true, /*is_subfield=*/false, p_ptr};
+            }
             return emit_load_static_place(*sp);
         }
         ++fn_ctx_.scratch_ops_counter;
@@ -868,11 +850,19 @@ std::optional<LoweredVal> HybridLowerer::lower_control_builtin(
             if (!lower_expr(b.args[0])) return std::nullopt;
             auto mut_val = lower_expr(b.args[1]);
             if (!mut_val) return std::nullopt;
+            std::vector<LoweredVal> seed_args;
+            seed_args.reserve(b.args.size() > 2 ? b.args.size() - 2 : 0);
+            for (size_t i = 2; i < b.args.size(); ++i) {
+                auto sv = lower_expr(b.args[i]);
+                if (!sv) return std::nullopt;
+                seed_args.push_back(*sv);
+            }
             llvm::Value* is_mut = emit_read_i8(*mut_val);
+            PackedBlockSeeds packed = emit_pack_block_seeds(seed_args);
             ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
-                rt_fn("lang_rt_block_fn", lang_val_ty_, {ptr_ty_, ptr_ty_, i8_ty_}),
-                {rt_ctx_arg(), direct_fn, is_mut})};
+                rt_fn("lang_rt_block_fn", lang_val_ty_, {ptr_ty_, ptr_ty_, i8_ty_, i32_ty_, ptr_ty_, ptr_ty_, ptr_ty_}),
+                {rt_ctx_arg(), direct_fn, is_mut, packed.count, packed.syms, packed.vals, packed.muts})};
         }
         return std::nullopt;
     }
@@ -938,6 +928,42 @@ std::optional<LoweredVal> HybridLowerer::lower_control_builtin(
     return std::nullopt;
 }
 
+HybridLowerer::PackedBlockSeeds HybridLowerer::emit_pack_block_seeds(llvm::ArrayRef<LoweredVal> seed_args) {
+    const uint32_t n = static_cast<uint32_t>(seed_args.size() / 3);
+    llvm::Value* null_p = llvm::ConstantPointerNull::get(ptr_ty_);
+    if (n == 0) {
+        return PackedBlockSeeds{llvm::ConstantInt::get(i32_ty_, 0), null_p, null_p, null_p};
+    }
+    llvm::AllocaInst* syms_arr = create_entry_alloca(llvm::ArrayType::get(i64_ty_, n), "blk.seed.syms");
+    llvm::AllocaInst* vals_arr = create_entry_alloca(llvm::ArrayType::get(lang_val_ty_, n), "blk.seed.vals");
+    llvm::AllocaInst* muts_arr = create_entry_alloca(llvm::ArrayType::get(i8_ty_, n), "blk.seed.muts");
+    for (uint32_t i = 0; i < n; ++i) {
+        const size_t base = static_cast<size_t>(i) * 3;
+        llvm::Value* sym_i64 = nullptr;
+        if (const auto* cv = std::get_if<ConstAstVal>(&seed_args[base]); cv && cv->val) {
+            if (const auto* sv = std::get_if<Ast::SymbolVal>(&cv->val->data)) {
+                sym_i64 = llvm::ConstantInt::get(i64_ty_, Utility::hash_symbol(sv->name));
+            }
+        }
+        if (!sym_i64) {
+            if (const auto* tv = std::get_if<TypedVal>(&seed_args[base])) {
+                sym_i64 = builder_.CreateLoad(i64_ty_, tv->ptr);
+            } else {
+                llvm::Value* dv = materialize_dyn(seed_args[base]);
+                sym_i64 = emit_read_scalar(scratch_data_ptr(builder_.CreateExtractValue(dv, {1})), i64_ty_);
+            }
+        }
+        llvm::Value* val_v = materialize_dyn(seed_args[base + 1]);
+        llvm::Value* mut_i8 = emit_read_i8(seed_args[base + 2]);
+
+        llvm::Value* idx_v = llvm::ConstantInt::get(i64_ty_, i);
+        builder_.CreateStore(sym_i64, builder_.CreateInBoundsGEP(i64_ty_, syms_arr, idx_v));
+        builder_.CreateStore(val_v, builder_.CreateInBoundsGEP(lang_val_ty_, vals_arr, idx_v));
+        builder_.CreateStore(mut_i8, builder_.CreateInBoundsGEP(i8_ty_, muts_arr, idx_v));
+    }
+    return PackedBlockSeeds{llvm::ConstantInt::get(i32_ty_, n), syms_arr, vals_arr, muts_arr};
+}
+
 std::optional<LoweredVal> HybridLowerer::lower_dynamic_builtin(const Ast::BuiltinExpr& b) {
     using K = Ast::BuiltinKind;
     std::vector<LoweredVal> args;
@@ -958,11 +984,6 @@ std::optional<LoweredVal> HybridLowerer::lower_dynamic_builtin(const Ast::Builti
         case K::In:
             ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(rt_fn("lang_rt_in", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg()})};
-        case K::Parent:
-            ++fn_ctx_.scratch_ops_counter;
-            return DynVal{builder_.CreateCall(
-                rt_fn("lang_rt_parent", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
-                {rt_ctx_arg(), materialize_dyn(args[0])})};
         case K::Field:
             ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
@@ -1004,10 +1025,12 @@ std::optional<LoweredVal> HybridLowerer::lower_dynamic_builtin(const Ast::Builti
         case K::Block: {
             llvm::Value* pv = materialize_dyn(args[0]);
             llvm::Value* is_mut = emit_read_i8(args[1]);
+            PackedBlockSeeds packed = emit_pack_block_seeds(
+                args.size() > 2 ? llvm::ArrayRef<LoweredVal>(args).drop_front(2) : llvm::ArrayRef<LoweredVal>{});
             ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
-                rt_fn("lang_rt_block", lang_val_ty_, {ptr_ty_, lang_val_ty_, i8_ty_}),
-                {rt_ctx_arg(), pv, is_mut})};
+                rt_fn("lang_rt_block", lang_val_ty_, {ptr_ty_, lang_val_ty_, i8_ty_, i32_ty_, ptr_ty_, ptr_ty_, ptr_ty_}),
+                {rt_ctx_arg(), pv, is_mut, packed.count, packed.syms, packed.vals, packed.muts})};
         }
         case K::Destroy:
             ++fn_ctx_.scratch_ops_counter;
@@ -1040,7 +1063,7 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
         return res;
     }
     if (b.kind == K::Deref || b.kind == K::Write || b.kind == K::Drop) {
-        return lower_memory_builtin(b);
+        return lower_memory_builtin(b, expr);
     }
     if (auto res = lower_control_builtin(b, expr, handled); handled) {
         return res;

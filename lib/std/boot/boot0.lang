@@ -345,8 +345,16 @@
 #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, t1)) ;
 
 ! Construct `#this` AST dynamically inside SelfField handler (zero Handle in ast.value) !
-#bind(kind, #allocate_val(parent, #deref(#field(#this, F)))) ;
+#bind(sym, #allocate_val(__parent, #deref(#field(#this, F)))) ;
+#bind(w_par_b0, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, sym)) ;
+#bind(kind, #allocate_val(field, #deref(#field(#this, F)))) ;
 #bind(0, #allocate_val(#deref(#field(#this, b0_this)), #deref(#field(#this, F)))) ;
+#bind(1, #allocate_val(#deref(#field(#this, w_par_b0)), #deref(#field(#this, F)))) ;
+#bind(b0_par_f, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
+#bind(kind, #allocate_val(deref, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, b0_par_f)), #deref(#field(#this, F)))) ;
 #bind(b0_par, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ;
 #bind(sym, #allocate_val(arena, #deref(#field(#this, F)))) ;
@@ -427,8 +435,11 @@
 #bind(kind, #allocate_val(block, #deref(#field(#this, F)))) ;
 #bind(0, #allocate_val(#deref(#field(#this, v_mk_t_p)), #deref(#field(#this, F)))) ;
 #bind(1, #allocate_val(#deref(#field(#this, n_F)), #deref(#field(#this, F)))) ;
+#bind(2, #allocate_val(#deref(#field(#this, w_par_b0)), #deref(#field(#this, F)))) ;
+#bind(3, #allocate_val(#deref(#field(#this, b0_this)), #deref(#field(#this, F)))) ;
+#bind(4, #allocate_val(#deref(#field(#this, n_F)), #deref(#field(#this, F)))) ;
 #bind(n_this_handle_ast, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, 2)) ; #drop(#field(#this, 3)) ; #drop(#field(#this, 4)) ;
 
 #bind(kind, #allocate_val(bind, #deref(#field(#this, F)))) ;
 #bind(0, #allocate_val(#deref(#field(#this, w_0)), #deref(#field(#this, F)))) ;

@@ -73,8 +73,8 @@ cond := (#field(#this, outer)).shape_ptr == (#field(#this, __nonexistent__)).sha
 ! ---------------------------------------------------------------------------- !
 buf_raw := #block(^(
     sz64 := 64 ; \0 := $.sz64.__raw ;
-    #break(#evaluate($#parent(#this).libc.malloc))
-), $.F) ;
+    #break(#evaluate($#deref(#field(#this, __parent)).libc.malloc))
+), $.F, __parent, #this, $.F) ;
 owned_buf := {
     ptr       := $.buf_raw ;
     __destroy := {
@@ -82,9 +82,9 @@ owned_buf := {
         __code := ^(
             p_raw := #deref(#field($.__arg, ptr)) ;
             #block(^(
-                \0 := $#parent(#this).p_raw ;
+                \0 := $#deref(#field(#this, __parent)).p_raw ;
                 #evaluate($.c_free)
-            ), $.F) ;
+             ; #drop(#field(#this, __parent))), $.F, __parent, #this, $.F) ;
             {}
         )
     }
@@ -111,8 +111,8 @@ cond := $.log == 7 ; #evaluate($.assert_true) ; #drop(.cond) ;
 r_old := $.make_res (3, .log) ;
 r_new := $.make_res (4, .log) ;
 holder := #block(^(
-    f := #allocate_val(#deref(#parent(#this).r_old), $#parent(#this).T)
-), $.T) ;
+    f := #allocate_val(#deref(#deref(#field(#this, __parent)).r_old), $#deref(#field(#this, __parent)).T)
+ ; #drop(#field(#this, __parent))), $.T, __parent, #this, $.T) ;
 #drop(.r_old) ;
 ! Move r_new into closed object's mutable field .holder.f -> destroys 3, writes 4, drops r_new !
 $.mem.move_into (.holder.f, .r_new) ;
@@ -183,19 +183,19 @@ $.mem.drop (.c2) ;
 cond := $.log == 56 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 ! ---------------------------------------------------------------------------- !
-! 8. cleanup_unbound & cleanup_all (auto-skips active child frames via #parent)!
+! 8. cleanup_unbound & cleanup_all (auto-skips active child frames via __parent)!
 ! ---------------------------------------------------------------------------- !
 .log = 0 ;
 #block(^(
-    named := $#parent(#this).make_res (1, #parent(#this).log) ;
+    named := $#deref(#field(#this, __parent)).make_res (1, #deref(#field(#this, __parent)).log) ;
     ! Anonymous unbound temp slot !
-    $#parent(#this).make_res (8, #parent(#this).log) ;
+    $#deref(#field(#this, __parent)).make_res (8, #deref(#field(#this, __parent)).log) ;
     ! cleanup_unbound destroys ONLY the anonymous temp (8), leaves `named` (1) live !
-    $#parent(#this).mem.cleanup_unbound (#this) ;
+    $#deref(#field(#this, __parent)).mem.cleanup_unbound (#this) ;
     ! Now cleanup_all destroys remaining `named` (1) !
-    $#parent(#this).mem.cleanup_all (#this) ;
+    $#deref(#field(#this, __parent)).mem.cleanup_all (#this) ;
     #break({})
-), $.F) ;
+), $.F, __parent, #this, $.F) ;
 cond := $.log == 81 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 raii_mem_tests_passed ; ${}

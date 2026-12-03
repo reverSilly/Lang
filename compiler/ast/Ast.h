@@ -33,8 +33,7 @@ enum class BuiltinKind : uint8_t {
     Deref,
     Write,
 
-    // 3 navigation & reflection primitives
-    Parent,
+    // 2 navigation & reflection primitives
     Field,
     Shape,
 

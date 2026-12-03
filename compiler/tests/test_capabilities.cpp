@@ -124,17 +124,17 @@ static void test_syntax_cst_view_bytes_and_child_view_sym() {
     // Build handler in C++ AST for concise unit testing of cst_view_bytes & cst_child_view_sym
     // Handler returns ast.value(cst_view_bytes(node))
     uint64_t handler_bytes = rt.prototypes.create_ast(fe.parse(R"(
-        #bind(F, #allocate_val(#deref(#field(#field(#field(#parent(#this), capabilities), constants), false)), #deref(#field(#field(#field(#parent(#this), capabilities), constants), false)))) ;
-        #bind(val, #allocate_val(#evaluate(#deref(#field(#field(#field(#parent(#this), capabilities), syntax), cst_view_bytes))), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#field(#field(#parent(#this), capabilities), ast), value)))
+        #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
+        #bind(val, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), cst_view_bytes))), #deref(#field(#this, F)))) ;
+        #evaluate(#deref(#field(#field(#field(#this, capabilities), ast), value)))
     )"));
     rf->bind(rt.symbols.intern("h_bytes"), rt.allocate_val(rt.make_proto(handler_bytes), false)->pointer());
 
     uint64_t handler_child1 = rt.prototypes.create_ast(fe.parse(R"(
-        #bind(F, #allocate_val(#deref(#field(#field(#field(#parent(#this), capabilities), constants), false)), #deref(#field(#field(#field(#parent(#this), capabilities), constants), false)))) ;
-        #bind(index, #allocate_val(#deref(#field(#field(#field(#parent(#this), capabilities), constants), u64_one)), #deref(#field(#this, F)))) ;
-        #bind(val, #allocate_val(#evaluate(#deref(#field(#field(#field(#parent(#this), capabilities), syntax), cst_child_view_sym))), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#field(#field(#parent(#this), capabilities), ast), value)))
+        #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
+        #bind(index, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), u64_one)), #deref(#field(#this, F)))) ;
+        #bind(val, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), cst_child_view_sym))), #deref(#field(#this, F)))) ;
+        #evaluate(#deref(#field(#field(#field(#this, capabilities), ast), value)))
     )"));
     rf->bind(rt.symbols.intern("h_child1"), rt.allocate_val(rt.make_proto(handler_child1), false)->pointer());
 
@@ -702,7 +702,7 @@ static void test_backends_interpreter_emit() {
             #bind(sym, #allocate_val(hello, #deref(#field(#this, F)))) ;
             #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), word))), #deref(#field(#this, F)))) ;
             #drop(#field(#this, sym)) ;
-            #bind(options, #allocate_val(#block(^( #bind(kind, #allocate_val(object, #deref(#field(#parent(#this), F)))) ), #deref(#field(#this, F))), #deref(#field(#this, F)))) ;
+            #bind(options, #allocate_val(#block(^( #bind(kind, #allocate_val(object, #deref(#field(#deref(#field(#this, __parent)), F)))) ; #drop(#field(#this, __parent)) ), #deref(#field(#this, F)), __parent, #this, #deref(#field(#this, F))), #deref(#field(#this, F)))) ;
             #evaluate(#deref(#field(#field(#field(#field(#this, capabilities), backends), interpreter), emit)))
         )"));
     } catch (const std::runtime_error&) {

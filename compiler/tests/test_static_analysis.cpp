@@ -142,8 +142,8 @@ void test_nested_struct_field_projection_and_parent_frame() {
     //   #block(^(
     //     #bind(a, #allocate_val(raw8(1), F)) ;
     //     #bind(b, #allocate_val(raw8(1), F)) ;
-    //     #break(#evaluate(#deref(#field(#field(#parent(#this), iops), eq))))
-    //   ), F)
+    //     #break(#evaluate(#deref(#field(#field(#deref(#field(#this, __parent)), iops), eq))))
+    //   ), F, __parent, #this, F)
     Ast::StructVal iops_sv;
     iops_sv.size = 8;
     iops_sv.align = 8;
@@ -153,16 +153,12 @@ void test_nested_struct_field_projection_and_parent_frame() {
         0,
     });
 
+    auto parent_ptr = Ast::make_expr<Ast::BuiltinExpr>(
+        Ast::BuiltinKind::Deref,
+        std::vector<Ast::ExprPtr>{make_this_field("__parent")});
     auto parent_iops = Ast::make_expr<Ast::BuiltinExpr>(
         Ast::BuiltinKind::Field,
-        std::vector<Ast::ExprPtr>{
-            Ast::make_expr<Ast::BuiltinExpr>(
-                Ast::BuiltinKind::Parent,
-                std::vector<Ast::ExprPtr>{
-                    Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::This, std::vector<Ast::ExprPtr>{}),
-                }),
-            Ast::make_symbol_expr("iops"),
-        });
+        std::vector<Ast::ExprPtr>{parent_ptr, Ast::make_symbol_expr("iops")});
     auto eq_field = Ast::make_expr<Ast::BuiltinExpr>(
         Ast::BuiltinKind::Field, std::vector<Ast::ExprPtr>{parent_iops, Ast::make_symbol_expr("eq")});
     auto eval_eq = Ast::make_expr<Ast::BuiltinExpr>(
@@ -180,6 +176,9 @@ void test_nested_struct_field_projection_and_parent_frame() {
         Ast::BuiltinKind::Block,
         std::vector<Ast::ExprPtr>{
             Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{child_body})),
+            make_raw1(0),
+            Ast::make_symbol_expr("__parent"),
+            Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::This, std::vector<Ast::ExprPtr>{}),
             make_raw1(0),
         });
 

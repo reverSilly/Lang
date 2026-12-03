@@ -122,7 +122,7 @@ Runtime::Value build_ast_module(Runtime::RuntimeContext& rt) {
                 throw std::runtime_error("capabilities.ast.builtin: unknown builtin '" + std::string(name) + "'");
             }
             auto pos_vals = read_positional(ev);
-            if (pos_vals.size() != it->second.arity) {
+            if (!it->second.accepts_arity(pos_vals.size())) {
                 throw std::runtime_error("capabilities.ast.builtin: arity mismatch for '" + std::string(name) + "'");
             }
             std::vector<Ast::ExprPtr> args;

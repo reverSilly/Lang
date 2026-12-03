@@ -59,9 +59,9 @@ static void test_builtins_and_arity() {
     }
 
     {
-        ExprPtr e = fe.parse("#parent(#this)");
+        ExprPtr e = fe.parse("#block(p, f, __parent, #this, f)");
         auto* b = std::get_if<BuiltinExpr>(&e->node);
-        assert(b && b->kind == BuiltinKind::Parent && b->args.size() == 1);
+        assert(b && b->kind == BuiltinKind::Block && b->args.size() == 5);
     }
 
     {
@@ -106,7 +106,8 @@ static void test_strict_non_nullable_and_errors() {
     expect_parse_error("#unbound");       // #unbound removed from Core
     expect_parse_error("#unknown_builtin");
     expect_parse_error("#this(a)");
-    expect_parse_error("#parent");        // needs 1 arg
+    expect_parse_error("#parent(#this)"); // #parent removed from Core
+    expect_parse_error("#block(p, f, k)"); // needs 2 + 3*N args
     expect_parse_error("#destroy");       // needs 1 arg
     expect_parse_error("#coro_root_frame");
     expect_parse_error("#bind(x)");

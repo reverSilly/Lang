@@ -1,7 +1,7 @@
 # Lang Core Specification (Frozen Phase 1 Source of Truth)
 
 > **状态**：冻结（经 C++23 内核源码逐行审计对齐）。
-> 本文档是 Lang Core（Layer 0 语法、Standalone AST、Runtime 内存与两态槽模型、21 个 Builtin、Capabilities 与 FFI ABI、CLI/打包契约）的**唯一事实来源**。旧探索稿已归档至 `std/design/archive/`，后续变更一律通过 1 页 RFC/ADR 提案推进。
+> 本文档是 Lang Core（Layer 0 语法、Standalone AST、Runtime 内存与两态槽模型、20 个 Builtin、Capabilities 与 FFI ABI、CLI/打包契约）的**唯一事实来源**。旧探索稿已归档至 `std/design/archive/`，后续变更一律通过 1 页 RFC/ADR 提案推进。
 
 ---
 
@@ -26,7 +26,7 @@
 ### 2.1 3 种 Core IR 节点
 | AST 节点 | 语义 |
 | :--- | :--- |
-| `BuiltinExpr { kind, args }` | 调用 21 个 Core Builtin 之一（参数左到右求值） |
+| `BuiltinExpr { kind, args }` | 调用 20 个 Core Builtin 之一（参数左到右求值） |
 | `SequenceExpr { items }` | 在当前帧顺序求值，返回最后一个表达式的值 |
 | `ValueExpr { value: AstValue }` | 求值为经 `intern_ast_value` 驻留后的运行时 `Value`（Layer 0 `Word` 直接产出 `ValueExpr(SymbolVal)`） |
 
@@ -64,16 +64,15 @@
 
 ---
 
-## 4. 21 个 Core Builtins 完整契约（`Evaluator.cpp`）
+## 4. 20 个 Core Builtins 完整契约（`Evaluator.cpp`）
 
 | 分类 | Builtin 签名 | 返回 | 核心语义 |
 | :--- | :--- | :--- | :--- |
 | **零参游标 (3)** | `#this` / `#caller` / `#in` | `Pointer` / `Handle` / `Pointer` | 当前帧指针 / 唤醒当前协程的调用者句柄 / 当前协程输入槽指针 |
-| **导航与反射 (3)** | `#parent(ptr)` | `Pointer` | 获取开放帧的父帧指针（根帧返回空指针） |
-| | `#field(ptr, sym)` | `Pointer` | 统一相对胖指针寻址：`{ ptr.addr + fe.offset, fe.sub_shape, ptr.mut && fe.mut }` |
+| **导航与反射 (2)** | `#field(ptr, sym)` | `Pointer` | 统一相对胖指针寻址：`{ ptr.addr + fe.offset, fe.sub_shape, ptr.mut && fe.mut }` |
 | | `#shape(val)` | `Pointer(Shape)` | 返回 `val` 驻留在 `ShapeArena` 的只读 `Pointer(Shape)` |
 | **求值与协程 (5)** | `#evaluate(proto)` | `Value` | 在当前 `#this` 就地执行 `proto`（不压新帧） |
-| | `#block(proto, is_mut)` | `Pointer` | 压子帧执行 `proto`；正常结束 `close_and_flatten`（按 `bind_order` 仅保留 `Live` 绑定槽，静默剥离 `Uninitialized` 与未绑定槽），或捕获 `#break(val)`；退帧后在父帧以 `is_mut` 物化为未绑定 `Live` 匿名槽并返回其 `Pointer` |
+| | `#block(proto, is_mut, [sym, val, mut]...)` | `Pointer` | `2 + 3N` 参数均在父帧求值后压入子帧，按序注入初始绑定槽 `#bind(sym_i, #allocate_val(val_i, mut_i))` 并执行 `proto`；正常结束 `close_and_flatten`（按 `bind_order` 仅保留 `Live` 绑定槽，静默剥离 `Uninitialized` 与未绑定槽，零隐式删除），或捕获 `#break(val)`；退帧后在父帧以 `is_mut` 物化为未绑定 `Live` 匿名槽并返回其 `Pointer` |
 | | `#new(proto)` | `Handle` | 惰性创建隔离帧树的新协程（初始停在 `Suspended`） |
 | | `#destroy(handle)` | `raw1` (`1/0`) | 手动提前销毁协程并回收槽位 |
 | | `#coro_root_frame(handle)` | `Pointer` | 返回目标协程根帧指针（为未来 stdlib mark-sweep GC 遍历保留的反射原语） |
