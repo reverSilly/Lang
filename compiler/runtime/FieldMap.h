@@ -28,15 +28,15 @@ struct alignas(8) PointerLayout {
 static_assert(sizeof(PointerLayout) == 24, "PointerLayout must be 24 bytes");
 static_assert(alignof(PointerLayout) == 8, "PointerLayout must be 8-byte aligned");
 
-// Unified transparent 32-byte FieldEntry layout serving BOTH closed Shapes and open ConstructingFrames:
-//   @0   sym:   Symbol  (4B)  — 0 = unbound anonymous slot (open frames only)
-//   @4   state: u8      (1B)  — 0 = Uninitialized, 1 = Live (closed fields always 1 = Live)
-//   @5   pad:   3B
-//   @8   ptr:   Pointer (24B) — relative fat-pointer { offset, sub_shape_ptr, mutability }
+// Unified transparent 40-byte FieldEntry layout serving BOTH closed Shapes and open ConstructingFrames:
+//   @0   sym:   Symbol  (8B)  — 0 = unbound anonymous slot (open frames only)
+//   @8   state: u8      (1B)  — 0 = Uninitialized, 1 = Live (closed fields always 1 = Live)
+//   @9   pad:   7B
+//   @16  ptr:   Pointer (24B) — relative fat-pointer { offset, sub_shape_ptr, mutability }
 struct alignas(8) FieldEntry {
     SymbolId sym = 0;
     uint8_t state = static_cast<uint8_t>(SlotState::Live);
-    uint8_t pad[3] = {0, 0, 0};
+    uint8_t pad[7] = {0, 0, 0, 0, 0, 0, 0};
     PointerLayout rel_ptr;
 
     uint64_t offset() const noexcept { return rel_ptr.addr; }
@@ -46,11 +46,11 @@ struct alignas(8) FieldEntry {
     bool is_bound() const noexcept { return sym != 0; }
 };
 
-static_assert(sizeof(FieldEntry) == 32, "FieldEntry must be 32 bytes");
+static_assert(sizeof(FieldEntry) == 40, "FieldEntry must be 40 bytes");
 static_assert(alignof(FieldEntry) == 8, "FieldEntry must be 8-byte aligned");
 static_assert(offsetof(FieldEntry, sym) == 0, "FieldEntry::sym must be at offset 0");
-static_assert(offsetof(FieldEntry, state) == 4, "FieldEntry::state must be at offset 4");
-static_assert(offsetof(FieldEntry, rel_ptr) == 8, "FieldEntry::rel_ptr must be at offset 8");
+static_assert(offsetof(FieldEntry, state) == 8, "FieldEntry::state must be at offset 8");
+static_assert(offsetof(FieldEntry, rel_ptr) == 16, "FieldEntry::rel_ptr must be at offset 16");
 
 uint32_t hash_symbol_id(SymbolId sym) noexcept;
 

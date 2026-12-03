@@ -92,7 +92,7 @@ private:
         AstShape raw8{8, 8, {}};
 
         AstShape sym = make_struct_auto({
-            {"__raw", raw4, 0},
+            {"__raw", raw8, 0},
             {"__sym_tag", unit, 0},
         });
         AstShape ptr = make_struct_auto({

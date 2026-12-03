@@ -164,7 +164,7 @@ uint64_t lang_rt_shape_pointer(LangRtCtx* ctx) { return ctx->rt.shapes.pointer_s
 uint64_t lang_rt_shape_proto(LangRtCtx* ctx) { return ctx->rt.shapes.prototype_shape; }
 uint64_t lang_rt_shape_meta(LangRtCtx* ctx) { return ctx->rt.shapes.shape_meta; }
 
-uint32_t lang_rt_intern_sym(LangRtCtx* ctx, const char* name, uint64_t len) {
+uint64_t lang_rt_intern_sym(LangRtCtx* ctx, const char* name, uint64_t len) {
     return ctx->rt.symbols.intern(std::string_view(name ? name : "", static_cast<size_t>(len)));
 }
 

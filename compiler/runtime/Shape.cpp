@@ -24,7 +24,7 @@ bool ShapeKey::operator==(const ShapeKey& o) const noexcept {
 size_t ShapeKeyHash::operator()(const ShapeKey& k) const noexcept {
     size_t h = std::hash<uint64_t>{}(k.size) ^ (std::hash<uint64_t>{}(k.align) << 1);
     for (const auto& e : k.entries) {
-        size_t eh = std::hash<uint32_t>{}(e.sym) ^
+        size_t eh = std::hash<SymbolId>{}(e.sym) ^
                     (std::hash<uint8_t>{}(e.state) << 1) ^
                     (std::hash<uint64_t>{}(e.offset()) << 2) ^
                     (std::hash<uint64_t>{}(e.sub_shape_addr()) << 3) ^
@@ -91,7 +91,7 @@ uint64_t ShapeArena::intern_struct_auto(const std::vector<FieldSpec>& specs) {
         entries.push_back(FieldEntry{
             sp.sym,
             static_cast<uint8_t>(SlotState::Live),
-            {0, 0, 0},
+            {},
             PointerLayout{offset, sp.sub_shape_addr, sp.mutability}
         });
         offset += sub->size;
@@ -136,7 +136,7 @@ void ShapeArena::bootstrap(SymbolPool& syms) {
     });
 
     symbol_shape = intern_struct_auto({
-        {syms.intern("__raw"), raw4_shape, 0},
+        {syms.intern("__raw"), raw8_shape, 0},
         {syms.intern("__sym_tag"), unit_shape, 0},
     });
 

@@ -6,13 +6,7 @@
 namespace reverSilly::Lang::Runtime {
 
 uint32_t hash_symbol_id(SymbolId sym) noexcept {
-    uint32_t h = sym;
-    h ^= h >> 16;
-    h *= 0x85ebca6bu;
-    h ^= h >> 13;
-    h *= 0xc2b2ae35u;
-    h ^= h >> 16;
-    return h;
+    return static_cast<uint32_t>(sym ^ (sym >> 32));
 }
 
 const FieldEntry& FieldMapInline::at(uint32_t idx) const {
@@ -132,14 +126,14 @@ FieldMapInline FieldMapArena::insert(const FieldMapInline& base, SymbolId sym, c
     const FieldEntry* old = base.entries_begin();
     for (uint32_t i = 0; i < base.count; ++i) {
         if (old[i].sym == sym) {
-            next.push_back(FieldEntry{sym, static_cast<uint8_t>(SlotState::Live), {0, 0, 0}, rel_ptr});
+            next.push_back(FieldEntry{sym, static_cast<uint8_t>(SlotState::Live), {}, rel_ptr});
             replaced = true;
         } else {
             next.push_back(old[i]);
         }
     }
     if (!replaced) {
-        next.push_back(FieldEntry{sym, static_cast<uint8_t>(SlotState::Live), {0, 0, 0}, rel_ptr});
+        next.push_back(FieldEntry{sym, static_cast<uint8_t>(SlotState::Live), {}, rel_ptr});
     }
     return build(next);
 }
