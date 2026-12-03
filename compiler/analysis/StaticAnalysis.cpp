@@ -97,7 +97,7 @@ public:
 
 private:
     int32_t intern_sym(std::string_view name) {
-        return static_cast<int32_t>(out_.index->symbols_mut().intern(name));
+        return out_.index->intern_sym_index(name);
     }
 
     int32_t intern_shape(const Ast::AstShape& s) {
@@ -131,18 +131,65 @@ private:
             },
             [&](const Ast::AstRuntimeOp& o) {
                 using K = Ast::RuntimeIntrinsicKind;
+                auto reads = [&](std::string_view slot) {
+                    out_.intrinsic_reads_slot.emplace_back(pid, intern_sym(slot));
+                };
                 switch (o.op) {
-                    case K::FieldMapIsEmpty: out_.proto_return_shape.emplace_back(pid, SH_RAW1); break;
+                    case K::FieldMapEmpty:
+                        break;
+                    case K::FieldMapIsEmpty:
+                        out_.proto_return_shape.emplace_back(pid, SH_RAW1);
+                        reads("map");
+                        break;
                     case K::FieldMapCount:
-                    case K::SymbolByteLen:   out_.proto_return_shape.emplace_back(pid, SH_RAW8); break;
-                    case K::SymbolByteAt:
-                    case K::BytesAt:         out_.proto_return_shape.emplace_back(pid, SH_RAW1); break;
+                        out_.proto_return_shape.emplace_back(pid, SH_RAW8);
+                        reads("map");
+                        break;
                     case K::FieldMapGet:
+                        out_.proto_return_shape.emplace_back(pid, SH_POINTER);
+                        reads("map"); reads("sym");
+                        break;
+                    case K::FieldMapAt:
+                        reads("map"); reads("index");
+                        break;
+                    case K::FieldMapInsert:
+                        reads("map"); reads("sym"); reads("ptr");
+                        break;
                     case K::FieldMapPtrShape:
-                    case K::InternShape:     out_.proto_return_shape.emplace_back(pid, SH_POINTER); break;
-                    case K::SymbolInternBytes: out_.proto_return_shape.emplace_back(pid, SH_SYMBOL); break;
-                    default: break;
+                        out_.proto_return_shape.emplace_back(pid, SH_POINTER);
+                        reads("ptr");
+                        break;
+                    case K::InternShape:
+                        out_.proto_return_shape.emplace_back(pid, SH_POINTER);
+                        reads("shape");
+                        break;
+                    case K::SymbolByteLen:
+                        out_.proto_return_shape.emplace_back(pid, SH_RAW8);
+                        reads("sym");
+                        break;
+                    case K::SymbolByteAt:
+                        out_.proto_return_shape.emplace_back(pid, SH_RAW1);
+                        reads("sym"); reads("index");
+                        break;
+                    case K::SymbolToBytes:
+                        reads("sym");
+                        break;
+                    case K::SymbolInternBytes:
+                        out_.proto_return_shape.emplace_back(pid, SH_SYMBOL);
+                        reads("bytes");
+                        break;
+                    case K::BytesAt:
+                        out_.proto_return_shape.emplace_back(pid, SH_RAW1);
+                        reads("bytes"); reads("index");
+                        break;
+                    case K::BytesSlice:
+                        reads("bytes"); reads("start"); reads("len");
+                        break;
+                    case K::BytesConcat:
+                        reads("lhs"); reads("rhs");
+                        break;
                 }
+                // Keep proto_may_escape_this until ADR-0003 PR 4 lowers AstRuntimeOp via Embedded .bc / AotBridge.
                 out_.proto_may_escape_this.push_back(pid);
             },
         }, spec);
@@ -263,8 +310,8 @@ std::optional<int32_t> AnalysisResult::monomorphic_branch_proto(const Ast::Expr*
 
 std::optional<std::string_view> AnalysisResult::expr_const_symbol(const Ast::Expr* expr) const {
     auto sid = lookup_by_expr(index, expr_const_syms, expr);
-    if (!sid || *sid <= 0 || static_cast<size_t>(*sid) > index->symbols().size()) return std::nullopt;
-    return index->symbols().name(static_cast<Utility::SymbolId>(*sid));
+    if (!sid || *sid <= 0 || static_cast<size_t>(*sid) > index->sym_count()) return std::nullopt;
+    return index->sym_name(*sid);
 }
 
 std::optional<int32_t> AnalysisResult::expr_static_shape(const Ast::Expr* expr) const {
@@ -537,7 +584,7 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
             plan.fields.push_back(AnalysisResult::StaticFallthroughField{
                 lb.sym_id,
                 lb.shape_id,
-                std::string(res.index->symbols().name(static_cast<uint32_t>(lb.sym_id))),
+                std::string(res.index->sym_name(lb.sym_id)),
                 cur_off,
                 sh->size,
                 f_align,
