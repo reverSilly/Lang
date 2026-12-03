@@ -71,18 +71,18 @@
     #bind(c_int, #allocate_val($#field(.caps, intrinsics), $.F)) ;
     #bind(W8, #allocate_val($#field($#field(#field(.caps, constants), raw8_shape), size), $.F)) ;
     #bind(lt_u64, #block(^(
-        #bind(signed, #allocate_val($#field(#parent(#this), F), $#field(#parent(#this), F))) ;
-        #bind(width, #allocate_val($#field(#parent(#this), W8), $#field(#parent(#this), F))) ;
-        #bind(lhs, #allocate_val(a, $#field(#parent(#this), F))) ;
-        #bind(rhs, #allocate_val(b, $#field(#parent(#this), F))) ;
-        #break(#evaluate($#field(#field(#parent(#this), c_int), lt_int)))
-    ), $.F)) ;
+        #bind(signed, #allocate_val($#field(#deref(#field(#this, __parent)), F), $#field(#deref(#field(#this, __parent)), F))) ;
+        #bind(width, #allocate_val($#field(#deref(#field(#this, __parent)), W8), $#field(#deref(#field(#this, __parent)), F))) ;
+        #bind(lhs, #allocate_val(a, $#field(#deref(#field(#this, __parent)), F))) ;
+        #bind(rhs, #allocate_val(b, $#field(#deref(#field(#this, __parent)), F))) ;
+        #break(#evaluate($#field(#field(#deref(#field(#this, __parent)), c_int), lt_int)))
+    ), $.F, __parent, #this, $.F)) ;
     #bind(add_u64, #block(^(
-        #bind(width, #allocate_val($#field(#parent(#this), W8), $#field(#parent(#this), F))) ;
-        #bind(lhs, #allocate_val(a, $#field(#parent(#this), F))) ;
-        #bind(rhs, #allocate_val(b, $#field(#parent(#this), F))) ;
-        #break(#evaluate($#field(#field(#parent(#this), c_int), add_int)))
-    ), $.F)) ;
+        #bind(width, #allocate_val($#field(#deref(#field(#this, __parent)), W8), $#field(#deref(#field(#this, __parent)), F))) ;
+        #bind(lhs, #allocate_val(a, $#field(#deref(#field(#this, __parent)), F))) ;
+        #bind(rhs, #allocate_val(b, $#field(#deref(#field(#this, __parent)), F))) ;
+        #break(#evaluate($#field(#field(#deref(#field(#this, __parent)), c_int), add_int)))
+    ), $.F, __parent, #this, $.F)) ;
 
     #bind(cnt, #allocate_val(#evaluate($#field(.c_syn, cst_child_count)), $.F)) ;
     #bind(index, #allocate_val($.Z, $.T)) ;

@@ -8,7 +8,7 @@
 !   - 24 standard C symbols (`ffi.extern_symbol`, positional slots `0..3`)     !
 ! ============================================================================ !
 
-caps  := $#parent(#this).capabilities ;
+caps  := $#deref(#field(#this, __parent)).capabilities ;
 c_con := $.caps.constants ;
 F     := $.c_con.\false ;
 c_ffi := $.caps.ffi ;
@@ -23,39 +23,39 @@ c_ptr   := $.c_con.raw8_shape ;
 
 ! Construct a deterministic 4-byte 0 via Prototype-Factory trunc_int(8 -> 4) !
 trunc_8_4 := #block(^(
-    from := $(($#parent(#this).c_con.raw8_shape).size) ;
-    to   := $(($#parent(#this).c_con.raw4_shape).size) ;
+    from := $(($#deref(#field(#this, __parent)).c_con.raw8_shape).size) ;
+    to   := $(($#deref(#field(#this, __parent)).c_con.raw4_shape).size) ;
     src  := x ;
-    #break(#evaluate($#parent(#this).c_int.trunc_int))
-), $.F) ;
+    #break(#evaluate($#deref(#field(#this, __parent)).c_int.trunc_int))
+), $.F, __parent, #this, $.F) ;
 i32_0 := #block(^(
-    x := $#parent(#this).c_con.u64_zero ;
-    #break(#evaluate($#parent(#this).trunc_8_4))
-), $.F) ;
+    x := $#deref(#field(#this, __parent)).c_con.u64_zero ;
+    #break(#evaluate($#deref(#field(#this, __parent)).trunc_8_4))
+), $.F, __parent, #this, $.F) ;
 
-f64_s   := #shape($({ __raw := $#parent(#this).c_con.u64_zero ; __f64_tag := {} })) ;
-div_t_s := #shape($({ quot := $#parent(#this).i32_0 ; rem := $#parent(#this).i32_0 })) ;
+f64_s   := #shape($({ __raw := $#deref(#field(#this, __parent)).c_con.u64_zero ; __f64_tag := {} })) ;
+div_t_s := #shape($({ quot := $#deref(#field(#this, __parent)).i32_0 ; rem := $#deref(#field(#this, __parent)).i32_0 })) ;
 
 ! Reusable positional argument Shapes (`0`, `1`, `2`, `3`) !
-args_8       := #shape($({ \0 := $#parent(#this).c_con.u64_zero })) ;
-args_4       := #shape($({ \0 := $#parent(#this).i32_0 })) ;
-args_8_8     := #shape($({ \0 := $#parent(#this).c_con.u64_zero ; \1 := $#parent(#this).c_con.u64_zero })) ;
-args_4_4     := #shape($({ \0 := $#parent(#this).i32_0 ; \1 := $#parent(#this).i32_0 })) ;
-args_8_8_8   := #shape($({ \0 := $#parent(#this).c_con.u64_zero ; \1 := $#parent(#this).c_con.u64_zero ; \2 := $#parent(#this).c_con.u64_zero })) ;
-args_8_4_8   := #shape($({ \0 := $#parent(#this).c_con.u64_zero ; \1 := $#parent(#this).i32_0 ; \2 := $#parent(#this).c_con.u64_zero })) ;
-args_8_8_4   := #shape($({ \0 := $#parent(#this).c_con.u64_zero ; \1 := $#parent(#this).c_con.u64_zero ; \2 := $#parent(#this).i32_0 })) ;
-args_8_8_8_8 := #shape($({ \0 := $#parent(#this).c_con.u64_zero ; \1 := $#parent(#this).c_con.u64_zero ; \2 := $#parent(#this).c_con.u64_zero ; \3 := $#parent(#this).c_con.u64_zero })) ;
+args_8       := #shape($({ \0 := $#deref(#field(#this, __parent)).c_con.u64_zero })) ;
+args_4       := #shape($({ \0 := $#deref(#field(#this, __parent)).i32_0 })) ;
+args_8_8     := #shape($({ \0 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \1 := $#deref(#field(#this, __parent)).c_con.u64_zero })) ;
+args_4_4     := #shape($({ \0 := $#deref(#field(#this, __parent)).i32_0 ; \1 := $#deref(#field(#this, __parent)).i32_0 })) ;
+args_8_8_8   := #shape($({ \0 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \1 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \2 := $#deref(#field(#this, __parent)).c_con.u64_zero })) ;
+args_8_4_8   := #shape($({ \0 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \1 := $#deref(#field(#this, __parent)).i32_0 ; \2 := $#deref(#field(#this, __parent)).c_con.u64_zero })) ;
+args_8_8_4   := #shape($({ \0 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \1 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \2 := $#deref(#field(#this, __parent)).i32_0 })) ;
+args_8_8_8_8 := #shape($({ \0 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \1 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \2 := $#deref(#field(#this, __parent)).c_con.u64_zero ; \3 := $#deref(#field(#this, __parent)).c_con.u64_zero })) ;
 
 ! Helper: declare a single external C symbol with `lib := ""` and `cc := c` !
 decl_c := ^(
     $#block(^(
         lib    := "" ;
-        name   := $#parent(#this).sym_name ;
-        a_args := $#parent(#this).sym_args ;
-        a_ret  := $#parent(#this).sym_ret ;
-        abi    := { args := $#parent(#this).a_args ; ret := $#parent(#this).a_ret ; cc := c } ;
-        #break(#evaluate($#parent(#this).c_ffi.extern_symbol))
-    ), $.F)
+        name   := $#deref(#field(#this, __parent)).sym_name ;
+        a_args := $#deref(#field(#this, __parent)).sym_args ;
+        a_ret  := $#deref(#field(#this, __parent)).sym_ret ;
+        abi    := { args := $#deref(#field(#this, __parent)).a_args ; ret := $#deref(#field(#this, __parent)).a_ret ; cc := c } ;
+        #break(#evaluate($#deref(#field(#this, __parent)).c_ffi.extern_symbol))
+    ), $.F, __parent, #this, $.F)
 ) ;
 
 ! --- Memory allocation (<stdlib.h>) --- !
@@ -93,40 +93,40 @@ sym_name := "strtoll" ; sym_args := $.args_8_8_4 ; sym_ret := $.c_size  ; f_strt
 sym_name := "exit"    ; sym_args := $.args_4     ; sym_ret := $.c_void  ; f_exit    := #evaluate($.decl_c) ; #drop(.sym_name) ; #drop(.sym_args) ; #drop(.sym_ret) ;
 
 shapes_obj := {
-    c_void := $#parent(#this).c_void ;
-    c_u8   := $#parent(#this).c_u8 ;
-    c_int  := $#parent(#this).c_int_s ;
-    c_size := $#parent(#this).c_size ;
-    c_ptr  := $#parent(#this).c_ptr ;
-    f64    := $#parent(#this).f64_s ;
-    div_t  := $#parent(#this).div_t_s
+    c_void := $#deref(#field(#this, __parent)).c_void ;
+    c_u8   := $#deref(#field(#this, __parent)).c_u8 ;
+    c_int  := $#deref(#field(#this, __parent)).c_int_s ;
+    c_size := $#deref(#field(#this, __parent)).c_size ;
+    c_ptr  := $#deref(#field(#this, __parent)).c_ptr ;
+    f64    := $#deref(#field(#this, __parent)).f64_s ;
+    div_t  := $#deref(#field(#this, __parent)).div_t_s
 } ;
 
 ! Export 100% pure stageable libc module (zero OS Handle, directly liftable via `ast.value`) !
 #break($({
-    shapes  := $#parent(#this).shapes_obj ;
-    malloc  := $#parent(#this).f_malloc ;
-    calloc  := $#parent(#this).f_calloc ;
-    realloc := $#parent(#this).f_realloc ;
-    free    := $#parent(#this).f_free ;
-    memcpy  := $#parent(#this).f_memcpy ;
-    memmove := $#parent(#this).f_memmove ;
-    memset  := $#parent(#this).f_memset ;
-    memcmp  := $#parent(#this).f_memcmp ;
-    strlen  := $#parent(#this).f_strlen ;
-    strcmp  := $#parent(#this).f_strcmp ;
-    strncmp := $#parent(#this).f_strncmp ;
-    fopen   := $#parent(#this).f_fopen ;
-    fread   := $#parent(#this).f_fread ;
-    fwrite  := $#parent(#this).f_fwrite ;
-    fflush  := $#parent(#this).f_fflush ;
-    fclose  := $#parent(#this).f_fclose ;
-    puts    := $#parent(#this).f_puts ;
-    putchar := $#parent(#this).f_putchar ;
-    remove  := $#parent(#this).f_remove ;
-    abs     := $#parent(#this).f_abs ;
-    div     := $#parent(#this).f_div ;
-    strtod  := $#parent(#this).f_strtod ;
-    strtoll := $#parent(#this).f_strtoll ;
-    exit    := $#parent(#this).f_exit
+    shapes  := $#deref(#field(#this, __parent)).shapes_obj ;
+    malloc  := $#deref(#field(#this, __parent)).f_malloc ;
+    calloc  := $#deref(#field(#this, __parent)).f_calloc ;
+    realloc := $#deref(#field(#this, __parent)).f_realloc ;
+    free    := $#deref(#field(#this, __parent)).f_free ;
+    memcpy  := $#deref(#field(#this, __parent)).f_memcpy ;
+    memmove := $#deref(#field(#this, __parent)).f_memmove ;
+    memset  := $#deref(#field(#this, __parent)).f_memset ;
+    memcmp  := $#deref(#field(#this, __parent)).f_memcmp ;
+    strlen  := $#deref(#field(#this, __parent)).f_strlen ;
+    strcmp  := $#deref(#field(#this, __parent)).f_strcmp ;
+    strncmp := $#deref(#field(#this, __parent)).f_strncmp ;
+    fopen   := $#deref(#field(#this, __parent)).f_fopen ;
+    fread   := $#deref(#field(#this, __parent)).f_fread ;
+    fwrite  := $#deref(#field(#this, __parent)).f_fwrite ;
+    fflush  := $#deref(#field(#this, __parent)).f_fflush ;
+    fclose  := $#deref(#field(#this, __parent)).f_fclose ;
+    puts    := $#deref(#field(#this, __parent)).f_puts ;
+    putchar := $#deref(#field(#this, __parent)).f_putchar ;
+    remove  := $#deref(#field(#this, __parent)).f_remove ;
+    abs     := $#deref(#field(#this, __parent)).f_abs ;
+    div     := $#deref(#field(#this, __parent)).f_div ;
+    strtod  := $#deref(#field(#this, __parent)).f_strtod ;
+    strtoll := $#deref(#field(#this, __parent)).f_strtoll ;
+    exit    := $#deref(#field(#this, __parent)).f_exit
 }))
