@@ -1,4 +1,5 @@
 #include "Evaluator.h"
+#include "../runtime/PureOps.h"
 #include "../runtime/Profiler.h"
 
 #include <cstring>
@@ -678,7 +679,7 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
             auto b_val = read_slot_bytes(rt, op.rhs, op.width);
             switch (op.op) {
                 case K::EqBytes:
-                    return flag_out(std::memcmp(rt.bytes(a_val).data(), rt.bytes(b_val).data(), op.width) == 0);
+                    return flag_out(lang_bc_eq_bytes(rt.bytes(a_val).data(), rt.bytes(b_val).data(), op.width) != 0);
                 case K::SLt:
                     return dispatch_sint(op.width, [&]<typename S>() {
                         return flag_out(rt.as<S>(a_val) < rt.as<S>(b_val));
@@ -715,26 +716,32 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
             Runtime::Profiler::record_intrinsic(op.op);
             using K = Runtime::RuntimeIntrinsicKind;
             switch (op.op) {
-                case K::FieldMapEmpty:
-                    return rt.push(rt.shapes.field_map_shape, Runtime::FieldMapArena::empty());
+                case K::FieldMapEmpty: {
+                    Runtime::FieldMapInline fm{};
+                    lang_bc_field_map_empty(&fm);
+                    return rt.push(rt.shapes.field_map_shape, fm);
+                }
                 case K::FieldMapIsEmpty: {
                     auto fm = rt.as<Runtime::FieldMapInline>(read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap"));
-                    return flag_out(Runtime::FieldMapArena::is_empty(fm));
+                    return flag_out(lang_bc_field_map_is_empty(&fm) != 0);
                 }
                 case K::FieldMapCount: {
                     auto fm = rt.as<Runtime::FieldMapInline>(read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap"));
-                    return rt.push<uint64_t>(rt.shapes.raw8_shape, Runtime::FieldMapArena::count(fm));
+                    return rt.push<uint64_t>(rt.shapes.raw8_shape, lang_bc_field_map_count(&fm));
                 }
                 case K::FieldMapGet: {
                     auto fm = rt.as<Runtime::FieldMapInline>(read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap"));
                     auto sym = rt.as<Runtime::SymbolId>(read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol"));
-                    return rt.make_pointer(Runtime::FieldMapArena::get(fm, sym));
+                    Runtime::PointerLayout out{};
+                    lang_bc_field_map_get(&fm, sym, &out);
+                    return rt.make_pointer(out);
                 }
                 case K::FieldMapAt: {
                     auto fm = rt.as<Runtime::FieldMapInline>(read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap"));
-                    auto idx = static_cast<uint32_t>(
-                        rt.as<uint64_t>(read_typed_slot(rt, "index", rt.shapes.raw8_shape, "raw8")));
-                    return rt.push(rt.shapes.field_entry_shape, Runtime::FieldMapArena::at(fm, idx));
+                    auto idx = rt.as<uint64_t>(read_typed_slot(rt, "index", rt.shapes.raw8_shape, "raw8"));
+                    Runtime::FieldEntry out{};
+                    lang_bc_field_map_at(&fm, idx, &out);
+                    return rt.push(rt.shapes.field_entry_shape, out);
                 }
                 case K::FieldMapInsert: {
                     auto fm = rt.as<Runtime::FieldMapInline>(read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap"));
@@ -745,10 +752,9 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                 }
                 case K::FieldMapPtrShape: {
                     auto p = rt.as<Runtime::PointerLayout>(read_typed_slot(rt, "ptr", rt.shapes.pointer_shape, "Pointer"));
-                    if (p.shape_ptr == 0) {
-                        throw std::runtime_error("field_map.ptr_shape: null shape_ptr");
-                    }
-                    return rt.make_pointer(Runtime::PointerLayout{p.shape_ptr, rt.shapes.shape_meta, 0});
+                    Runtime::PointerLayout out{};
+                    lang_bc_field_map_ptr_shape(&p, rt.shapes.shape_meta, &out);
+                    return rt.make_pointer(out);
                 }
                 case K::InternShape: {
                     auto sl = rt.as<Runtime::ShapeLayout>(read_typed_slot(rt, "shape", rt.shapes.shape_meta, "Shape"));
@@ -824,8 +830,7 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                     }
                     auto idx = rt.as<uint64_t>(read_typed_slot(rt, "index", rt.shapes.raw8_shape, "raw8"));
                     auto raw = rt.bytes(v);
-                    if (idx >= raw.size()) throw std::out_of_range("intrinsics.bytes_at: out of range");
-                    uint8_t ch = raw[idx];
+                    uint8_t ch = lang_bc_bytes_at(raw.data(), raw.size(), idx);
                     return rt.push<uint8_t>(rt.shapes.raw1_shape, ch);
                 }
                 case K::BytesSlice: {

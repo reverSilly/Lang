@@ -46,7 +46,24 @@ if(NOT _LANG_ENABLE_LLVM_UPPER STREQUAL "OFF")
 endif()
 
 if(LANG_USE_LLVM)
-    message(STATUS "LLVM AOT backend enabled (LLVM ${LLVM_PACKAGE_VERSION}, dir: ${LLVM_DIR})")
+    find_program(LANG_CLANGXX_EXECUTABLE
+        NAMES "clang++-${LLVM_VERSION_MAJOR}" clang++
+        HINTS "${LLVM_TOOLS_BINARY_DIR}" "/usr/lib/llvm-${LLVM_VERSION_MAJOR}/bin"
+    )
+    if(NOT LANG_CLANGXX_EXECUTABLE)
+        if(_LANG_ENABLE_LLVM_UPPER STREQUAL "ON")
+            message(FATAL_ERROR
+                "clang++-${LLVM_VERSION_MAJOR} not found (required to compile PureOps.cpp to embedded LLVM bitcode). "
+                "Install clang-${LLVM_VERSION_MAJOR} or pass -DLANG_CLANGXX_EXECUTABLE=<path>.")
+        else()
+            message(STATUS "clang++-${LLVM_VERSION_MAJOR} not found; disabling LLVM AOT backend (AUTO)")
+            set(LANG_USE_LLVM FALSE)
+        endif()
+    endif()
+endif()
+
+if(LANG_USE_LLVM)
+    message(STATUS "LLVM AOT backend enabled (LLVM ${LLVM_PACKAGE_VERSION}, clang++: ${LANG_CLANGXX_EXECUTABLE})")
 else()
     message(STATUS "LLVM AOT backend disabled (LANG_ENABLE_LLVM=${LANG_ENABLE_LLVM})")
 endif()
@@ -160,6 +177,7 @@ add_library(lang_runtime STATIC
     ast/AstCodec.cpp
     ast/AstIndex.cpp
     ast/AstPrinter.cpp
+    runtime/PureOps.cpp
     runtime/FieldMap.cpp
     runtime/Shape.cpp
     runtime/FrameStack.cpp
@@ -190,7 +208,7 @@ add_executable(lang_stub stub_main.cpp)
 target_link_libraries(lang_stub PRIVATE lang_runtime)
 target_compile_options(lang_stub PRIVATE -Wall -Wextra)
 
-# Build-time tool that embeds lang_stub bytes into generated/EmbeddedStub.cpp
+# Build-time tool that embeds binary assets into generated C++ files
 add_executable(embed_stub tools/embed_stub.cpp)
 target_compile_options(embed_stub PRIVATE -Wall -Wextra)
 
@@ -203,6 +221,35 @@ add_custom_command(
     COMMENT "Embedding lang_stub into EmbeddedStub.cpp"
     VERBATIM
 )
+
+set(EMBEDDED_PURE_OPS_SOURCES)
+if(LANG_USE_LLVM)
+    set(PURE_OPS_BC "${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_ops.bc")
+    set(EMBEDDED_PURE_OPS_CPP "${CMAKE_CURRENT_BINARY_DIR}/generated/EmbeddedPureOps.cpp")
+    add_custom_command(
+        OUTPUT "${PURE_OPS_BC}"
+        COMMAND "${LANG_CLANGXX_EXECUTABLE}"
+            -std=c++20 -O1 -emit-llvm -fno-exceptions -fno-rtti
+            -DLANG_PURE_OPS_BITCODE=1
+            -c "${CMAKE_CURRENT_SOURCE_DIR}/runtime/PureOps.cpp"
+            -o "${PURE_OPS_BC}"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/runtime/PureOps.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/runtime/PureOps.cpp"
+        COMMENT "Compiling runtime/PureOps.cpp to embedded_ops.bc"
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT "${EMBEDDED_PURE_OPS_CPP}"
+        COMMAND embed_stub
+            "${PURE_OPS_BC}" "${EMBEDDED_PURE_OPS_CPP}"
+            "backend/EmbeddedPureOps.h" "reverSilly::Lang::Backend" "embedded_pure_ops_bc"
+        DEPENDS embed_stub "${PURE_OPS_BC}"
+        COMMENT "Embedding embedded_ops.bc into EmbeddedPureOps.cpp"
+        VERBATIM
+    )
+    list(APPEND EMBEDDED_PURE_OPS_SOURCES "${EMBEDDED_PURE_OPS_CPP}")
+endif()
 
 # ----------------------------------------------------------------------------
 # Module 2: lang_compiler — parser + compile-time capabilities + optional LLVM/Souffle
@@ -221,6 +268,7 @@ add_library(lang_compiler STATIC
     backend/LlvmIntrinsics.cpp
     backend/LlvmStaticFrame.cpp
     "${EMBEDDED_STUB_CPP}"
+    ${EMBEDDED_PURE_OPS_SOURCES}
 )
 target_link_libraries(lang_compiler PUBLIC lang_runtime)
 target_compile_options(lang_compiler PRIVATE -Wall -Wextra)
@@ -233,7 +281,7 @@ if(LANG_USE_LLVM)
     if(LLVM_LINK_LLVM_DYLIB AND TARGET LLVM)
         target_link_libraries(lang_compiler PRIVATE LLVM)
     else()
-        llvm_map_components_to_libnames(LANG_LLVM_LIBS core support passes native)
+        llvm_map_components_to_libnames(LANG_LLVM_LIBS core support passes native bitreader linker)
         target_link_libraries(lang_compiler PRIVATE ${LANG_LLVM_LIBS})
     endif()
 endif()

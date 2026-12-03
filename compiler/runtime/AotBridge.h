@@ -32,7 +32,6 @@ void lang_rt_register_static_shape(
 uint64_t lang_rt_intern_sym(LangRtCtx* ctx, const char* name, uint64_t len);
 
 uint64_t lang_rt_register_aot_proto(LangRtCtx* ctx, const char* name, LangAotProtoFn fn);
-uint64_t lang_rt_make_runtime_intrinsic(LangRtCtx* ctx, uint8_t runtime_op_kind);
 uint64_t lang_rt_make_ffi_extern(
     LangRtCtx* ctx,
     const char* lib_name,
@@ -51,6 +50,20 @@ uint64_t lang_rt_make_ffi_bind_ptr(
     uint64_t ret_shape,
     const char* cc,
     uint64_t cc_len);
+
+// --- Direct Arena / Stateful Runtime Intrinsics (ADR-0003 PR 3B) ---
+void lang_rt_field_map_insert(
+    LangRtCtx* ctx, const void* fm, uint64_t sym, const void* rel_ptr, void* out_fm);
+void lang_rt_intern_shape(LangRtCtx* ctx, const void* shape_layout, void* out_ptr);
+uint64_t lang_rt_symbol_byte_len(LangRtCtx* ctx, uint64_t sym);
+uint8_t lang_rt_symbol_byte_at(LangRtCtx* ctx, uint64_t sym, uint64_t idx);
+reverSilly::Lang::Runtime::Value lang_rt_symbol_to_bytes(LangRtCtx* ctx, uint64_t sym);
+uint64_t lang_rt_symbol_intern_bytes(LangRtCtx* ctx, reverSilly::Lang::Runtime::Value bytes_val);
+uint8_t lang_rt_bytes_at(LangRtCtx* ctx, reverSilly::Lang::Runtime::Value bytes_val, uint64_t idx);
+reverSilly::Lang::Runtime::Value lang_rt_bytes_slice(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value bytes_val, uint64_t start, uint64_t len);
+reverSilly::Lang::Runtime::Value lang_rt_bytes_concat(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value lhs_val, reverSilly::Lang::Runtime::Value rhs_val);
 
 // --- Core Builtins ---
 reverSilly::Lang::Runtime::Value lang_rt_this(LangRtCtx* ctx);

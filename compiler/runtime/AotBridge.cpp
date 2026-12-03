@@ -21,7 +21,6 @@ struct LangRtCtx {
     RuntimeContext rt;
     Evaluator ev;
     std::unordered_map<const void*, uint64_t> aot_proto_cache;
-    std::unordered_map<uint8_t, uint64_t> rt_intrinsic_cache;
 
     LangRtCtx() : rt(), ev(rt) {}
 };
@@ -62,6 +61,14 @@ uint64_t unbox_shape_addr(LangRtCtx* ctx, Value v, const char* fn_name) {
         fatal_error(std::string(fn_name) + ": expected valid Pointer(Shape)");
     }
     return sp.addr;
+}
+
+const ShapeLayout* expect_raw_bytes_leaf(LangRtCtx* ctx, Value v, const char* msg) {
+    const ShapeLayout* sl = v.shape();
+    if (!sl || !sl->is_leaf() || sl->align != 1) {
+        fatal_error(std::string(msg) + " (align = 1, got " + ctx->rt.describe_shape(v.shape_addr) + ")");
+    }
+    return sl;
 }
 
 } // namespace
@@ -181,16 +188,6 @@ uint64_t lang_rt_register_aot_proto(LangRtCtx* ctx, const char* name, LangAotPro
     return addr;
 }
 
-uint64_t lang_rt_make_runtime_intrinsic(LangRtCtx* ctx, uint8_t runtime_op_kind) {
-    if (auto it = ctx->rt_intrinsic_cache.find(runtime_op_kind); it != ctx->rt_intrinsic_cache.end()) {
-        return it->second;
-    }
-    uint64_t addr = ctx->rt.prototypes.create_intrinsic(
-        RuntimeOp{static_cast<Ast::RuntimeIntrinsicKind>(runtime_op_kind)});
-    ctx->rt_intrinsic_cache.emplace(runtime_op_kind, addr);
-    return addr;
-}
-
 uint64_t lang_rt_make_ffi_extern(
     LangRtCtx* ctx,
     const char* lib_name,
@@ -226,6 +223,131 @@ uint64_t lang_rt_make_ffi_bind_ptr(
         ctx->rt.symbols.intern(std::string_view(cc ? cc : "", static_cast<size_t>(cc_len))),
     };
     return ctx->rt.prototypes.create_ffi_bind_ptr(spec);
+}
+
+void lang_rt_field_map_insert(
+    LangRtCtx* ctx, const void* fm, uint64_t sym, const void* rel_ptr, void* out_fm) {
+    FieldMapInline base{};
+    PointerLayout rel{};
+    std::memcpy(&base, fm, sizeof(FieldMapInline));
+    std::memcpy(&rel, rel_ptr, sizeof(PointerLayout));
+    FieldMapInline next = ctx->rt.shapes.field_maps.insert(base, sym, rel);
+    std::memcpy(out_fm, &next, sizeof(FieldMapInline));
+}
+
+void lang_rt_intern_shape(LangRtCtx* ctx, const void* shape_layout, void* out_ptr) {
+    ShapeLayout sl{};
+    std::memcpy(&sl, shape_layout, sizeof(ShapeLayout));
+    if (sl.align == 0 || (sl.align & (sl.align - 1)) != 0) {
+        fatal_error("shapes.intern_shape: align must be a positive power of two");
+    }
+    uint64_t addr = 0;
+    if (sl.fields.count == 0) {
+        addr = ctx->rt.shapes.intern_leaf(sl.size, sl.align);
+    } else {
+        if (sl.fields.entries_ptr == 0) {
+            fatal_error("shapes.intern_shape: null entries_ptr for non-empty FieldMap");
+        }
+        const FieldEntry* arr = sl.fields.entries_begin();
+        std::vector<FieldEntry> entries;
+        entries.reserve(sl.fields.count);
+        for (uint32_t i = 0; i < sl.fields.count; ++i) {
+            const FieldEntry& fe = arr[i];
+            if (fe.sym == 0) {
+                fatal_error("shapes.intern_shape: field entry must have non-null symbol");
+            }
+            if (fe.slot_state() != SlotState::Live) {
+                fatal_error("shapes.intern_shape: field entry must be Live");
+            }
+            uint64_t sub_addr = fe.sub_shape_addr();
+            if (sub_addr == 0 || !ctx->rt.shapes.owns(sub_addr)) {
+                fatal_error("shapes.intern_shape: sub-shape must be owned by ShapeArena");
+            }
+            const auto* sub = reinterpret_cast<const ShapeLayout*>(sub_addr);
+            if (fe.offset() > sl.size || sub->size > sl.size - fe.offset()) {
+                fatal_error("shapes.intern_shape: field exceeds shape size");
+            }
+            entries.push_back(fe);
+        }
+        addr = ctx->rt.shapes.intern_struct(entries, sl.size, sl.align);
+    }
+    PointerLayout out{addr, ctx->rt.shapes.shape_meta, 0};
+    std::memcpy(out_ptr, &out, sizeof(PointerLayout));
+}
+
+uint64_t lang_rt_symbol_byte_len(LangRtCtx* ctx, uint64_t sym) {
+    try {
+        return ctx->rt.symbols.name(sym).size();
+    } catch (const std::exception& ex) {
+        fatal_error(ex.what());
+    }
+}
+
+uint8_t lang_rt_symbol_byte_at(LangRtCtx* ctx, uint64_t sym, uint64_t idx) {
+    try {
+        std::string_view sv = ctx->rt.symbols.name(sym);
+        if (idx >= sv.size()) {
+            fatal_error("symbols.byte_at: out of range");
+        }
+        return static_cast<uint8_t>(sv[idx]);
+    } catch (const std::exception& ex) {
+        fatal_error(ex.what());
+    }
+}
+
+Value lang_rt_symbol_to_bytes(LangRtCtx* ctx, uint64_t sym) {
+    try {
+        return ctx->rt.make_raw_bytes(ctx->rt.symbols.name(sym));
+    } catch (const std::exception& ex) {
+        fatal_error(ex.what());
+    }
+}
+
+uint64_t lang_rt_symbol_intern_bytes(LangRtCtx* ctx, Value bytes_val) {
+    expect_raw_bytes_leaf(ctx, bytes_val, "symbols.intern_bytes: field 'bytes' must be a RawBytes leaf value");
+    auto raw = ctx->rt.bytes(bytes_val);
+    return ctx->rt.symbols.intern(
+        std::string_view(reinterpret_cast<const char*>(raw.data()), raw.size()));
+}
+
+uint8_t lang_rt_bytes_at(LangRtCtx* ctx, Value bytes_val, uint64_t idx) {
+    expect_raw_bytes_leaf(ctx, bytes_val, "intrinsics.bytes_at: field 'bytes' must be a RawBytes leaf value");
+    auto raw = ctx->rt.bytes(bytes_val);
+    if (idx >= raw.size()) {
+        fatal_error("intrinsics.bytes_at: out of range");
+    }
+    return raw[idx];
+}
+
+Value lang_rt_bytes_slice(LangRtCtx* ctx, Value bytes_val, uint64_t start, uint64_t len) {
+    const ShapeLayout* sl = expect_raw_bytes_leaf(
+        ctx, bytes_val, "intrinsics.bytes_slice: field 'bytes' must be a RawBytes leaf value");
+    const uint64_t total_sz = sl->size;
+    if (start > total_sz || len > total_sz - start) {
+        fatal_error("intrinsics.bytes_slice: out of range");
+    }
+    uint64_t leaf = ctx->rt.shapes.intern_leaf(len, 1);
+    if (len == 0) return Value{leaf, 0};
+    uint64_t dst_off = ctx->rt.scratch().alloc(len, 1);
+    std::memcpy(ctx->rt.scratch().base + dst_off, ctx->rt.scratch().base + bytes_val.offset + start, len);
+    return Value{leaf, dst_off};
+}
+
+Value lang_rt_bytes_concat(LangRtCtx* ctx, Value lhs_val, Value rhs_val) {
+    const ShapeLayout* sl_l = expect_raw_bytes_leaf(
+        ctx, lhs_val, "intrinsics.bytes_concat: field 'lhs' must be a RawBytes leaf value");
+    const ShapeLayout* sl_r = expect_raw_bytes_leaf(
+        ctx, rhs_val, "intrinsics.bytes_concat: field 'rhs' must be a RawBytes leaf value");
+    const uint64_t lsz = sl_l->size;
+    const uint64_t rsz = sl_r->size;
+    const uint64_t total = lsz + rsz;
+    uint64_t leaf = ctx->rt.shapes.intern_leaf(total, 1);
+    if (total == 0) return Value{leaf, 0};
+    uint64_t dst_off = ctx->rt.scratch().alloc(total, 1);
+    uint8_t* base = ctx->rt.scratch().base;
+    if (lsz > 0) std::memcpy(base + dst_off, base + lhs_val.offset, lsz);
+    if (rsz > 0) std::memcpy(base + dst_off + lsz, base + rhs_val.offset, rsz);
+    return Value{leaf, dst_off};
 }
 
 Value lang_rt_this(LangRtCtx* ctx) {
