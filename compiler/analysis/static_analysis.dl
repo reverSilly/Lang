@@ -24,12 +24,11 @@
 #define K_DROP            12
 #define K_DEREF           13
 #define K_WRITE           14
-#define K_PARENT          15
-#define K_FIELD           16
-#define K_SHAPE           17
-#define K_BRANCH          18
-#define K_BREAK           19
-#define K_RESUME          20
+#define K_FIELD           15
+#define K_SHAPE           16
+#define K_BRANCH          17
+#define K_BREAK           18
+#define K_RESUME          19
 
 #define SH_UNIT           1
 #define SH_RAW1           2
@@ -119,6 +118,7 @@
 .decl ptr_alloc_val(f: number, e: number, alloc_e: number)
 .decl ptr_alloc_shape(f: number, e: number, sh: number)
 .decl ptr_field_shape(f: number, e: number, sh: number)
+.decl slot_ptr_frame(f: number, sym: number, target_f: number)
 .decl slot_ptr_slot(f: number, sym: number, target_f: number, target_sym: number)
 .decl slot_ptr_const_val(f: number, sym: number, v: number)
 .decl slot_ptr_field_shape(f: number, sym: number, sh: number)
@@ -213,7 +213,7 @@ ptr_alloc_shape(f, seq, sh) :- active_seq_last(f, seq, last), ptr_alloc_shape(f,
 // Known static result shapes of Core Builtins
 expr_type_shape(f, e, SH_POINTER) :-
     active_builtin(f, e, k),
-    (k = K_THIS ; k = K_PARENT ; k = K_IN ; k = K_FIELD ; k = K_SHAPE ;
+    (k = K_THIS ; k = K_IN ; k = K_FIELD ; k = K_SHAPE ;
      k = K_ALLOCATE ; k = K_ALLOCATE_VAL ; k = K_BLOCK ; k = K_CORO_ROOT_FRAME).
 expr_type_shape(f, e, SH_RAW1) :- active_builtin(f, e, k), (k = K_BIND ; k = K_DESTROY).
 expr_type_shape(f, e, SH_UNIT) :- active_builtin(f, e, k), (k = K_TOUCH ; k = K_DROP ; k = K_WRITE ; k = K_RESUME).
@@ -222,7 +222,7 @@ expr_type_shape(f, e, SH_HANDLE) :- active_builtin(f, e, k), (k = K_NEW ; k = K_
 // Builtins whose runtime value is not a static AstValue constant
 expr_unknown_val(f, e) :-
     active_builtin(f, e, k),
-    (k = K_THIS ; k = K_PARENT ; k = K_CALLER ; k = K_IN ;
+    (k = K_THIS ; k = K_CALLER ; k = K_IN ;
      k = K_NEW ; k = K_DESTROY ; k = K_CORO_ROOT_FRAME ;
      k = K_ALLOCATE ; k = K_ALLOCATE_VAL ; k = K_TOUCH ;
      k = K_BIND ; k = K_DROP ; k = K_WRITE ; k = K_FIELD ;
@@ -233,13 +233,9 @@ expr_shape_val(f, e, sh) :- active_builtin(f, e, K_SHAPE), expr_arg(e, 0, x), ex
 expr_unknown_val(f, e) :- active_builtin(f, e, K_SHAPE), expr_arg(e, 0, x), expr_unknown_shape(f, x).
 
 // ----------------------------------------------------------------------------
-// 1.3 Pointer Navigation (#this, #parent, #field) & Single-Hop Struct Projection
+// 1.3 Pointer Navigation (#this, #field) & Single-Hop Struct Projection
 // ----------------------------------------------------------------------------
 ptr_frame(f, e, f) :- active_builtin(f, e, K_THIS).
-
-ptr_frame(f, e, parent_f) :-
-    active_builtin(f, e, K_PARENT), expr_arg(e, 0, base),
-    ptr_frame(f, base, child_f), frame_parent(child_f, parent_f).
 
 .decl field_access(f: number, e: number, base: number, sym: number)
 field_access(f, e, base, sym) :-
@@ -301,6 +297,7 @@ bind_alloc_val(f, sym, val_e) :-
 slot_val(f, sym, v) :- bind_alloc_val(f, sym, val_e), expr_val(f, val_e, v).
 slot_type_shape(f, sym, sh) :- bind_alloc_val(f, sym, val_e), expr_type_shape(f, val_e, sh).
 slot_shape_val(f, sym, sh) :- bind_alloc_val(f, sym, val_e), expr_shape_val(f, val_e, sh).
+slot_ptr_frame(f, sym, tf) :- bind_alloc_val(f, sym, val_e), ptr_frame(f, val_e, tf).
 slot_ptr_slot(f, sym, tf, tsym) :- bind_alloc_val(f, sym, val_e), ptr_slot(f, val_e, tf, tsym).
 slot_ptr_const_val(f, sym, v) :- bind_alloc_val(f, sym, val_e), ptr_const_val(f, val_e, v).
 slot_ptr_field_shape(f, sym, sh) :- bind_alloc_val(f, sym, val_e), ptr_field_shape(f, val_e, sh).
@@ -317,6 +314,26 @@ slot_unknown_val(f, sym),
 slot_unknown_shape(f, sym) :-
     bind_target(f, _, sym, ptr_e), expr_builtin(ptr_e, k), k != K_ALLOCATE_VAL, k != K_ALLOCATE.
 
+// #block(proto, is_mut, sym_i, val_i, mut_i, ...) initial frame seeding:
+// Each (sym_i, val_i, mut_i) triple is evaluated in caller_f and bound in child frame b.
+.decl block_seed(caller_f: number, child_f: number, sym: number, val_e: number)
+block_seed(caller_f, b, sym, val_e) :-
+    active_builtin(caller_f, b, K_BLOCK),
+    expr_arg(b, idx, sym_e), idx >= 2, (idx - 2) % 3 = 0,
+    expr_val(caller_f, sym_e, sv), val_sym(sv, sym),
+    expr_arg(b, idx + 1, val_e).
+
+frame_has_slot(b, sym) :- block_seed(_, b, sym, _).
+slot_val(b, sym, v) :- block_seed(cf, b, sym, val_e), expr_val(cf, val_e, v).
+slot_type_shape(b, sym, sh) :- block_seed(cf, b, sym, val_e), expr_type_shape(cf, val_e, sh).
+slot_shape_val(b, sym, sh) :- block_seed(cf, b, sym, val_e), expr_shape_val(cf, val_e, sh).
+slot_ptr_frame(b, sym, tf) :- block_seed(cf, b, sym, val_e), ptr_frame(cf, val_e, tf).
+slot_ptr_slot(b, sym, tf, tsym) :- block_seed(cf, b, sym, val_e), ptr_slot(cf, val_e, tf, tsym).
+slot_ptr_const_val(b, sym, v) :- block_seed(cf, b, sym, val_e), ptr_const_val(cf, val_e, v).
+slot_ptr_field_shape(b, sym, sh) :- block_seed(cf, b, sym, val_e), ptr_field_shape(cf, val_e, sh).
+slot_unknown_val(b, sym) :- block_seed(cf, b, sym, val_e), expr_unknown_val(cf, val_e).
+slot_unknown_shape(b, sym) :- block_seed(cf, b, sym, val_e), expr_unknown_shape(cf, val_e).
+
 // #write(dst_slot, val_e): Lang enforces shape invariance, while runtime value becomes unknown
 slot_unknown_val(target_f, sym),
 slot_ptr_unknown(target_f, sym) :-
@@ -330,6 +347,7 @@ deref_slot(f, e, target_f, sym) :-
 expr_val(f, e, v) :- deref_slot(f, e, tf, sym), slot_val(tf, sym, v).
 expr_type_shape(f, e, sh) :- deref_slot(f, e, tf, sym), slot_type_shape(tf, sym, sh).
 expr_shape_val(f, e, sh) :- deref_slot(f, e, tf, sym), slot_shape_val(tf, sym, sh).
+ptr_frame(f, e, tf2) :- deref_slot(f, e, tf, sym), slot_ptr_frame(tf, sym, tf2).
 ptr_slot(f, e, tf2, tsym2) :- deref_slot(f, e, tf, sym), slot_ptr_slot(tf, sym, tf2, tsym2).
 ptr_const_val(f, e, v) :- deref_slot(f, e, tf, sym), slot_ptr_const_val(tf, sym, v).
 ptr_field_shape(f, e, sh) :- deref_slot(f, e, tf, sym), slot_ptr_field_shape(tf, sym, sh).
@@ -383,7 +401,7 @@ deref_block(f, e, blk_e) :-
 expr_val(f, e, v) :- deref_block(f, e, blk_e), frame_break_val(blk_e, v).
 expr_type_shape(f, e, sh) :- deref_block(f, e, blk_e), frame_break_shape(blk_e, sh).
 expr_type_shape(f, e, SH_UNIT) :-
-    deref_block(f, e, blk_e), block_target(blk_e, callee_p),
+    deref_block(f, e, blk_e), expr_arg_count(blk_e, 2), block_target(blk_e, callee_p),
     proto_may_fallthrough(callee_p, blk_e), proto_is_trivial_unit_fallthrough(callee_p).
 
 expr_unknown_val(f, e) :- deref_block(f, e, blk_e), block_has_unknown(blk_e).
@@ -396,6 +414,9 @@ expr_unknown_shape(f, e) :- deref_block(f, e, blk_e), frame_break_unknown_shape(
 expr_unknown_shape(f, e) :-
     deref_block(f, e, blk_e), block_target(blk_e, callee_p),
     proto_may_fallthrough(callee_p, blk_e), !proto_is_trivial_unit_fallthrough(callee_p).
+expr_unknown_shape(f, e) :-
+    deref_block(f, e, blk_e), expr_arg_count(blk_e, n), n > 2,
+    block_target(blk_e, callee_p), proto_may_fallthrough(callee_p, blk_e).
 
 // ----------------------------------------------------------------------------
 // 1.5 Prototype Return Value / Shape Propagation (#evaluate, #branch, #break)
@@ -597,6 +618,9 @@ frame_always_breaks(f) :-
 .decl frame_dynamic_field(f: number)
 frame_dynamic_field(f) :-
     active_builtin(f, be, K_BIND), expr_arg(be, 0, key_e), !expr_const_sym(key_e, _).
+frame_dynamic_field(b) :-
+    active_builtin(_, b, K_BLOCK), expr_arg(b, idx, key_e),
+    idx >= 2, (idx - 2) % 3 = 0, !expr_const_sym(key_e, _).
 
 .decl frame_has_non_mono_call(f: number)
 frame_has_non_mono_call(f) :- active_builtin(f, ev, K_EVALUATE), !monomorphic_eval(ev, _).
@@ -613,6 +637,8 @@ frame_has_bad_bind(f) :-
     expr_builtin(ptr_e, k), k != K_ALLOCATE_VAL, k != K_ALLOCATE.
 frame_has_bad_bind(f) :-
     active_builtin(f, be, K_BIND), expr_arg(be, 1, ptr_e), !expr_builtin(ptr_e, _).
+frame_has_bad_bind(b) :-
+    block_seed(_, b, sym, _), !frame_slot_unique_shape(b, sym, _).
 
 .decl frame_has_bad_intrinsic(f: number)
 frame_has_bad_intrinsic(f) :-
@@ -624,6 +650,9 @@ frame_has_non_const_bind_mut(f) :-
     active_builtin(f, be, K_BIND), expr_arg(be, 1, alloc_e),
     expr_builtin(alloc_e, k), (k = K_ALLOCATE_VAL ; k = K_ALLOCATE),
     expr_arg(alloc_e, 1, mut_e), !expr_const_raw1(mut_e, _).
+frame_has_non_const_bind_mut(b) :-
+    active_builtin(_, b, K_BLOCK), expr_arg(b, idx, mut_e),
+    idx >= 4, (idx - 4) % 3 = 0, !expr_const_raw1(mut_e, _).
 
 .decl frame_has_bad_fallthrough(f: number)
 frame_has_bad_fallthrough(f) :- is_block_frame(f), !frame_always_breaks(f), frame_has_conditional_bind_or_drop(f).

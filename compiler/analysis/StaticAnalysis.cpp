@@ -516,6 +516,25 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
         bool ok = true;
         std::unordered_set<int32_t> visiting_evals;
 
+        // Pre-populate live_binds with #block(proto, is_mut, [sym, val, mut]...) initial seeds in order.
+        if (const Ast::Expr* blk_expr = res.index->expr(fid)) {
+            if (const auto* blk_b = std::get_if<Ast::BuiltinExpr>(&blk_expr->node);
+                blk_b && blk_b->kind == Ast::BuiltinKind::Block) {
+                for (size_t i = 2; i + 2 < blk_b->args.size(); i += 3) {
+                    auto sym_id = lookup_by_expr(res.index, res.expr_const_syms, blk_b->args[i].get());
+                    auto mut = lookup_by_expr(res.index, res.expr_const_raw1s, blk_b->args[i + 2].get());
+                    if (!sym_id || !mut) { ok = false; break; }
+                    auto shit = slot_shapes.find(*sym_id);
+                    if (shit == slot_shapes.end()) { ok = false; break; }
+                    for (const auto& lb : live_binds) {
+                        if (lb.sym_id == *sym_id) { ok = false; break; }
+                    }
+                    if (!ok) break;
+                    live_binds.push_back(LiveBind{*sym_id, shit->second, *mut});
+                }
+            }
+        }
+
         auto walk = [&](auto& self, const Ast::Expr* e) -> void {
             if (!e || !ok) return;
             if (const auto* seq = std::get_if<Ast::SequenceExpr>(&e->node)) {
