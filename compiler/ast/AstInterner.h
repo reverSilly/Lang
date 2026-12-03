@@ -2,7 +2,7 @@
 
 #include "Ast.h"
 #include "../utility/Overloaded.h"
-#include "../utility/SymbolPool.h"
+#include "../utility/SymbolHash.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -92,7 +92,7 @@ private:
         AstShape raw8{8, 8, {}};
 
         AstShape sym = make_struct_auto({
-            {"__raw", raw4, 0},
+            {"__raw", raw8, 0},
             {"__sym_tag", unit, 0},
         });
         AstShape ptr = make_struct_auto({
@@ -162,29 +162,29 @@ private:
 };
 
 // Canonical collision-free key for AstIntrinsicSpec, shared by StaticAnalysis and LlvmBackend.
-inline std::string intrinsic_spec_key(const AstIntrinsicSpec& spec, Utility::SymbolPool& symbols) {
+inline std::string intrinsic_spec_key(const AstIntrinsicSpec& spec) {
     return std::visit(
         Utility::Overloaded{
             [&](const AstIntBinOp& op) -> std::string {
                 return "IB:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":" +
-                       std::to_string(symbols.intern(op.lhs)) + ":" + std::to_string(symbols.intern(op.rhs));
+                       std::to_string(Utility::hash_symbol(op.lhs)) + ":" + std::to_string(Utility::hash_symbol(op.rhs));
             },
             [&](const AstIntUnaryOp& op) -> std::string {
                 return "IU:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":" +
-                       std::to_string(symbols.intern(op.src));
+                       std::to_string(Utility::hash_symbol(op.src));
             },
             [&](const AstFloatBinOp& op) -> std::string {
                 return "FB:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":" +
-                       std::to_string(symbols.intern(op.lhs)) + ":" + std::to_string(symbols.intern(op.rhs));
+                       std::to_string(Utility::hash_symbol(op.lhs)) + ":" + std::to_string(Utility::hash_symbol(op.rhs));
             },
             [&](const AstCastOp& op) -> std::string {
                 return "CA:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" +
                        std::to_string(op.from_width) + ":" + std::to_string(op.to_width) + ":" +
-                       std::to_string(symbols.intern(op.src));
+                       std::to_string(Utility::hash_symbol(op.src));
             },
             [&](const AstCmpOp& op) -> std::string {
                 return "CM:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":" +
-                       std::to_string(symbols.intern(op.lhs)) + ":" + std::to_string(symbols.intern(op.rhs));
+                       std::to_string(Utility::hash_symbol(op.lhs)) + ":" + std::to_string(Utility::hash_symbol(op.rhs));
             },
             [&](const AstRuntimeOp& op) -> std::string {
                 return "RT:" + std::to_string(static_cast<uint8_t>(op.op));
@@ -198,7 +198,6 @@ inline std::string intrinsic_spec_key(const AstIntrinsicSpec& spec, Utility::Sym
 template <typename ProtoIdFn, typename StructFieldIdFn>
 inline std::string ast_value_key(
     const AstValue& av,
-    Utility::SymbolPool& symbols,
     ShapeInterner& shapes,
     ProtoIdFn&& proto_id_fn,
     StructFieldIdFn&& struct_field_id_fn) {
@@ -210,7 +209,7 @@ inline std::string ast_value_key(
                 return k;
             },
             [&](const SymbolVal& v) -> std::string {
-                return "S:" + std::to_string(symbols.intern(v.name));
+                return "S:" + std::to_string(Utility::hash_symbol(v.name));
             },
             [&](const ShapeVal& v) -> std::string {
                 return "H:" + std::to_string(shapes.intern(v.shape));
@@ -219,18 +218,18 @@ inline std::string ast_value_key(
                 return "P:" + std::to_string(proto_id_fn(v.ast));
             },
             [&](const IntrinsicVal& v) -> std::string {
-                return "I:" + intrinsic_spec_key(v.spec, symbols);
+                return "I:" + intrinsic_spec_key(v.spec);
             },
             [&](const FfiExternVal& v) -> std::string {
-                return "E:" + std::to_string(symbols.intern(v.lib_name)) + ":" +
-                       std::to_string(symbols.intern(v.symbol_name)) + ":" +
-                       std::to_string(symbols.intern(v.cc)) + ":" +
+                return "E:" + std::to_string(Utility::hash_symbol(v.lib_name)) + ":" +
+                       std::to_string(Utility::hash_symbol(v.symbol_name)) + ":" +
+                       std::to_string(Utility::hash_symbol(v.cc)) + ":" +
                        std::to_string(shapes.intern(v.args)) + ":" +
                        std::to_string(shapes.intern(v.ret));
             },
             [&](const FfiBindPtrVal& v) -> std::string {
-                return "B:" + std::to_string(symbols.intern(v.fn_slot)) + ":" +
-                       std::to_string(symbols.intern(v.cc)) + ":" +
+                return "B:" + std::to_string(Utility::hash_symbol(v.fn_slot)) + ":" +
+                       std::to_string(Utility::hash_symbol(v.cc)) + ":" +
                        std::to_string(shapes.intern(v.args)) + ":" +
                        std::to_string(shapes.intern(v.ret));
             },
@@ -238,7 +237,7 @@ inline std::string ast_value_key(
                 std::string k = "T:" + std::to_string(v.size) + ":" + std::to_string(v.align) + ":" +
                                 std::to_string(v.fields.size()) + ":";
                 for (const auto& f : v.fields) {
-                    k += std::to_string(symbols.intern(f.name)) + "@" + std::to_string(f.offset) + ":" +
+                    k += std::to_string(Utility::hash_symbol(f.name)) + "@" + std::to_string(f.offset) + ":" +
                          std::to_string(f.mutability) + "=" + std::to_string(struct_field_id_fn(f.value)) + ",";
                 }
                 return k;

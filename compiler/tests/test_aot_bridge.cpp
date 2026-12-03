@@ -13,8 +13,8 @@ static Value push_raw8(LangRtCtx* ctx, uint64_t v) {
 }
 
 static Value push_sym(LangRtCtx* ctx, const char* s, uint64_t len) {
-    uint32_t id = lang_rt_intern_sym(ctx, s, len);
-    uint64_t off = lang_rt_scratch_push(ctx, &id, 4, 4);
+    uint64_t id = lang_rt_intern_sym(ctx, s, len);
+    uint64_t off = lang_rt_scratch_push(ctx, &id, 8, 8);
     return Value{lang_rt_shape_symbol(ctx), off};
 }
 

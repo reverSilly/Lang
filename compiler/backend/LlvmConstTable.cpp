@@ -339,7 +339,7 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                     llvm::Value* str_ptr = emit_bytes_global(
                         reinterpret_cast<const uint8_t*>(sp.name.data()), sp.name.size(), ".sym");
                     llvm::Value* sym_id = builder_.CreateCall(
-                        rt_fn("lang_rt_intern_sym", i32_ty_, {ptr_ty_, ptr_ty_, i64_ty_}),
+                        rt_fn("lang_rt_intern_sym", i64_ty_, {ptr_ty_, ptr_ty_, i64_ty_}),
                         {rt_ctx_arg(), str_ptr, llvm::ConstantInt::get(i64_ty_, sp.name.size())});
                     builder_.CreateStore(sym_id, data_slot_ptr(e.data_off));
                     store_shape(e.id, get_sym_sh());
@@ -447,6 +447,9 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                         field_args.push_back(ShapeStructFieldArg{f.name, f.offset, f.mutability, child_sh});
                     }
                     store_shape(e.id, emit_make_shape_struct(sp.size, sp.align, field_args, "st"));
+                },
+                [&](const ConstRuntimeShapeSpec& sp) {
+                    store_shape(e.id, lower_shape(sp.shape));
                 },
                 [&](const ConstStaticFrameShapeSpec& sp) {
                     llvm::Value* base_sh = lower_shape(sp.shape);

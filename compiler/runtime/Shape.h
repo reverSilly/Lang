@@ -78,9 +78,9 @@ public:
     // Bootstrapped builtin transparent Shapes
     uint64_t field_map_shape = 0;   // 24B/8
     uint64_t shape_meta = 0;        // 40B/8
-    uint64_t symbol_shape = 0;      // 4B/4
+    uint64_t symbol_shape = 0;      // 8B/8
     uint64_t pointer_shape = 0;     // 24B/8
-    uint64_t field_entry_shape = 0; // { sym: Symbol @0, state: 1B @4, ptr: Pointer @8 } (32B/8)
+    uint64_t field_entry_shape = 0; // { sym: Symbol @0, state: 1B @8, ptr: Pointer @16 } (40B/8)
     uint64_t prototype_shape = 0;   // 8B/8
     uint64_t handle_shape = 0;      // 8B/8
 

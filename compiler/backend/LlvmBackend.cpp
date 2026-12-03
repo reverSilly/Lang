@@ -208,9 +208,9 @@ llvm::Type* HybridLowerer::scalar_ty_for_builtin_shape(int32_t shape_id) const {
     switch (shape_id) {
         case Analysis::SH_RAW1:      return i8_ty_;
         case Analysis::SH_RAW2:      return i16_ty_;
-        case Analysis::SH_RAW4:
-        case Analysis::SH_SYMBOL:    return i32_ty_;
+        case Analysis::SH_RAW4:      return i32_ty_;
         case Analysis::SH_RAW8:
+        case Analysis::SH_SYMBOL:
         case Analysis::SH_PROTOTYPE:
         case Analysis::SH_HANDLE:    return i64_ty_;
         default:                     return nullptr;
@@ -356,7 +356,7 @@ llvm::Value* HybridLowerer::emit_runtime_shape_addr(int32_t shape_id) {
         if (!sh) {
             throw std::runtime_error("LlvmBackend: unknown ShapeId " + std::to_string(shape_id));
         }
-        cid = register_const_entry(0, 0, 1, false, nullptr, ConstStaticFrameShapeSpec{*sh});
+        cid = register_const_entry(0, 0, 1, false, nullptr, ConstRuntimeShapeSpec{*sh});
         runtime_shape_cid_cache_.emplace(shape_id, cid);
     }
     llvm::Value* sh_ptr = builder_.CreateInBoundsGEP(

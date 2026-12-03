@@ -136,6 +136,7 @@ private:
     struct ConstFfiBindPtrSpec { std::string fn_slot, cc; Ast::AstShape args, ret; };
     struct ConstStructFieldRef { std::string name; uint64_t offset = 0; uint8_t mutability = 0; uint32_t child_id = 0; };
     struct ConstStructSpec { uint64_t size = 0; uint64_t align = 1; std::vector<ConstStructFieldRef> fields; };
+    struct ConstRuntimeShapeSpec { Ast::AstShape shape; };
     struct ConstStaticFrameShapeSpec { Ast::AstShape shape; };
 
     using ConstSpec = std::variant<
@@ -147,6 +148,7 @@ private:
         ConstFfiExternSpec,
         ConstFfiBindPtrSpec,
         ConstStructSpec,
+        ConstRuntimeShapeSpec,
         ConstStaticFrameShapeSpec>;
 
     struct ConstEntry {

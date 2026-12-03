@@ -29,18 +29,18 @@ void ConstructingFrame::sync_live_shape() {
         const FrameSlot* s = s_ptr.get();
         uint64_t delta = s->data_addr() - base; // wrapping mod 2^64
         live_entries_.push_back(FieldEntry{
-            s->is_bound ? s->bound_sym : 0u,
+            s->is_bound ? s->bound_sym : 0ULL,
             static_cast<uint8_t>(s->state),
-            {0, 0, 0},
+            {},
             PointerLayout{delta, s->shape_addr, s->mutability},
         });
     }
     if (active_child) {
         uint64_t child_delta = active_child->frame_addr() - base;
         live_entries_.push_back(FieldEntry{
-            0u, // anonymous active child frame slot
+            0ULL, // anonymous active child frame slot
             static_cast<uint8_t>(SlotState::Live),
-            {0, 0, 0},
+            {},
             PointerLayout{child_delta, reinterpret_cast<uint64_t>(&active_child->live_shape), 1},
         });
     }

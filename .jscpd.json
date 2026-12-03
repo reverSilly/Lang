@@ -9,7 +9,7 @@
     "**/build*/**"
   ],
   "ignorePattern": [
-    "(?s)/\\* jscpd:ignore-start \\*/.*?/\\* jscpd:ignore-end \\*/"
+    "/\\* jscpd:ignore-start \\*/[\\s\\S]*?/\\* jscpd:ignore-end \\*/"
   ],
   "reporters": ["console"],
   "exitCode": 1,

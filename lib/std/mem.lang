@@ -24,12 +24,7 @@ p_add8 := #block(^( width := $#parent(#this).W8 ; lhs := a ; rhs := b ; #break(#
 p_sub8 := #block(^( width := $#parent(#this).W8 ; lhs := a ; rhs := b ; #break(#evaluate($#parent(#this).c_int.sub_int)) ), $.F) ;
 p_lt8  := #block(^( signed := $#parent(#this).F ; width := $#parent(#this).W8 ; lhs := a ; rhs := b ; #break(#evaluate($#parent(#this).c_int.lt_int)) ), $.F) ;
 p_eq8  := #block(^( width := $#parent(#this).W8 ; lhs := a ; rhs := b ; #break(#evaluate($#parent(#this).c_int.eq_bytes)) ), $.F) ;
-p_eq4  := #block(^( width := $#parent(#this).W4 ; lhs := a ; rhs := b ; #break(#evaluate($#parent(#this).c_int.eq_bytes)) ), $.F) ;
 p_eq1  := #block(^( width := $#parent(#this).W1 ; lhs := a ; rhs := b ; #break(#evaluate($#parent(#this).c_int.eq_bytes)) ), $.F) ;
-
-! Deterministic 4-byte 0 for checking FieldEntry.sym.__raw == 0 !
-p_trunc_8_4 := #block(^( from := $#parent(#this).W8 ; to := $#parent(#this).W4 ; src := x ; #break(#evaluate($#parent(#this).c_int.trunc_int)) ), $.F) ;
-u32_zero := #block(^( x := $#parent(#this).Z ; #break(#evaluate($#parent(#this).p_trunc_8_4)) ), $.F) ;
 
 ! Shared pure stageable environment captured by exported mem closures !
 mem_ops := {
@@ -37,7 +32,6 @@ mem_ops := {
     T         := $#parent(#this).T ;
     Z         := $#parent(#this).Z ;
     ONE       := $#parent(#this).ONE ;
-    u32_zero  := $#parent(#this).u32_zero ;
     fm_count  := $#parent(#this).c_fm.count ;
     fm_at     := $#parent(#this).c_fm.at ;
     fm_ptr_sh := $#parent(#this).c_fm.ptr_shape ;
@@ -45,7 +39,6 @@ mem_ops := {
     sub8      := $#parent(#this).p_sub8 ;
     lt8       := $#parent(#this).p_lt8 ;
     eq8       := $#parent(#this).p_eq8 ;
-    eq4       := $#parent(#this).p_eq4 ;
     eq1       := $#parent(#this).p_eq1
 } ;
 
@@ -230,8 +223,8 @@ fn_destroy := {
                     ), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
                     #bind(is_anon, #allocate_val(#deref(#block(^(
                         #bind(a, #allocate_val(#deref(#field(#field(#field(#parent(#this), fe), sym), __raw)), #deref(#field(#parent(#this), __F)))) ;
-                        #bind(b, #allocate_val(#deref(#field(#field(#parent(#this), __fn_env), u32_zero)), #deref(#field(#parent(#this), __F)))) ;
-                        #break(#evaluate(#deref(#field(#field(#parent(#this), __fn_env), eq4))))
+                        #bind(b, #allocate_val(#deref(#field(#field(#parent(#this), __fn_env), Z)), #deref(#field(#parent(#this), __F)))) ;
+                        #break(#evaluate(#deref(#field(#field(#parent(#this), __fn_env), eq8))))
                     ), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
                     #branch(#deref(#field(#this, is_live)), ^(
                         #branch(#deref(#field(#this, is_anon)), ^( {} ), ^(
@@ -491,7 +484,6 @@ cleanup_env := {
     T         := $.T ;
     Z         := $.Z ;
     ONE       := $.ONE ;
-    u32_zero  := $.u32_zero ;
     fm_count  := $#parent(#this).c_fm.count ;
     fm_at     := $#parent(#this).c_fm.at ;
     fm_ptr_sh := $#parent(#this).c_fm.ptr_shape ;
@@ -499,7 +491,6 @@ cleanup_env := {
     sub8      := $#parent(#this).p_sub8 ;
     lt8       := $#parent(#this).p_lt8 ;
     eq8       := $#parent(#this).p_eq8 ;
-    eq4       := $#parent(#this).p_eq4 ;
     eq1       := $#parent(#this).p_eq1 ;
     drop      := $#parent(#this).fn_drop
 } ;
@@ -561,8 +552,8 @@ fn_cleanup_unbound := {
                     ), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
                     #bind(is_anon, #allocate_val(#deref(#block(^(
                         #bind(a, #allocate_val(#deref(#field(#field(#field(#parent(#this), fe), sym), __raw)), #deref(#field(#parent(#this), __F)))) ;
-                        #bind(b, #allocate_val(#deref(#field(#field(#parent(#this), __fn_env), u32_zero)), #deref(#field(#parent(#this), __F)))) ;
-                        #break(#evaluate(#deref(#field(#field(#parent(#this), __fn_env), eq4))))
+                        #bind(b, #allocate_val(#deref(#field(#field(#parent(#this), __fn_env), Z)), #deref(#field(#parent(#this), __F)))) ;
+                        #break(#evaluate(#deref(#field(#field(#parent(#this), __fn_env), eq8))))
                     ), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
                     #branch(#deref(#field(#this, is_live)), ^(
                         #branch(#deref(#field(#this, is_anon)), ^(

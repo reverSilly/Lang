@@ -19,16 +19,13 @@ raii_mem   := #block($.raii_mem_p, $.F) ;
 
 ! 2. Build pure stageable `raii_ops` table (zero host NativeProto) !
 p_r_lt8 := #block(^( signed := $#parent(#this).F ; width := $#parent(#this).W8 ; lhs := a ; rhs := b ; #break(#evaluate($#parent(#this).caps.intrinsics.lt_int)) ), $.F) ;
-p_r_eq4 := #block(^( width := $#parent(#this).W4 ; lhs := a ; rhs := b ; #break(#evaluate($#parent(#this).caps.intrinsics.eq_bytes)) ), $.F) ;
-p_r_tr  := #block(^( from := $#parent(#this).W8 ; to := $#parent(#this).W4 ; src := x ; #break(#evaluate($#parent(#this).caps.intrinsics.trunc_int)) ), $.F) ;
-r_u32_0 := #block(^( x := $#parent(#this).Z ; #break(#evaluate($#parent(#this).p_r_tr)) ), $.F) ;
+
 
 raii_ops := {
     F               := $#parent(#this).F ;
     T               := $#parent(#this).T ;
     Z               := $#parent(#this).Z ;
     ONE             := $#parent(#this).ONE ;
-    u32_zero        := $#parent(#this).r_u32_0 ;
     pointer_shape   := $#parent(#this).c_con.pointer_shape ;
     fm_count        := $#parent(#this).caps.field_map.count ;
     fm_at           := $#parent(#this).caps.field_map.at ;
@@ -36,7 +33,6 @@ raii_ops := {
     add8            := $#parent(#this).p_add_i64 ;
     lt8             := $#parent(#this).p_r_lt8 ;
     eq8             := $#parent(#this).p_eq_i64 ;
-    eq4             := $#parent(#this).p_r_eq4 ;
     eq1             := $#parent(#this).p_eq_raw1 ;
     is_pod          := $#parent(#this).raii_mem.is_pod ;
     move_into       := $#parent(#this).raii_mem.move_into ;
@@ -108,8 +104,8 @@ fn_is_unbound_child := {
                     ), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
                     #bind(is_anon, #allocate_val(#deref(#block(^(
                         #bind(a, #allocate_val(#deref(#field(#field(#field(#parent(#this), fe), sym), __raw)), #deref(#field(#parent(#this), __F)))) ;
-                        #bind(b, #allocate_val(#deref(#field(#field(#parent(#this), __fn_env), u32_zero)), #deref(#field(#parent(#this), __F)))) ;
-                        #break(#evaluate(#deref(#field(#field(#parent(#this), __fn_env), eq4))))
+                        #bind(b, #allocate_val(#deref(#field(#field(#parent(#this), __fn_env), Z)), #deref(#field(#parent(#this), __F)))) ;
+                        #break(#evaluate(#deref(#field(#field(#parent(#this), __fn_env), eq8))))
                     ), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
                     #branch(#deref(#field(#this, is_live)), ^(
                         #branch(#deref(#field(#this, is_anon)), ^(

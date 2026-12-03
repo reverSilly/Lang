@@ -38,7 +38,7 @@ uint64_t lang_rt_shape_pointer(LangRtCtx* ctx);
 uint64_t lang_rt_shape_proto(LangRtCtx* ctx);
 uint64_t lang_rt_shape_meta(LangRtCtx* ctx);
 
-uint32_t lang_rt_intern_sym(LangRtCtx* ctx, const char* name, uint64_t len);
+uint64_t lang_rt_intern_sym(LangRtCtx* ctx, const char* name, uint64_t len);
 uint64_t lang_rt_make_shape_struct(
     LangRtCtx* ctx,
     uint64_t size,

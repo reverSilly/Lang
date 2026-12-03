@@ -32,7 +32,7 @@ const HybridLowerer::StaticFrameLayout& HybridLowerer::get_or_create_static_fram
         StaticSlotLayout sl;
         sl.sym_id = sym_id;
         sl.shape_id = shape_id;
-        sl.name = std::string(analysis_.index->symbols().name(static_cast<uint32_t>(sym_id)));
+        sl.name = std::string(analysis_.index->sym_name(sym_id));
         sl.size = sh->size;
         sl.align = sh->align ? sh->align : 1;
         sl.mutability = 1;
