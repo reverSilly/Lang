@@ -15,6 +15,10 @@ static void test_symbol_pool() {
     SymbolId b1 = pool.intern("beta");
     SymbolId a2 = pool.intern("alpha");
     assert(a1 == a2);
+    // Deterministic 64-bit content hash: independent pools agree on SymbolId
+    SymbolPool pool2;
+    assert(pool2.intern("alpha") == a1);
+    assert(pool2.intern("beta") == b1);
     assert(a1 != b1);
     assert(pool.name(a1) == "alpha");
     assert(pool.name(b1) == "beta");
@@ -64,7 +68,7 @@ static void test_shape_bootstrap_and_interning() {
     assert(ptr_shape->size == sizeof(PointerLayout)); // 24B
 
     const auto* fe_shape = reinterpret_cast<const ShapeLayout*>(s.field_entry_shape);
-    assert(fe_shape->size == sizeof(FieldEntry)); // 32B (sym @0, state @4, ptr @8)
+    assert(fe_shape->size == sizeof(FieldEntry)); // 40B (sym @0, state @8, ptr @16)
     assert(fe_shape->fields.count == 3);
 
     uint64_t leaf4_a = s.intern_leaf(4, 4);

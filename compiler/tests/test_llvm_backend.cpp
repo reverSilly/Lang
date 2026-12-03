@@ -751,6 +751,11 @@ static void test_phase_b_unified_static_frame_abi() {
     std::string ft_ir(reinterpret_cast<const char*>(ft_res.bytes.data()), ft_res.bytes.size());
     assert(ft_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(ft_ir.find("@lang_sf_proto_") != std::string::npos);
+    // Regression test for ADR-0003 PR 1 (LlvmBackend.cpp emit_runtime_shape_addr):
+    // Closed static-frame fallthrough struct shape must be interned via ShapeArena
+    // (@lang_rt_make_shape_struct), NOT allocated as an un-interned @lang_rt_make_sf_shape.
+    assert(ft_ir.find("@lang_rt_make_shape_struct") != std::string::npos);
+    assert(ft_ir.find("@lang_rt_make_sf_shape") == std::string::npos);
 }
 
 int main() {

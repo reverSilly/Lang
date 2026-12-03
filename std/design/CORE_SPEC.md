@@ -35,7 +35,7 @@
 
 ### 2.3 跨阶段边界（`reify_ast_value` / `intern_ast_value`）
 - **三类 Arena 驻留物同构跨阶段**：
-  - `Symbol`（4B）→ `SymbolVal` → 目标 `SymbolPool` 重新驻留。
+  - `Symbol`（8B，确定性 64 位内容哈希）→ `SymbolVal` → 目标 `SymbolPool` 重新驻留。
   - `Prototype`（8B，`AstProto`/`IntrinsicProto`/`FfiProto`/`FfiBindPtrProto`）→ 对应 `AstValue` → 目标 `PrototypeArena` 重新驻留。
   - `Pointer(Shape)`（24B，满足 `shape_ptr == shape_meta && mutability == 0 && ShapeArena::owns(addr)`）→ 递归 `reify_shape` 展开为 `ShapeVal`（完整保留各字段 `mutability`）→ 目标端自底向上 `intern_ast_shape` 进目标 `ShapeArena`，还原为只读 `Pointer(Shape)`；`StructVal` 同理保留字段 `mutability`。
 - **严格拒绝嵌入 Standalone AST**：栈/帧 `Pointer`、解引用后的 40B `ShapeLayout` 值、`Handle`、`NativeProto`、`BoundFfiProto`。
@@ -48,12 +48,12 @@
 ### 3.1 零 Header 存储与自描述透明布局
 所有 `Value` 与 `FrameSlot::storage` 均无 Header，按字段对齐紧致排布。内置透明布局定长不变量：
 - **`PointerLayout`（24B / align 8）**：`{ addr: raw8 @0, shape_ptr: raw8 @8, mutability: raw1 @16, __ptr_tag: {} }`（7B padding）。
-- **`FieldEntry`（32B / align 8）**：`{ sym: Symbol(4B) @0, state: raw1 @4, ptr: PointerLayout(24B) @8 }`。
+- **`FieldEntry`（40B / align 8）**：`{ sym: Symbol(8B) @0, state: raw1 @8, ptr: PointerLayout(24B) @16 }`。
 - **`FieldMapInline`（24B / align 8）**：`{ entries_ptr: raw8, count: raw4, bucket_mask: raw4, buckets_ptr: raw8, __field_map_tag: {} }`。
   - **两层设计**：`entries` 数组保存全部现有槽（`Uninitialized` 与 `Live`，以及开放帧中 `sym == 0` 的未绑定槽与末尾 `active_child` 匿名槽）；开地址哈希表 `buckets`（`count > 8` 时启用）索引**全部已绑定槽（`sym != 0`，含 `Uninitialized`）**。
 - **`ShapeLayout`（40B / align 8）**：`{ size: raw8 @0, align: raw8 @8, fields: FieldMapInline(24B) @16, __shape_tag: {} }`。
   - 语言层面统一以驻留只读 **`Pointer(Shape)`** 传递，`s1.addr == s2.addr` 即 O(1) 结构判等；访问元数据走普通 `#field`（如 `s.size`、`s.align`、`s.fields`）。
-- **其他内置形状**：`unit_shape`（0B/1）、`raw1/2/4/8_shape`、`symbol_shape`（4B/4，`{ __raw, __sym_tag }`）、`prototype_shape`（8B/8，`{ __raw, __proto_tag }`）、`handle_shape`（8B/8，`{ __raw, __handle_tag }`）。
+- **其他内置形状**：`unit_shape`（0B/1）、`raw1/2/4/8_shape`、`symbol_shape`（8B/8，`{ __raw, __sym_tag }`）、`prototype_shape`（8B/8，`{ __raw, __proto_tag }`）、`handle_shape`（8B/8，`{ __raw, __handle_tag }`）。
 
 ### 3.2 两态槽生命周期（无 `Empty` 僵尸态）
 槽仅存在两种状态：`SlotState::Uninitialized (0)` 与 `SlotState::Live (1)`，或**不存在**。

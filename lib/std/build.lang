@@ -52,12 +52,12 @@ c_int := $.caps.intrinsics ;
 c_con := $.caps.constants ;
 W4    := $(($.c_con.raw4_shape).size) ;
 W8    := $(($.c_con.raw8_shape).size) ;
-p_eq4 := #block(^( width := $.W4 ; lhs := a ; rhs := b ; #break(#evaluate($.c_int.eq_bytes)) ), $.F) ;
+p_eq8 := #block(^( width := $.W8 ; lhs := a ; rhs := b ; #break(#evaluate($.c_int.eq_bytes)) ), $.F) ;
 
 sym_exec := executable ;
 sym_win  := windows ;
-is_exec  := #block(^( a := $.art.kind.__raw ; b := $.sym_exec.__raw ; #break(#evaluate($.p_eq4)) ), $.F) ;
-is_win   := #block(^( a := $.art.target.os.__raw ; b := $.sym_win.__raw ; #break(#evaluate($.p_eq4)) ), $.F) ;
+is_exec  := #block(^( a := $.art.kind.__raw ; b := $.sym_exec.__raw ; #break(#evaluate($.p_eq8)) ), $.F) ;
+is_win   := #block(^( a := $.art.target.os.__raw ; b := $.sym_win.__raw ; #break(#evaluate($.p_eq8)) ), $.F) ;
 
 #branch($.is_exec, ^(
     #branch($.is_win, ^( ok ), ^(

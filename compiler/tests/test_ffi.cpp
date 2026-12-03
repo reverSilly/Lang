@@ -129,9 +129,9 @@ static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
     // Manually packed struct (non-C-ABI offsets: 1B @0 + 4B @1, size=5) -> rejected eagerly by extern_symbol!
     uint64_t bad_packed_shape = rt.shapes.intern_struct(
         {
-            FieldEntry{rt.symbols.intern("a"), static_cast<uint8_t>(SlotState::Live), {0, 0, 0},
+            FieldEntry{rt.symbols.intern("a"), static_cast<uint8_t>(SlotState::Live), {},
                        PointerLayout{0, rt.shapes.raw1_shape, 0}},
-            FieldEntry{rt.symbols.intern("b"), static_cast<uint8_t>(SlotState::Live), {0, 0, 0},
+            FieldEntry{rt.symbols.intern("b"), static_cast<uint8_t>(SlotState::Live), {},
                        PointerLayout{1, rt.shapes.raw4_shape, 0}},
         },
         5, 1);
