@@ -27,7 +27,7 @@ nested_gp := {
     outer_v := 99 ;
     mid := {
         inner := {
-            #break($#parent(#parent(#this)).outer_v)
+            #break($#deref(#field(#deref(#field(#this, __parent)), __parent)).outer_v)
         } ;
         #break($.inner)
     } ;

@@ -46,8 +46,8 @@ cond := $.x_mut == 25 ; #evaluate($.assert_true) ; #drop(.cond) ;
 ! Non-POD move-assign from fresh factory call (unbound slot -> move_into) !
 r_init := $.make_res (1, .log) ;
 holder := #block(^(
-    f := #allocate_val(#deref(#parent(#this).r_init), $#parent(#this).T)
-), $.T) ;
+    f := #allocate_val(#deref(#deref(#field(#this, __parent)).r_init), $#deref(#field(#this, __parent)).T)
+ ; #drop(#field(#this, __parent))), $.T, __parent, #this, $.T) ;
 #drop(.r_init) ;
 
 .holder.f = $.make_res (2, .log) ;
