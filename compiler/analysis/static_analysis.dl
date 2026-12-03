@@ -1343,3 +1343,40 @@ frame_static_parent(child_f, parent_f) :-
     static_frame(child_f),
     frame_parent(child_f, parent_f),
     frame_parent_count(child_f, 1).
+
+// 11. Static-frame sret return shapes (single source of truth for LlvmBackend)
+.decl proto_sret_shape_count(f: number, p: number, c: number)
+proto_sret_shape_count(f, p, c) :-
+    static_frame(f), proto_runs_in(p, f), is_ast_proto(p),
+    c = count : { proto_result_shape(p, f, _) }.
+
+.decl proto_sret_shape(f: number, p: number, sh: number)
+.output proto_sret_shape
+proto_sret_shape(f, p, sh) :-
+    static_frame(f), proto_runs_in(p, f), is_ast_proto(p),
+    !proto_result_unknown_shape(p, f),
+    proto_sret_shape_count(f, p, 1),
+    proto_result_shape(p, f, sh),
+    sh != SH_POINTER.
+proto_sret_shape(f, p, SH_UNIT) :-
+    static_frame(f), proto_runs_in(p, f), is_ast_proto(p),
+    !proto_result_unknown_shape(p, f),
+    proto_sret_shape_count(f, p, 0).
+
+.decl frame_break_shape_count(f: number, c: number)
+frame_break_shape_count(f, c) :-
+    static_frame(f),
+    c = count : { frame_break_shape(f, _) }.
+
+.decl frame_break_sret_shape(f: number, sh: number)
+.output frame_break_sret_shape
+frame_break_sret_shape(f, sh) :-
+    static_frame(f),
+    !frame_break_unknown_shape(f),
+    frame_break_shape_count(f, 1),
+    frame_break_shape(f, sh),
+    sh != SH_POINTER.
+frame_break_sret_shape(f, SH_UNIT) :-
+    static_frame(f),
+    !frame_break_unknown_shape(f),
+    frame_break_shape_count(f, 0).
