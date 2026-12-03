@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../ast/Ast.h"
+#include "../opt/AstInline.h"
 
 #include <cstdint>
 #include <string>
@@ -17,6 +18,7 @@ struct LlvmEmitOptions {
     LlvmEmitKind kind = LlvmEmitKind::Object;
     std::string target_triple; // Empty means host default target triple.
     uint8_t opt_level = 0;     // 0, 1, 2, or 3.
+    Opt::InlineOptions inline_opts{};
 };
 
 struct LlvmEmitResult {

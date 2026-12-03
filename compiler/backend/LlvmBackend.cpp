@@ -1230,8 +1230,12 @@ LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast, const LlvmEmitOptions& opts) {
     set_module_triple_compat(mod, triple);
     mod.setDataLayout(tm->createDataLayout());
 
+    Ast::ExprPtr lowered_ast = opts.inline_opts.enabled
+        ? Opt::inline_small_protos(ast, opts.inline_opts).root
+        : ast;
+
     Detail::HybridLowerer lowerer(ctx, mod);
-    lowerer.emit_entry(ast);
+    lowerer.emit_entry(lowered_ast);
 
     std::string verify_err;
     llvm::raw_string_ostream verify_os(verify_err);
