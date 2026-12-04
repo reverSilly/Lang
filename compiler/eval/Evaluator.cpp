@@ -1041,11 +1041,10 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
             co_return EvalOutcome{rt.make_pointer(fptr), false};
         }
         case K::Shape: {
-            const Runtime::ShapeLayout* s = args[0].shape();
-            if (!s) throw std::runtime_error("#shape: value has null shape");
-            uint64_t sh_a = args[0].shape_addr;
+            Runtime::PointerLayout out{};
+            lang_bc_make_shape_ptr(args[0].shape_addr, rt.shapes.shape_meta, &out);
             rt.reset(m);
-            co_return EvalOutcome{rt.make_pointer(Runtime::PointerLayout{sh_a, rt.shapes.shape_meta, 0}), false};
+            co_return EvalOutcome{rt.make_pointer(out), false};
         }
 
         case K::Branch: {

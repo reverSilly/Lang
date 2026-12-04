@@ -2,6 +2,7 @@
 
 #include "../eval/CliArgs.h"
 #include "../eval/Evaluator.h"
+#include "PureOps.h"
 #include "Runtime.h"
 
 #include <cstdlib>
@@ -293,10 +294,9 @@ Value lang_rt_field(LangRtCtx* ctx, Value ptr_val, Value sym_val) {
 }
 
 Value lang_rt_shape(LangRtCtx* ctx, Value val) {
-    if (val.shape_addr == 0) {
-        fatal_error("#shape: value has null shape");
-    }
-    return ctx->rt.make_pointer(PointerLayout{val.shape_addr, ctx->rt.shapes.shape_meta, 0});
+    PointerLayout out{};
+    aot_try([&] { lang_bc_make_shape_ptr(val.shape_addr, ctx->rt.shapes.shape_meta, &out); });
+    return ctx->rt.make_pointer(out);
 }
 
 Value lang_rt_alloc(LangRtCtx* ctx, Value shape_ptr_val, uint8_t is_mut) {
