@@ -293,6 +293,17 @@ const AnalysisResult::StaticFallthroughPlan* AnalysisResult::frame_fallthrough_p
     return (it != frame_fallthrough_plans.end() && it->second.valid) ? &it->second : nullptr;
 }
 
+std::optional<int32_t> AnalysisResult::frame_eval_shape(int32_t block_expr_id) const {
+    auto it = frame_eval_shapes.find(block_expr_id);
+    return (it != frame_eval_shapes.end()) ? std::optional<int32_t>(it->second) : std::nullopt;
+}
+
+std::span<const AnalysisResult::StaticAnonSlot> AnalysisResult::frame_anon_slots(int32_t frame_id) const {
+    auto it = frame_anon_slots_map.find(frame_id);
+    if (it == frame_anon_slots_map.end()) return {};
+    return it->second;
+}
+
 std::optional<int32_t> AnalysisResult::monomorphic_eval_proto(const Ast::Expr* eval_expr) const {
     return lookup_by_expr(index, monomorphic_evals, eval_expr);
 }
@@ -491,23 +502,49 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
         }
     }
 
-    // Build deterministic fallthrough closure plans for static frames that may fall through.
-    std::vector<int32_t> invalid_ft_frames;
-    for (int32_t fid : res.static_frames) {
-        if (res.frame_always_breaks.contains(fid)) continue;
+    std::vector<int32_t> all_block_frames;
+    for (auto& t : *rel("is_block_frame")) {
+        souffle::RamSigned f = 0; t >> f;
+        all_block_frames.push_back(static_cast<int32_t>(f));
+    }
+    std::unordered_map<int32_t, std::unordered_map<int32_t, int32_t>> all_frame_slot_shapes;
+    for (auto& t : *rel("frame_slot_unique_shape")) {
+        souffle::RamSigned f = 0, s = 0, sh = 0; t >> f >> s >> sh;
+        all_frame_slot_shapes[static_cast<int32_t>(f)].emplace(static_cast<int32_t>(s), static_cast<int32_t>(sh));
+    }
+    std::unordered_set<int32_t> frames_with_break;
+    for (auto& t : *rel("frame_has_break")) {
+        souffle::RamSigned f = 0; t >> f;
+        frames_with_break.insert(static_cast<int32_t>(f));
+    }
+    std::unordered_map<int32_t, int32_t> frame_break_unique_shapes;
+    for (auto& t : *rel("frame_break_unique_shape")) {
+        souffle::RamSigned f = 0, sh = 0; t >> f >> sh;
+        frame_break_unique_shapes.emplace(static_cast<int32_t>(f), static_cast<int32_t>(sh));
+    }
+    std::unordered_map<int32_t, std::vector<std::pair<int32_t, int32_t>>> raw_anon_slot_exprs;
+    for (auto& t : *rel("frame_anon_slot_expr")) {
+        souffle::RamSigned f = 0, e = 0, k = 0; t >> f >> e >> k;
+        raw_anon_slot_exprs[static_cast<int32_t>(f)].emplace_back(static_cast<int32_t>(e), static_cast<int32_t>(k));
+    }
+
+    // Build deterministic fallthrough closure plans & frame_eval_shapes for ALL block frames (static and dynamic).
+    for (int32_t fid : all_block_frames) {
+        if (res.frame_always_breaks.contains(fid)) {
+            if (auto bit = frame_break_unique_shapes.find(fid); bit != frame_break_unique_shapes.end()) {
+                res.frame_eval_shapes.emplace(fid, bit->second);
+            }
+            continue;
+        }
         auto mbit = res.monomorphic_blocks.find(fid);
         const Ast::Expr* body_root = (mbit != res.monomorphic_blocks.end())
             ? res.index->proto_root(mbit->second)
             : nullptr;
-        if (!body_root) {
-            invalid_ft_frames.push_back(fid);
-            continue;
-        }
+        if (!body_root) continue;
 
-        std::unordered_map<int32_t, int32_t> slot_shapes;
-        if (auto sit = res.frame_static_slots.find(fid); sit != res.frame_static_slots.end()) {
-            for (auto [s, sh] : sit->second) slot_shapes.emplace(s, sh);
-        }
+        const auto* slot_shapes_ptr = all_frame_slot_shapes.contains(fid)
+            ? &all_frame_slot_shapes.at(fid)
+            : nullptr;
 
         struct LiveBind { int32_t sym_id; int32_t shape_id; uint8_t mut; };
         std::vector<LiveBind> live_binds;
@@ -521,9 +558,9 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
                 for (size_t i = 2; i + 2 < blk_b->args.size(); i += 3) {
                     auto sym_id = lookup_by_expr(res.index, res.expr_const_syms, blk_b->args[i].get());
                     auto mut = lookup_by_expr(res.index, res.expr_const_raw1s, blk_b->args[i + 2].get());
-                    if (!sym_id || !mut) { ok = false; break; }
-                    auto shit = slot_shapes.find(*sym_id);
-                    if (shit == slot_shapes.end()) { ok = false; break; }
+                    if (!sym_id || !mut || !slot_shapes_ptr) { ok = false; break; }
+                    auto shit = slot_shapes_ptr->find(*sym_id);
+                    if (shit == slot_shapes_ptr->end()) { ok = false; break; }
                     for (const auto& lb : live_binds) {
                         if (lb.sym_id == *sym_id) { ok = false; break; }
                     }
@@ -548,12 +585,15 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
                 self(self, b->args[0].get());
                 self(self, b->args[1].get());
                 auto sym_id = lookup_by_expr(res.index, res.expr_const_syms, b->args[0].get());
-                if (!sym_id) { ok = false; return; }
-                auto shit = slot_shapes.find(*sym_id);
-                if (shit == slot_shapes.end()) { ok = false; return; }
-                const auto* alloc_b = std::get_if<Ast::BuiltinExpr>(&b->args[1]->node);
-                if (!alloc_b || (alloc_b->kind != K::AllocateVal && alloc_b->kind != K::Allocate)) { ok = false; return; }
-                auto mut = lookup_by_expr(res.index, res.expr_const_raw1s, alloc_b->args[1].get());
+                if (!sym_id || !slot_shapes_ptr) { ok = false; return; }
+                auto shit = slot_shapes_ptr->find(*sym_id);
+                if (shit == slot_shapes_ptr->end()) { ok = false; return; }
+                const auto* rhs_b = std::get_if<Ast::BuiltinExpr>(&b->args[1]->node);
+                if (!rhs_b || (rhs_b->kind != K::AllocateVal && rhs_b->kind != K::Allocate && rhs_b->kind != K::Block)) {
+                    ok = false;
+                    return;
+                }
+                auto mut = lookup_by_expr(res.index, res.expr_const_raw1s, rhs_b->args[1].get());
                 if (!mut) { ok = false; return; }
                 for (const auto& lb : live_binds) {
                     if (lb.sym_id == *sym_id) { ok = false; return; }
@@ -577,6 +617,8 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
                             visiting_evals.erase(*epid);
                         }
                     }
+                } else {
+                    ok = false;
                 }
                 return;
             }
@@ -584,12 +626,10 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
         };
 
         walk(walk, body_root);
-        if (!ok) {
-            invalid_ft_frames.push_back(fid);
-            continue;
-        }
+        if (!ok) continue;
 
         AnalysisResult::StaticFallthroughPlan plan;
+        Ast::AstShape closed_sh;
         uint64_t cur_off = 0;
         uint64_t max_align = 1;
         for (const auto& lb : live_binds) {
@@ -598,38 +638,86 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
             const uint64_t f_align = sh->align ? sh->align : 1;
             const uint64_t rem = cur_off % f_align;
             if (rem != 0) cur_off += (f_align - rem);
+            std::string fname(res.index->sym_name(lb.sym_id));
             plan.fields.push_back(AnalysisResult::StaticFallthroughField{
                 lb.sym_id,
                 lb.shape_id,
-                std::string(res.index->sym_name(lb.sym_id)),
+                fname,
                 cur_off,
                 sh->size,
                 f_align,
                 lb.mut,
             });
+            closed_sh.fields.push_back(Ast::AstField{std::move(fname), cur_off, *sh, lb.mut});
             cur_off += sh->size;
             if (f_align > max_align) max_align = f_align;
         }
-        if (!ok) {
-            invalid_ft_frames.push_back(fid);
-            continue;
-        }
+        if (!ok) continue;
         const uint64_t rem = cur_off % max_align;
         if (rem != 0) cur_off += (max_align - rem);
         plan.total_size = cur_off;
         plan.total_align = max_align;
+        closed_sh.size = cur_off;
+        closed_sh.align = max_align;
+        plan.closed_shape_id = res.index->shapes_mut().intern(closed_sh);
         plan.valid = true;
+
+        if (!frames_with_break.contains(fid)) {
+            res.frame_eval_shapes.emplace(fid, plan.closed_shape_id);
+        } else if (auto bit = frame_break_unique_shapes.find(fid);
+                   bit != frame_break_unique_shapes.end() && bit->second == plan.closed_shape_id) {
+            res.frame_eval_shapes.emplace(fid, plan.closed_shape_id);
+        }
         res.frame_fallthrough_plans.emplace(fid, std::move(plan));
     }
 
-    while (!invalid_ft_frames.empty()) {
-        int32_t bad = invalid_ft_frames.back();
-        invalid_ft_frames.pop_back();
-        if (res.static_frames.erase(bad) > 0) {
-            if (auto pit = res.frame_static_parents.find(bad); pit != res.frame_static_parents.end()) {
-                invalid_ft_frames.push_back(pit->second);
-            }
+    // Validate open-static frames independently (no transitive parent disqualification!):
+    // 1. Fallthrough-capable static frames must have a valid StaticFallthroughPlan.
+    // 2. Every anonymous slot-producing expr (#block / #allocate / #allocate_val) in a static frame
+    //    must have a statically known ShapeId.
+    std::vector<int32_t> bad_static_frames;
+    for (int32_t fid : res.static_frames) {
+        if (!res.frame_always_breaks.contains(fid) && !res.frame_fallthrough_plan(fid)) {
+            bad_static_frames.push_back(fid);
+            continue;
         }
+        auto ait = raw_anon_slot_exprs.find(fid);
+        if (ait == raw_anon_slot_exprs.end()) continue;
+        std::vector<AnalysisResult::StaticAnonSlot> anon_slots;
+        anon_slots.reserve(ait->second.size());
+        bool anon_ok = true;
+        for (auto [eid, kind_i] : ait->second) {
+            const auto kind = static_cast<Ast::BuiltinKind>(kind_i);
+            std::optional<int32_t> sh_id;
+            if (kind == Ast::BuiltinKind::Block) {
+                sh_id = res.frame_eval_shape(eid);
+            } else if (const Ast::Expr* ex = res.index->expr(eid)) {
+                if (const auto* b = std::get_if<Ast::BuiltinExpr>(&ex->node)) {
+                    if (kind == Ast::BuiltinKind::Allocate && !b->args.empty()) {
+                        sh_id = res.expr_const_shape_val(b->args[0].get());
+                    } else if (kind == Ast::BuiltinKind::AllocateVal && !b->args.empty()) {
+                        sh_id = res.expr_static_shape(b->args[0].get());
+                    }
+                }
+            }
+            if (!sh_id) {
+                anon_ok = false;
+                break;
+            }
+            anon_slots.push_back(AnalysisResult::StaticAnonSlot{eid, *sh_id});
+        }
+        if (!anon_ok) {
+            bad_static_frames.push_back(fid);
+            continue;
+        }
+        std::sort(anon_slots.begin(), anon_slots.end(), [](const auto& a, const auto& b) {
+            return a.expr_id < b.expr_id;
+        });
+        res.frame_anon_slots_map.emplace(fid, std::move(anon_slots));
+    }
+    for (int32_t bad : bad_static_frames) {
+        res.static_frames.erase(bad);
+        res.frame_anon_slots_map.erase(bad);
     }
 
     res.stats.static_frames = res.static_frames.size();
