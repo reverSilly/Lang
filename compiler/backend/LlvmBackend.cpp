@@ -1355,6 +1355,17 @@ LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast, const LlvmEmitOptions& opts) {
         ? Opt::inline_small_protos(ast, opts.inline_opts).root
         : ast;
 
+    if (opts.frame_bytes == 0 || opts.scratch_bytes == 0) {
+        throw std::runtime_error("LlvmBackend: frame_bytes and scratch_bytes must be > 0");
+    }
+    llvm::Type* i64_ty = llvm::Type::getInt64Ty(ctx);
+    new llvm::GlobalVariable(
+        mod, i64_ty, /*isConstant=*/true, llvm::GlobalValue::ExternalLinkage,
+        llvm::ConstantInt::get(i64_ty, opts.frame_bytes), "lang_root_frame_bytes");
+    new llvm::GlobalVariable(
+        mod, i64_ty, /*isConstant=*/true, llvm::GlobalValue::ExternalLinkage,
+        llvm::ConstantInt::get(i64_ty, opts.scratch_bytes), "lang_root_scratch_bytes");
+
     Detail::HybridLowerer lowerer(ctx, mod);
     lowerer.emit_entry(lowered_ast);
 
