@@ -73,7 +73,7 @@
 | | `#shape(val)` | `Pointer(Shape)` | 返回 `val` 驻留在 `ShapeArena` 的只读 `Pointer(Shape)` |
 | **求值与协程 (5)** | `#evaluate(proto)` | `Value` | 在当前 `#this` 就地执行 `proto`（不压新帧） |
 | | `#block(proto, is_mut, [sym, val, mut]...)` | `Pointer` | `2 + 3N` 参数均在父帧求值后压入子帧，按序注入初始绑定槽 `#bind(sym_i, #allocate_val(val_i, mut_i))` 并执行 `proto`；正常结束 `close_and_flatten`（按分配顺序仅保留 `Live` 绑定槽，静默剥离 `Uninitialized` 与未绑定槽，零隐式删除），或捕获 `#break(val)`；退帧后在父帧以 `is_mut` 物化为未绑定 `Live` 匿名槽并返回其 `Pointer` |
-| | `#new(proto)` | `Handle` | 惰性创建隔离帧树的新协程（初始停在 `Suspended`） |
+| | `#new(proto, frame_bytes, scratch_bytes)` | `Handle` | 惰性创建隔离帧树的新协程（初始停在 `Suspended`；`frame_bytes` / `scratch_bytes` 为必选正整数 `raw8`，分别指定子协程 `frame_stack` 与 `scratch_stack` 预留上限） |
 | | `#destroy(handle)` | `raw1` (`1/0`) | 手动提前销毁协程并回收槽位 |
 | | `#coro_root_frame(handle)` | `Pointer` | 返回目标协程根帧指针（为未来 stdlib mark-sweep GC 遍历保留的反射原语） |
 | **槽状态机 (5)** | `#allocate(shape_ptr, is_mut)` | `Pointer` | 分配未初始化匿名槽（`shape_ptr` 须为 `ShapeArena` 中的 `Pointer(Shape)`） |
@@ -119,5 +119,5 @@
 
 ## 6. CLI 与独立打包可执行契约（`main.cpp`、`stub_main.cpp`）
 
-- **编译器入口（`main.cpp`）**：`lang <entry.lang> [args...]`。挂载全部 10 个 `capabilities` 模块，将 `argv[2..]` 注入 `args`（`{ count, 0, 1, ... }`），以 Layer 0 解析执行，成功恒返回退出码 `0`。
-- **独立打包产物（`stub_main.cpp`）**：文件布局 `[embedded_lang_stub][Ast::serialize payload][PackTrailer: u64_le payload_size + magic]`。运行时自定位反序列化，注入完整 `argv[0..]` 到 `args`（**零 `capabilities`**），提取顶层返回值（裸 `raw1/2/4/8` 或带 `.__raw` 字段的包装整数）的低 8 位作为进程退出码。
+- **编译器入口（`main.cpp`）**：`lang <entry.lang> [args...]`。可通过环境变量 `LANG_FRAME_STACK_BYTES` / `LANG_SCRATCH_STACK_BYTES`（正整数，默认 `64 MiB`）配置根协程栈预留上限；挂载全部 10 个 `capabilities` 模块，将 `argv[2..]` 注入 `args`（`{ count, 0, 1, ... }`），以 Layer 0 解析执行，成功恒返回退出码 `0`。
+- **独立打包产物（`stub_main.cpp`）**：文件布局 `[embedded_lang_stub][Ast::serialize payload][PackTrailer(32B): u64_le payload_size + u64_le frame_bytes + u64_le scratch_bytes + magic "LANGPK02"]`。运行时自定位反序列化，注入完整 `argv[0..]` 到 `args`（**零 `capabilities`**），提取顶层返回值（裸 `raw1/2/4/8` 或带 `.__raw` 字段的包装整数）的低 8 位作为进程退出码。

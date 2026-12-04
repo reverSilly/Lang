@@ -13,6 +13,8 @@ typedef reverSilly::Lang::Runtime::Value (*LangAotProtoFn)(LangRtCtx* ctx, uint8
 
 // --- Runtime Lifecycle & Fatal Trap ---
 LangRtCtx* lang_rt_ctx_create(int argc, const char* const* argv);
+LangRtCtx* lang_rt_ctx_create_with_stacks(
+    int argc, const char* const* argv, uint64_t frame_bytes, uint64_t scratch_bytes);
 void lang_rt_ctx_destroy(LangRtCtx* ctx);
 int lang_rt_extract_exit_code(LangRtCtx* ctx, reverSilly::Lang::Runtime::Value val);
 [[noreturn]] void lang_rt_trap(const char* msg);

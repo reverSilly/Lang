@@ -49,7 +49,13 @@ std::filesystem::path get_self_executable_path([[maybe_unused]] const char* argv
 #endif
 }
 
-reverSilly::Lang::Ast::ExprPtr load_packed_ast(const std::filesystem::path& exe_path) {
+struct PackedImage {
+    reverSilly::Lang::Ast::ExprPtr ast;
+    uint64_t frame_bytes = 0;
+    uint64_t scratch_bytes = 0;
+};
+
+PackedImage load_packed_ast(const std::filesystem::path& exe_path) {
     using namespace reverSilly::Lang::Ast;
 
     std::ifstream ifs(exe_path, std::ios::binary | std::ios::ate);
@@ -68,14 +74,19 @@ reverSilly::Lang::Ast::ExprPtr load_packed_ast(const std::filesystem::path& exe_
         throw std::runtime_error("failed to read packed Lang AST trailer");
     }
 
-    if (std::memcmp(trailer.data() + 8, kPackTrailerMagic.data(), kPackTrailerMagic.size()) != 0) {
+    if (std::memcmp(trailer.data() + 24, kPackTrailerMagic.data(), kPackTrailerMagic.size()) != 0) {
         throw std::runtime_error("missing packed Lang AST trailer (magic mismatch)");
     }
 
     const uint64_t payload_size = decode_u64_le(trailer.data());
+    const uint64_t frame_bytes = decode_u64_le(trailer.data() + 8);
+    const uint64_t scratch_bytes = decode_u64_le(trailer.data() + 16);
     const uint64_t max_payload = static_cast<uint64_t>(total_size) - kPackTrailerSize;
     if (payload_size == 0 || payload_size > max_payload) {
         throw std::runtime_error("corrupted packed Lang AST payload size");
+    }
+    if (frame_bytes == 0 || scratch_bytes == 0) {
+        throw std::runtime_error("corrupted packed Lang stack reserve size");
     }
 
     std::vector<uint8_t> payload(static_cast<size_t>(payload_size));
@@ -84,7 +95,7 @@ reverSilly::Lang::Ast::ExprPtr load_packed_ast(const std::filesystem::path& exe_
         throw std::runtime_error("failed to read packed Lang AST payload");
     }
 
-    return deserialize(payload);
+    return PackedImage{deserialize(payload), frame_bytes, scratch_bytes};
 }
 
 int extract_exit_code(
@@ -127,7 +138,7 @@ int main(int argc, char** argv) {
     reverSilly::Lang::Runtime::Profiler::SummaryGuard _profile_guard;
     try {
         const auto self_path = get_self_executable_path(argc > 0 ? argv[0] : nullptr);
-        const auto ast = load_packed_ast(self_path);
+        const auto img = load_packed_ast(self_path);
 
         std::vector<std::string_view> cli_args;
         cli_args.reserve(static_cast<size_t>(argc));
@@ -135,10 +146,11 @@ int main(int argc, char** argv) {
             cli_args.emplace_back(argv[i]);
         }
 
-        reverSilly::Lang::Runtime::RuntimeContext rt;
+        reverSilly::Lang::Runtime::RuntimeContext rt(
+            static_cast<size_t>(img.frame_bytes), static_cast<size_t>(img.scratch_bytes));
         reverSilly::Lang::Eval::install_cli_args(rt, cli_args);
         reverSilly::Lang::Eval::Evaluator ev(rt);
-        const reverSilly::Lang::Runtime::Value res = ev.run(ast);
+        const reverSilly::Lang::Runtime::Value res = ev.run(img.ast);
         return extract_exit_code(rt, res);
     } catch (const std::exception& ex) {
         std::cerr << "lang runtime error: " << ex.what() << "\n";
