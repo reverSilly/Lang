@@ -128,7 +128,7 @@ public:
         bool is_mut;
     };
     Runtime::Value eval_block_sync(
-        uint64_t proto_addr, bool is_mut, std::span<const BlockSeed> seeds = {});
+        uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr);
     void mark_native_break() noexcept { pending_break_ = true; }
 
 private:
@@ -147,7 +147,7 @@ private:
 
     CoroEntry run_main_entry(Ast::ExprPtr expr);
     CoroEntry run_proto_entry(uint64_t proto_addr, bool* out_is_break);
-    CoroEntry run_block_entry(uint64_t proto_addr, bool is_mut, std::span<const BlockSeed> seeds);
+    CoroEntry run_block_entry(uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr);
     CoroEntry run_child_coro(Runtime::Coroutine* self, uint64_t proto_addr);
     EvalTask eval_proto(uint64_t proto_addr);
     Runtime::Value eval_intrinsic(const Runtime::IntrinsicSpec& spec);

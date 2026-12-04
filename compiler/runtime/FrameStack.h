@@ -55,6 +55,8 @@ struct FrameDesc {
 
     PointerLayout allocate(uint64_t shape_addr, bool is_mut);
     PointerLayout allocate_val(uint64_t shape_addr, std::span<const uint8_t> bytes, bool is_mut);
+    // Registers a slot already placed on frame_stack (handles is_mut, open-frame ZST +1, and open_shape.size).
+    PointerLayout register_live_slot(uint8_t* mem, uint64_t shape_addr, bool is_mut);
     bool bind(SymbolId sym, const PointerLayout& ptr);
     PointerLayout field(SymbolId sym) const noexcept;
     FieldEntry* find_direct_slot(uint64_t addr) noexcept;
@@ -128,7 +130,18 @@ struct Coroutine {
     FrameDesc* root_frame() noexcept;
     FrameDesc* current_frame() noexcept;
     FrameDesc* push_frame();
+    uint8_t* push_static_frame(uint64_t body_size, uint64_t align, const ShapeLayout* open_shape);
     void pop_frame();
+
+    // Unified dst_ptr frame return protocol (RFC-002):
+    // Returns Value{actual_shape_addr, aligned_dst}; does not handle is_mut or ZST +1.
+    Value finish_frame_break(const Value& break_val, uint8_t* dst_ptr);
+    Value finish_frame_close(ShapeArena& shapes, uint8_t* dst_ptr);
+    Value finish_static_frame_close(
+        const ShapeLayout* closed_shape,
+        std::span<const uint64_t> src_offsets,
+        uint8_t* dst_ptr);
+
     PointerLayout close_current_frame(ShapeArena& shapes, bool is_mut);
     PointerLayout root_frame_pointer() const noexcept;
     FoundSlot find_slot_in_chain(uint64_t addr) noexcept;
