@@ -744,7 +744,7 @@ llvm::Function* HybridLowerer::try_monomorphic_target(const Ast::Expr* expr, int
 }
 
 std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
-    const Ast::BuiltinExpr& b, bool& handled) {
+    const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled) {
     using K = Ast::BuiltinKind;
     handled = false;
     if (fn_ctx_.cur_sf_id <= 0) return std::nullopt;
@@ -783,9 +783,13 @@ std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
             auto sit = analysis_.expr_const_syms.find(*eid);
             if (sit != analysis_.expr_const_syms.end()) {
                 const StaticSlotLayout* slot = find_static_slot(fn_ctx_.cur_sf_id, sit->second);
-                const auto* alloc_b = std::get_if<Ast::BuiltinExpr>(&b.args[1]->node);
-                if (slot && alloc_b &&
-                    (alloc_b->kind == K::AllocateVal || alloc_b->kind == K::Allocate)) {
+                const auto* rhs_b = std::get_if<Ast::BuiltinExpr>(&b.args[1]->node);
+                if (slot && rhs_b &&
+                    (rhs_b->kind == K::AllocateVal || rhs_b->kind == K::Allocate || rhs_b->kind == K::Block)) {
+                    if (rhs_b->kind == K::Block) {
+                        if (!emit_block_unified(*rhs_b, b.args[1].get(), slot)) return std::nullopt;
+                        return ConstAstVal{&true_raw1_ast_val_};
+                    }
                     auto record_mut = [&](const LoweredVal& m) {
                         if (const auto* mv = std::get_if<ConstAstVal>(&m); mv && mv->val) {
                             if (const auto* rb = std::get_if<Ast::RawBytes>(&mv->val->data);
@@ -795,17 +799,17 @@ std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
                         }
                     };
                     llvm::Value* data_ptr = emit_sf_slot_ptr(fn_ctx_.cur_sf_ptr, *slot);
-                    if (alloc_b->kind == K::AllocateVal) {
-                        auto v = lower_expr(alloc_b->args[0]);
+                    if (rhs_b->kind == K::AllocateVal) {
+                        auto v = lower_expr(rhs_b->args[0]);
                         if (!v) return std::nullopt;
-                        auto m = lower_expr(alloc_b->args[1]);
+                        auto m = lower_expr(rhs_b->args[1]);
                         if (!m) return std::nullopt;
                         record_mut(*m);
                         emit_store_lowered_to_ptr(data_ptr, slot->shape_id, *v);
                     } else {
-                        auto sh_v = lower_expr(alloc_b->args[0]);
+                        auto sh_v = lower_expr(rhs_b->args[0]);
                         if (!sh_v) return std::nullopt;
-                        auto m = lower_expr(alloc_b->args[1]);
+                        auto m = lower_expr(rhs_b->args[1]);
                         if (!m) return std::nullopt;
                         record_mut(*m);
                         if (slot->size > 0) {
@@ -831,18 +835,62 @@ std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
         builder_.CreateUnreachable();
         return std::nullopt;
     }
+    if (b.kind == K::Allocate || b.kind == K::AllocateVal) {
+        if (auto eid = analysis_.index ? analysis_.index->expr_id(expr) : std::nullopt) {
+            if (const StaticSlotLayout* slot = find_static_anon_slot(fn_ctx_.cur_sf_id, *eid)) {
+                handled = true;
+                llvm::Value* data_ptr = emit_sf_slot_ptr(fn_ctx_.cur_sf_ptr, *slot);
+                uint8_t mut_u8 = slot->mutability;
+                auto extract_mut = [&](const LoweredVal& m) {
+                    if (const auto* mv = std::get_if<ConstAstVal>(&m); mv && mv->val) {
+                        if (const auto* rb = std::get_if<Ast::RawBytes>(&mv->val->data); rb && rb->bytes.size() == 1) {
+                            mut_u8 = rb->bytes[0] ? 1 : 0;
+                        }
+                    }
+                };
+                if (b.kind == K::AllocateVal) {
+                    auto v = lower_expr(b.args[0]);
+                    if (!v) return std::nullopt;
+                    auto m = lower_expr(b.args[1]);
+                    if (!m) return std::nullopt;
+                    extract_mut(*m);
+                    emit_store_lowered_to_ptr(data_ptr, slot->shape_id, *v);
+                } else {
+                    auto sh_v = lower_expr(b.args[0]);
+                    if (!sh_v) return std::nullopt;
+                    auto m = lower_expr(b.args[1]);
+                    if (!m) return std::nullopt;
+                    extract_mut(*m);
+                    if (slot->size > 0) {
+                        if (slot->scalar_ty) {
+                            builder_.CreateStore(llvm::Constant::getNullValue(slot->scalar_ty), data_ptr);
+                        } else {
+                            builder_.CreateMemSet(
+                                data_ptr, llvm::ConstantInt::get(i8_ty_, 0),
+                                llvm::ConstantInt::get(i64_ty_, slot->size),
+                                llvm::MaybeAlign(static_cast<unsigned>(slot->align)));
+                        }
+                    }
+                }
+                return StaticPlace{
+                    fn_ctx_.cur_sf_id,
+                    slot->offset,
+                    0,
+                    slot->shape_id,
+                    mut_u8,
+                    /*is_frame=*/false,
+                    /*is_subfield=*/false,
+                    fn_ctx_.cur_sf_ptr,
+                };
+            }
+        }
+    }
     return std::nullopt;
 }
 
 std::optional<LoweredVal> HybridLowerer::lower_memory_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr) {
     using K = Ast::BuiltinKind;
     if (b.kind == K::Deref) {
-        if (const auto* inner_b = std::get_if<Ast::BuiltinExpr>(&b.args[0]->node);
-            inner_b && inner_b->kind == K::Block) {
-            if (auto res = try_emit_static_block(*inner_b, b.args[0].get(), /*unwrap_deref=*/true)) {
-                return res;
-            }
-        }
         auto ptr_val = lower_expr(b.args[0]);
         if (!ptr_val) return std::nullopt;
         if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val); sp && !sp->is_frame) {
@@ -911,30 +959,8 @@ std::optional<LoweredVal> HybridLowerer::lower_control_builtin(
     }
 
     if (b.kind == K::Block) {
-        if (auto res = try_emit_static_block(b, expr, /*unwrap_deref=*/false)) {
-            handled = true;
-            return res;
-        }
-        if (llvm::Function* direct_fn = try_monomorphic_target(expr)) {
-            handled = true;
-            if (!lower_expr(b.args[0])) return std::nullopt;
-            auto mut_val = lower_expr(b.args[1]);
-            if (!mut_val) return std::nullopt;
-            std::vector<LoweredVal> seed_args;
-            seed_args.reserve(b.args.size() > 2 ? b.args.size() - 2 : 0);
-            for (size_t i = 2; i < b.args.size(); ++i) {
-                auto sv = lower_expr(b.args[i]);
-                if (!sv) return std::nullopt;
-                seed_args.push_back(*sv);
-            }
-            llvm::Value* is_mut = emit_read_i8(*mut_val);
-            PackedBlockSeeds packed = emit_pack_block_seeds(seed_args);
-            ++fn_ctx_.scratch_ops_counter;
-            return DynVal{builder_.CreateCall(
-                rt_fn("lang_rt_block_fn", lang_val_ty_, {ptr_ty_, ptr_ty_, i8_ty_, i32_ty_, ptr_ty_, ptr_ty_, ptr_ty_}),
-                {rt_ctx_arg(), direct_fn, is_mut, packed.count, packed.syms, packed.vals, packed.muts})};
-        }
-        return std::nullopt;
+        handled = true;
+        return emit_block_unified(b, expr, nullptr);
     }
 
     if (b.kind == K::Branch) {
@@ -1086,16 +1112,8 @@ std::optional<LoweredVal> HybridLowerer::lower_dynamic_builtin(const Ast::Builti
                 {rt_ctx_arg(), materialize_dyn(args[0]), materialize_dyn(args[1])})};
         case K::Evaluate:
             return emit_eval_proto_and_check_break(materialize_dyn(args[0]));
-        case K::Block: {
-            llvm::Value* pv = materialize_dyn(args[0]);
-            llvm::Value* is_mut = emit_read_i8(args[1]);
-            PackedBlockSeeds packed = emit_pack_block_seeds(
-                args.size() > 2 ? llvm::ArrayRef<LoweredVal>(args).drop_front(2) : llvm::ArrayRef<LoweredVal>{});
-            ++fn_ctx_.scratch_ops_counter;
-            return DynVal{builder_.CreateCall(
-                rt_fn("lang_rt_block", lang_val_ty_, {ptr_ty_, lang_val_ty_, i8_ty_, i32_ty_, ptr_ty_, ptr_ty_, ptr_ty_}),
-                {rt_ctx_arg(), pv, is_mut, packed.count, packed.syms, packed.vals, packed.muts})};
-        }
+        case K::Block:
+            break;
         case K::Destroy:
             ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(
@@ -1123,7 +1141,7 @@ std::optional<LoweredVal> HybridLowerer::lower_dynamic_builtin(const Ast::Builti
 std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr) {
     using K = Ast::BuiltinKind;
     bool handled = false;
-    if (auto res = try_lower_static_frame_builtin(b, handled); handled) {
+    if (auto res = try_lower_static_frame_builtin(b, expr, handled); handled) {
         return res;
     }
     if (b.kind == K::Deref || b.kind == K::Write || b.kind == K::Drop) {
