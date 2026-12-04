@@ -371,9 +371,44 @@ void test_branch_static_slot_and_parent_disqualification() {
     assert(slot_info->first == br_blk_id);
     assert(res.index->sym_name(slot_info->second) == "x");
 
-    // Transitive disqualification: inner_esc_blk uses #touch -> outer_blk must NOT be a StaticFrame!
+    // RFC-002: inner_esc_blk uses #touch -> inner is dynamic, but outer_blk STAYS a StaticFrame!
     assert(!res.is_static_frame(inner_esc_blk.get()));
-    assert(!res.is_static_frame(outer_blk.get()));
+    assert(res.is_static_frame(outer_blk.get()));
+
+    // RFC-002 cross-frame #drop guard: dynamic child calling #drop on parent slot disqualifies outer_drop_blk.
+    auto inner_drop_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::BuiltinExpr>(K::Touch, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{}),
+        }),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Drop, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::Field, std::vector<Ast::ExprPtr>{
+                Ast::make_expr<Ast::BuiltinExpr>(K::Caller, std::vector<Ast::ExprPtr>{
+                    Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{}),
+                }),
+                Ast::make_symbol_expr("v"),
+            }),
+        }),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw8(0)}),
+    });
+    auto inner_drop_blk = Ast::make_expr<Ast::BuiltinExpr>(
+        K::Block, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{inner_drop_body})),
+            make_raw1(0),
+        });
+    auto outer_drop_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind_val("v", make_raw8(77)),
+        inner_drop_blk,
+        Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw8(0)}),
+    });
+    auto outer_drop_blk = Ast::make_expr<Ast::BuiltinExpr>(
+        K::Block, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{outer_drop_body})),
+            make_raw1(0),
+        });
+    auto drop_res = Analysis::analyze_ast(outer_drop_blk);
+    assert(drop_res.available);
+    assert(!drop_res.is_static_frame(inner_drop_blk.get()));
+    assert(!drop_res.is_static_frame(outer_drop_blk.get()));
 }
 
 int main() {

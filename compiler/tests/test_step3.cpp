@@ -213,7 +213,7 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
     PointerLayout root_fp = rt.as<PointerLayout>(root_ptr_val);
     assert(!root_fp.is_null() && root_fp.shape_ptr != 0);
     const auto* root_shape = reinterpret_cast<const ShapeLayout*>(root_fp.shape_ptr);
-    assert(root_shape->size == 0); // open frame
+    assert(root_shape->size > 0); // open frame real byte span on frame_stack
     assert(root_shape->fields.count == 2); // `secret` + active child open frame!
 
     // Access `secret` directly via unified #field on #coro_root_frame!
@@ -225,7 +225,7 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
     assert(child_fe.sym == 0 && child_fe.slot_state() == SlotState::Live);
     PointerLayout child_fp{root_fp.addr + child_fe.offset(), child_fe.sub_shape_addr(), child_fe.mutability()};
     const auto* child_shape = reinterpret_cast<const ShapeLayout*>(child_fp.shape_ptr);
-    assert(child_shape->size == 0 && child_shape->fields.count == 1);
+    assert(child_shape->size > 0 && child_shape->fields.count == 1);
     PointerLayout p_nested = rt.field(child_fp, rt.symbols.intern("nested_var"));
     assert(rt.symbols.name(rt.as<SymbolId>(rt.deref(p_nested))) == "inner_val");
 
@@ -550,8 +550,59 @@ static void test_runtime_error_diagnostics() {
     assert(threw);
 }
 
+static void test_two_pass_unaligned_in_place_close() {
+    RuntimeContext rt;
+    FrameDesc* root = rt.current_frame();
+
+    // Intentionally misalign frame_stack by 1 byte (e.g. 0x...1) before pushing child frame!
+    (void)root->allocate_val(rt.shapes.raw1_shape, rt.bytes(rt.push<uint8_t>(rt.shapes.raw1_shape, 0xAA)), false);
+    uint8_t* dst_ptr = rt.active_coro->frame_stack.mark();
+    assert((reinterpret_cast<uintptr_t>(dst_ptr) & 7ULL) == 1ULL);
+
+    FrameDesc* child = rt.active_coro->push_frame();
+    // Populate child with the exact counterexample layout: raw1 (src_off=0), raw8 (src_off=7), raw1 (src_off=15)
+    // plus an unbound temp slot and a ZST slot to verify compaction, alignment, and padding zeroing.
+    PointerLayout p_a = child->allocate_val(rt.shapes.raw1_shape, rt.bytes(rt.push<uint8_t>(rt.shapes.raw1_shape, 0x11)), false);
+    assert(child->bind(rt.symbols.intern("a"), p_a));
+    (void)child->allocate_val(rt.shapes.raw1_shape, rt.bytes(rt.push<uint8_t>(rt.shapes.raw1_shape, 0xFF)), false); // unbound garbage
+    PointerLayout p_b = child->allocate_val(rt.shapes.raw8_shape, rt.bytes(rt.push<uint64_t>(rt.shapes.raw8_shape, 0x1122334455667788ULL)), false);
+    assert(child->bind(rt.symbols.intern("b"), p_b));
+    PointerLayout p_c = child->allocate_val(rt.shapes.raw1_shape, rt.bytes(rt.push<uint8_t>(rt.shapes.raw1_shape, 0x22)), false);
+    assert(child->bind(rt.symbols.intern("c"), p_c));
+    PointerLayout p_z = child->allocate_val(rt.shapes.unit_shape, {}, false);
+    assert(child->bind(rt.symbols.intern("z"), p_z));
+
+    Value placed = rt.active_coro->finish_frame_close(rt.shapes, dst_ptr);
+    PointerLayout closed_slot = rt.current_frame()->register_live_slot(placed.ptr, placed.shape_addr, false);
+
+    assert((closed_slot.addr & 7ULL) == 0ULL); // aligned to max_align (8)
+    const auto* cs = reinterpret_cast<const ShapeLayout*>(closed_slot.shape_ptr);
+    assert(cs->size == 24 && cs->align == 8 && cs->fields.count == 4);
+    assert(rt.as<uint8_t>(rt.deref(rt.field(closed_slot, rt.symbols.intern("a")))) == 0x11);
+    assert(rt.as<uint64_t>(rt.deref(rt.field(closed_slot, rt.symbols.intern("b")))) == 0x1122334455667788ULL);
+    assert(rt.as<uint8_t>(rt.deref(rt.field(closed_slot, rt.symbols.intern("c")))) == 0x22);
+    // Verify padding bytes [1..7] and [17..23] are zeroed
+    const uint8_t* raw = reinterpret_cast<const uint8_t*>(closed_slot.addr);
+    for (size_t i = 1; i < 8; ++i) assert(raw[i] == 0);
+    for (size_t i = 17; i < 24; ++i) assert(raw[i] == 0);
+
+    // ZST child close: child does NOT bump +1, dynamic parent register_live_slot handles +1 step
+    uint8_t* z_dst1 = rt.active_coro->frame_stack.mark();
+    (void)rt.active_coro->push_frame();
+    Value z1_placed = rt.active_coro->finish_frame_close(rt.shapes, z_dst1);
+    assert(rt.active_coro->frame_stack.mark() == z_dst1); // child close did not pollute ZST +1
+    PointerLayout z1_slot = rt.current_frame()->register_live_slot(z1_placed.ptr, z1_placed.shape_addr, false);
+    assert(rt.active_coro->frame_stack.mark() == z_dst1 + 1); // parent did +1 step
+    uint8_t* z_dst2 = rt.active_coro->frame_stack.mark();
+    (void)rt.active_coro->push_frame();
+    Value z2_placed = rt.active_coro->finish_frame_close(rt.shapes, z_dst2);
+    PointerLayout z2_slot = rt.current_frame()->register_live_slot(z2_placed.ptr, z2_placed.shape_addr, false);
+    assert(z1_slot.addr != z2_slot.addr);
+}
+
 int main() {
     test_pure_layer0_slots_and_intrinsics();
+    test_two_pass_unaligned_in_place_close();
     test_block_flatten_break_and_branch();
     test_coroutines_unified_frame_reflection_and_destroy();
     test_zero_caret_layer0_bootstrap_of_caret_syntax();
