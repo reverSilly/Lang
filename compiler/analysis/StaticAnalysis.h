@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -92,9 +93,15 @@ struct AnalysisResult {
 
     struct StaticFallthroughPlan {
         bool valid = false;
+        int32_t closed_shape_id = 0;
         uint64_t total_size = 0;
         uint64_t total_align = 1;
         std::vector<StaticFallthroughField> fields;
+    };
+
+    struct StaticAnonSlot {
+        int32_t expr_id = 0;  // #block / #allocate / #allocate_val ExprId
+        int32_t shape_id = 0; // static ShapeId of the anonymous slot
     };
 
     std::unordered_set<int32_t> static_frames;
@@ -114,12 +121,16 @@ struct AnalysisResult {
     std::unordered_map<int32_t, StaticFallthroughPlan> frame_fallthrough_plans; // frame_id -> deterministic fallthrough plan
     std::unordered_map<uint64_t, int32_t> proto_sret_shapes;                    // (frame_id<<32 | proto_id) -> shape_id
     std::unordered_map<int32_t, int32_t> frame_break_sret_shapes;               // frame_id -> break sret shape_id
+    std::unordered_map<int32_t, int32_t> frame_eval_shapes;                     // block_expr_id -> static closed/break ShapeId
+    std::unordered_map<int32_t, std::vector<StaticAnonSlot>> frame_anon_slots_map; // static frame_id -> anonymous slots
 
     bool is_static_frame(const Ast::Expr* block_expr) const;
     int32_t proto_sret_shape(int32_t frame_id, int32_t proto_id) const noexcept;
     int32_t frame_break_sret_shape(int32_t frame_id) const noexcept;
     bool frame_always_breaks_by_id(int32_t frame_id) const;
     const StaticFallthroughPlan* frame_fallthrough_plan(int32_t frame_id) const;
+    std::optional<int32_t> frame_eval_shape(int32_t block_expr_id) const;
+    std::span<const StaticAnonSlot> frame_anon_slots(int32_t frame_id) const;
     std::optional<int32_t> monomorphic_eval_proto(const Ast::Expr* eval_expr) const;
     std::optional<int32_t> monomorphic_block_proto(const Ast::Expr* block_expr) const;
     std::optional<int32_t> monomorphic_branch_proto(const Ast::Expr* branch_expr, int32_t branch_idx) const;

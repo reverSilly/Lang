@@ -48,7 +48,7 @@ uint64_t hash_ast_shape(const Ast::AstShape& s) noexcept {
     h = mix_u64(h, s.align);
     h = mix_u64(h, s.fields.size());
     for (const auto& f : s.fields) {
-        h = mix_u64(h, Utility::hash_symbol(f.name));
+        h = mix_u64(h, f.name.empty() ? 0ULL : Utility::hash_symbol(f.name));
         h = mix_u64(h, f.offset);
         h = mix_u64(h, f.mutability);
         h = mix_u64(h, hash_ast_shape(f.shape));
@@ -293,7 +293,9 @@ llvm::GlobalVariable* HybridLowerer::emit_static_shape_gv(const Ast::AstShape& s
     sub_gvs.reserve(n);
     for (const auto& f : s.fields) {
         sub_gvs.push_back(emit_static_shape_gv(f.shape));
-        static_sym_names_to_register_.insert(f.name);
+        if (!f.name.empty()) {
+            static_sym_names_to_register_.insert(f.name);
+        }
     }
 
     const bool use_comdat = !llvm::Triple(mod_.getTargetTriple()).isOSBinFormatMachO();
@@ -313,7 +315,7 @@ llvm::GlobalVariable* HybridLowerer::emit_static_shape_gv(const Ast::AstShape& s
         for (uint32_t i = 0; i < n; ++i) {
             const auto& f = s.fields[i];
             entries.push_back(make_const_field_entry(
-                Utility::hash_symbol(f.name), f.offset, sub_gvs[i], f.mutability));
+                f.name.empty() ? 0ULL : Utility::hash_symbol(f.name), f.offset, sub_gvs[i], f.mutability));
         }
         auto* arr_ty = llvm::ArrayType::get(field_entry_ty_, n);
         auto* arr_init = llvm::ConstantArray::get(arr_ty, entries);
@@ -330,6 +332,7 @@ llvm::GlobalVariable* HybridLowerer::emit_static_shape_gv(const Ast::AstShape& s
             bucket_mask = cap - 1;
             std::vector<uint32_t> buckets(cap, kEmptyBucket);
             for (uint32_t i = 0; i < n; ++i) {
+                if (s.fields[i].name.empty()) continue;
                 const uint64_t sym = Utility::hash_symbol(s.fields[i].name);
                 uint32_t slot = hash_sym_bucket(sym) & bucket_mask;
                 while (buckets[slot] != kEmptyBucket) {
@@ -555,7 +558,7 @@ uint32_t HybridLowerer::intern_const_value(const Ast::AstValue& av) {
         av.data);
 }
 
-llvm::Value* HybridLowerer::emit_sf_shape_addr(int32_t frame_id) {
+llvm::GlobalVariable* HybridLowerer::emit_sf_shape_gv(int32_t frame_id) {
     const StaticFrameLayout& layout = get_or_create_static_frame_layout(frame_id);
     Ast::AstShape sh;
     sh.size = layout.body_size;
@@ -566,7 +569,23 @@ llvm::Value* HybridLowerer::emit_sf_shape_addr(int32_t frame_id) {
         sh.fields.push_back(Ast::AstField{
             sl.name, sl.offset, fsh ? *fsh : Ast::AstShape{}, sl.mutability});
     }
-    return emit_static_shape_addr(sh);
+    return emit_static_shape_gv(sh);
+}
+
+llvm::Value* HybridLowerer::emit_sf_shape_addr(int32_t frame_id) {
+    return llvm::ConstantExpr::getPtrToInt(emit_sf_shape_gv(frame_id), i64_ty_);
+}
+
+llvm::Value* HybridLowerer::emit_u64_array_global(llvm::ArrayRef<uint64_t> vals, const char* prefix) {
+    if (vals.empty()) {
+        return llvm::ConstantPointerNull::get(ptr_ty_);
+    }
+    auto* init = llvm::ConstantDataArray::get(ctx_, vals);
+    auto* gv = new llvm::GlobalVariable(
+        mod_, init->getType(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, prefix);
+    gv->setAlignment(llvm::Align(8));
+    gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    return gv;
 }
 
 void HybridLowerer::finalize_const_table_and_emit_init() {

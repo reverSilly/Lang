@@ -413,7 +413,7 @@ static void test_static_frame_elimination_ir() {
     assert(ir.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(ir.find("call %LangVal @lang_rt_bind") == std::string::npos);
     assert(ir.find("call %LangVal @lang_rt_field") == std::string::npos);
-    assert(ir.find("call %LangVal @lang_rt_deref") == std::string::npos);
+    // RFC-002: #deref(#block) special case removed; root dynamic-parent #deref calls lang_rt_deref once.
     assert(ir.find("call void @lang_rt_write") == std::string::npos);
     assert(ir.find("call %LangVal @lang_rt_alloc_val") == std::string::npos);
 
@@ -872,7 +872,78 @@ static void test_embedded_pure_ops_and_runtime_op_lowering_ir() {
     assert(fs_ir2.find("@lang_rt_shape(") == std::string::npos);
 }
 
+
+static void test_pr3_unified_frame_stack_and_orthogonality() {
+    if (!Backend::llvm_backend_available() || !Analysis::static_analysis_available()) {
+        return;
+    }
+    using K = Ast::BuiltinKind;
+    auto make_raw1 = [](uint8_t v) { return make_raw1_expr(v); };
+    auto make_raw8 = [](uint64_t v) { return make_raw8_expr(v); };
+    auto make_bind = [&](const char* name, Ast::ExprPtr val, uint8_t is_mut) {
+        return Ast::make_expr<Ast::BuiltinExpr>(K::Bind, std::vector<Ast::ExprPtr>{
+            Ast::make_symbol_expr(name),
+            Ast::make_expr<Ast::BuiltinExpr>(K::AllocateVal, std::vector<Ast::ExprPtr>{std::move(val), make_raw1(is_mut)}),
+        });
+    };
+    auto field_this = [](const char* name) {
+        return Ast::make_expr<Ast::BuiltinExpr>(K::Field, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{}),
+            Ast::make_symbol_expr(name),
+        });
+    };
+    auto deref_field = [&](const char* name) {
+        return Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{field_this(name)});
+    };
+
+    // Case A: Static parent + dynamic child (#touch(#this()) inside child) with #break ->
+    // parent remains a StaticFrame (transitive_from_child removed), child places into parent's static slot.
+    auto dyn_child_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::BuiltinExpr>(K::Touch, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{}),
+        }),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw8(123)}),
+    });
+    auto dyn_child_blk = Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{dyn_child_body})),
+        make_raw1(0),
+    });
+    auto static_parent_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        // Standalone anonymous #allocate_val in static frame
+        Ast::make_expr<Ast::BuiltinExpr>(K::AllocateVal, std::vector<Ast::ExprPtr>{make_raw8(55), make_raw1(0)}),
+        // Direct #bind(sym, #block) of dynamic child into static parent slot
+        Ast::make_expr<Ast::BuiltinExpr>(K::Bind, std::vector<Ast::ExprPtr>{
+            Ast::make_symbol_expr("r"),
+            dyn_child_blk,
+        }),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{deref_field("r")}),
+    });
+    auto root = Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{static_parent_body})),
+            make_raw1(0),
+        }),
+    });
+
+    Backend::LlvmEmitOptions o0_opts;
+    o0_opts.kind = Backend::LlvmEmitKind::Ir;
+    o0_opts.opt_level = 0;
+    Backend::LlvmEmitResult r0 = Backend::emit_llvm(root, o0_opts);
+    std::string ir0(reinterpret_cast<const char*>(r0.bytes.data()), r0.bytes.size());
+    // Static parent MUST be emitted as @lang_sf_proto_ and use @lang_rt_push_static_frame!
+    assert(ir0.find("define internal void @lang_sf_proto_") != std::string::npos);
+    assert(ir0.find("@lang_rt_push_static_frame") != std::string::npos);
+    // Dynamic child inside static parent MUST call @lang_rt_block_fn (direct) and MUST NOT call @lang_rt_register_live_slot inside parent!
+    size_t sf_pos = ir0.find("define internal void @lang_sf_proto_");
+    size_t sf_end = ir0.find("\n}\n", sf_pos);
+    std::string sf_ir = ir0.substr(sf_pos, sf_end - sf_pos + 3);
+    assert(sf_ir.find("@lang_rt_block_fn") != std::string::npos);
+    assert(sf_ir.find("@lang_rt_register_live_slot") == std::string::npos);
+    assert(sf_ir.find("@lang_rt_alloc_val") == std::string::npos);
+}
+
 int main() {
+    test_pr3_unified_frame_stack_and_orthogonality();
     test_monomorphic_direct_calls_ir();
     test_static_frame_elimination_ir();
     test_lowered_val_boundary_and_zst_ir();

@@ -127,7 +127,7 @@ static void test_unified_open_frame_shape_and_flatten() {
     uint64_t v99 = 99;
     PointerLayout slot_tmp = rt.allocate_val(rt.push(rt.shapes.raw8_shape, v99), false);
     const auto* lsh = reinterpret_cast<const ShapeLayout*>(frame->open_shape());
-    assert(lsh != nullptr && lsh->size == 0);
+    assert(lsh != nullptr && lsh->size > 0);
     const FieldEntry& last_fe = FieldMapArena::at(lsh->fields, lsh->fields.count - 1);
     assert(last_fe.sym == 0 && last_fe.slot_state() == SlotState::Live);
     assert(frame->frame_addr() + last_fe.offset() == slot_tmp.addr);

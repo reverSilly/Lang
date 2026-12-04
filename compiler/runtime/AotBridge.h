@@ -27,6 +27,25 @@ void lang_rt_scratch_reset(LangRtCtx* ctx, uint8_t* mark);
 reverSilly::Lang::Runtime::Value lang_rt_scratch_commit(
     LangRtCtx* ctx, uint8_t* mark, reverSilly::Lang::Runtime::Value keep);
 
+// --- Unified frame_stack & dst_ptr Frame Return Protocol (RFC-002) ---
+uint8_t* lang_rt_frame_stack_mark(LangRtCtx* ctx);
+uint8_t* lang_rt_push_static_frame(
+    LangRtCtx* ctx,
+    uint64_t body_size,
+    uint64_t align,
+    const reverSilly::Lang::Runtime::ShapeLayout* open_shape);
+void lang_rt_pop_frame(LangRtCtx* ctx);
+reverSilly::Lang::Runtime::Value lang_rt_register_live_slot(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value placed_val, uint8_t is_mut);
+reverSilly::Lang::Runtime::Value lang_rt_finish_frame_break(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value break_val, uint8_t* dst_ptr);
+reverSilly::Lang::Runtime::Value lang_rt_finish_static_frame_close(
+    LangRtCtx* ctx,
+    const reverSilly::Lang::Runtime::ShapeLayout* closed_shape,
+    uint32_t field_count,
+    const uint64_t* src_offsets,
+    uint8_t* dst_ptr);
+
 // --- Static .rodata Shape / Symbol / Prototype Registration ---
 void lang_rt_register_static_shape(
     LangRtCtx* ctx, const reverSilly::Lang::Runtime::ShapeLayout* layout);
@@ -94,19 +113,19 @@ reverSilly::Lang::Runtime::Value lang_rt_eval_proto(
 reverSilly::Lang::Runtime::Value lang_rt_block(
     LangRtCtx* ctx,
     reverSilly::Lang::Runtime::Value proto_val,
-    uint8_t is_mut,
     uint32_t seed_count,
     const uint64_t* seed_syms,
     const reverSilly::Lang::Runtime::Value* seed_vals,
-    const uint8_t* seed_muts);
+    const uint8_t* seed_muts,
+    uint8_t* dst_ptr);
 reverSilly::Lang::Runtime::Value lang_rt_block_fn(
     LangRtCtx* ctx,
     LangAotProtoFn fn,
-    uint8_t is_mut,
     uint32_t seed_count,
     const uint64_t* seed_syms,
     const reverSilly::Lang::Runtime::Value* seed_vals,
-    const uint8_t* seed_muts);
+    const uint8_t* seed_muts,
+    uint8_t* dst_ptr);
 
 reverSilly::Lang::Runtime::Value lang_rt_destroy(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value handle_val);

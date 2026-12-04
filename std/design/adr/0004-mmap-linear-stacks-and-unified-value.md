@@ -1,6 +1,6 @@
 # ADR-0004: 基于 `VirtualStack`（`mmap`）的线性栈、统一 `Runtime::Value` 与动/静合一 `OpenFrame`
 
-- **状态**：Proposed（待按阶段实施）
+- **状态**：Accepted（PR 1 #78、PR 2 #79、PR 2b #80 已合入，PR 3 按 RFC-002 实现完成）
 - **日期**：2026-12-04
 - **关联文档**：`std/design/CORE_SPEC.md`、`std/design/STATIC_ANALYSIS.md`、`std/design/adr/0002-aot-value-abi-and-scratch-stack.md`、`std/design/adr/0003-static-shape-rodata-and-embedded-bc.md`
 - **关联 Issue**：#73（主跟踪）、#62（前置 ADR-0003）、#76（暂缓的 AST 常量传播 Pass）、#75（后续 1-CFA / FunctionSpecialization）
@@ -126,11 +126,15 @@ struct Value {
   - 解释器与 AOT 全套测试 100% 通过；
   - 实测记录 `bench_loop` / `bench_calls` 动态帧耗时下降幅度。
 
-### PR 3：静态帧与 `OpenFrame` 统一 + 解除 `transitive_from_child`
-- **目标**：打通静态帧与 `current_frame()` 的统一运行期视图，取消子帧动态连坐父帧限制。
+### PR 3：静态帧与 `OpenFrame` 统一 + 解除 `transitive_from_child`（实施规范见 `std/design/rfcs/002-unified-frame-stack-and-return-protocol.md`）
+- **目标**：打通静态帧与 `current_frame()` 的统一运行期视图，取消子帧动态连坐父帧限制，统一 `dst_ptr` 返回协议与两阶段原地闭合。
 - **核心改动**：
-  - 静态帧统一在 `coro->frame_stack` 上分配并压入只读 `FrameDesc{base_ptr, &rodata_open_shape}`，清晰区分开放帧与 fallthrough 闭合 `ShapeLayout`；
-  - 更新 `static_analysis.dl` 移除 `transitive_from_child` 连坐规则，放开静态帧内调用动态子帧与黑盒原语；
-  - 实测静态帧率、`-O2` IR（验证 LLVM 寄存器提升与 `PureOps` 折叠）与 `bench_loop` / `bench_calls` 性能。
+  - 静态帧统一在 `coro->frame_stack` 栈顶分配并压入 `FrameDesc{StaticFrame{base, saved_sp, &rodata_open_shape}}`，开放帧使用真实 `open_shape.size`，退帧统一复用 `pop_frame()`；
+  - 动/静 4 种父子组合统一采用单参数 `uint8_t* dst_ptr` 返回协议与两阶段原地闭合算法，移除 `#deref(#block)` 特判；
+  - 更新 `static_analysis.dl` 与 `StaticAnalysis.{h,cpp}`：移除 `transitive_from_child` 连坐规则，新增跨帧 `#drop` 守卫，解耦开放静态性（`static_frame`）与闭合静态性（`frame_eval_shape`），并统一 `StaticAnonSlot`（覆盖 `#block`/`#allocate`/`#allocate_val`）。
+- **实测结果（LLVM AOT `-O2`，5 次运行）**：
+  - `bench_loop`：`158.05 ms` avg / `156.38 ms` min（PR 2 基线 `143.98 ms` / `142.31 ms`）；
+  - `bench_calls`：`453.17 ms` avg / `450.91 ms` min（PR 2 基线 `408.55 ms` / `405.04 ms`）；
+  - `bench_mem_struct`：`85.43 ms` avg / `84.69 ms` min。
 - **后续衔接**：
   - PR 3 合入后解封 [#76](https://github.com/reverSilly/Lang/issues/76)（Core AST 常量传播与 `:=` 死分支剪枝），并在其后推进 [#75](https://github.com/reverSilly/Lang/issues/75)（1-CFA / FunctionSpecialization）。

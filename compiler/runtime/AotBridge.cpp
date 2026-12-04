@@ -164,6 +164,50 @@ Value lang_rt_scratch_commit(LangRtCtx* ctx, uint8_t* mark, Value keep) {
     return ctx->rt.commit(mark, keep);
 }
 
+uint8_t* lang_rt_frame_stack_mark(LangRtCtx* ctx) {
+    return ctx->rt.active_coro->frame_stack.mark();
+}
+
+uint8_t* lang_rt_push_static_frame(
+    LangRtCtx* ctx, uint64_t body_size, uint64_t align, const ShapeLayout* open_shape) {
+    return aot_try([&] {
+        return ctx->rt.active_coro->push_static_frame(body_size, align, open_shape);
+    });
+}
+
+void lang_rt_pop_frame(LangRtCtx* ctx) {
+    aot_try([&] {
+        ctx->rt.active_coro->pop_frame();
+        return 0;
+    });
+}
+
+Value lang_rt_register_live_slot(LangRtCtx* ctx, Value placed_val, uint8_t is_mut) {
+    return aot_try([&] {
+        PointerLayout slot_ptr = ctx->rt.current_frame()->register_live_slot(
+            placed_val.ptr, placed_val.shape_addr, is_mut != 0);
+        return ctx->rt.make_pointer(slot_ptr);
+    });
+}
+
+Value lang_rt_finish_frame_break(LangRtCtx* ctx, Value break_val, uint8_t* dst_ptr) {
+    return aot_try([&] {
+        return ctx->rt.active_coro->finish_frame_break(break_val, dst_ptr);
+    });
+}
+
+Value lang_rt_finish_static_frame_close(
+    LangRtCtx* ctx,
+    const ShapeLayout* closed_shape,
+    uint32_t field_count,
+    const uint64_t* src_offsets,
+    uint8_t* dst_ptr) {
+    return aot_try([&] {
+        std::span<const uint64_t> offs(src_offsets, field_count);
+        return ctx->rt.active_coro->finish_static_frame_close(closed_shape, offs, dst_ptr);
+    });
+}
+
 void lang_rt_register_static_shape(LangRtCtx* ctx, const ShapeLayout* layout) {
     if (ctx && layout) {
         ctx->rt.shapes.register_static_shape(layout);
@@ -364,11 +408,11 @@ Value lang_rt_eval_proto(LangRtCtx* ctx, Value proto_val, uint8_t* out_is_break)
 Value lang_rt_block(
     LangRtCtx* ctx,
     Value proto_val,
-    uint8_t is_mut,
     uint32_t seed_count,
     const uint64_t* seed_syms,
     const Value* seed_vals,
-    const uint8_t* seed_muts) {
+    const uint8_t* seed_muts,
+    uint8_t* dst_ptr) {
     expect_shape(ctx, proto_val, ctx->rt.shapes.prototype_shape, "#block: first argument must be a Prototype");
     const uint64_t proto_addr = read_pod<uint64_t>(ctx, proto_val, "lang_rt_block");
     std::vector<Evaluator::BlockSeed> seeds;
@@ -377,7 +421,7 @@ Value lang_rt_block(
         seeds.push_back(Evaluator::BlockSeed{seed_syms[i], seed_vals[i], seed_muts[i] != 0});
     }
     try {
-        return ctx->ev.eval_block_sync(proto_addr, is_mut != 0, seeds);
+        return ctx->ev.eval_block_sync(proto_addr, seeds, dst_ptr);
     } catch (const std::exception& ex) {
         fatal_error(ex.what());
     }
@@ -386,14 +430,14 @@ Value lang_rt_block(
 Value lang_rt_block_fn(
     LangRtCtx* ctx,
     LangAotProtoFn fn,
-    uint8_t is_mut,
     uint32_t seed_count,
     const uint64_t* seed_syms,
     const Value* seed_vals,
-    const uint8_t* seed_muts) {
+    const uint8_t* seed_muts,
+    uint8_t* dst_ptr) {
     uint8_t* const m = ctx->rt.mark();
     FrameDesc* child_frame = ctx->rt.active_coro->push_frame();
-    PointerLayout slot_ptr{};
+    Value placed{};
     try {
         for (uint32_t i = 0; i < seed_count; ++i) {
             PointerLayout sp = child_frame->allocate_val(
@@ -405,10 +449,9 @@ Value lang_rt_block_fn(
         uint8_t is_break = 0;
         Value out = fn(ctx, &is_break);
         if (is_break != 0) {
-            ctx->rt.active_coro->pop_frame();
-            slot_ptr = ctx->rt.allocate_val(out, is_mut != 0);
+            placed = ctx->rt.active_coro->finish_frame_break(out, dst_ptr);
         } else {
-            slot_ptr = ctx->rt.active_coro->close_current_frame(ctx->rt.shapes, is_mut != 0);
+            placed = ctx->rt.active_coro->finish_frame_close(ctx->rt.shapes, dst_ptr);
         }
     } catch (const std::exception& ex) {
         ctx->rt.active_coro->pop_frame();
@@ -420,7 +463,7 @@ Value lang_rt_block_fn(
         fatal_error("lang_rt_block_fn: unknown exception");
     }
     ctx->rt.reset(m);
-    return ctx->rt.make_pointer(slot_ptr);
+    return placed;
 }
 
 Value lang_rt_destroy(LangRtCtx* ctx, Value handle_val) {

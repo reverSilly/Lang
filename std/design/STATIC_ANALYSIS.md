@@ -109,29 +109,21 @@ Soufflé 要求所有否定（`!`）与聚合（`count`）必须满足**分层�
 - `expr_static_frame(e, target_f)` / `expr_static_slot(e, target_f, sym)`：静态唯一指针目标。
 - `frame_always_breaks(f)`：`is_block_frame(f)` 且 `!proto_may_fallthrough(p, f)`。
 
-### Stratum 3 & 4：规则下沉与 `StaticFrame`
+### Stratum 3 & 4：规则下沉、开放/闭合静态性解耦与 `StaticFrame`
 
-- **Stratum 3**：判定 `frame_dynamic_field`（仅 `#bind` 动态键；`#field` 动态键可由静态帧只读 `ShapeLayout` 在运行期处理）、`frame_has_non_mono_call`、`frame_has_bad_bind`、`frame_has_bad_intrinsic`、`frame_has_bad_fallthrough`（非 always-breaks 帧存在条件 `#bind`/`#drop` 或非常量 `mut`）。
-- **Stratum 3→4 (`frame_disqualified` 向上传递 & `static_frame`)**：汇总所有阻断条件并沿 `frame_parent(child_f, parent_f)` 向上传递，产出 `static_frame(f)`、`frame_static_slot(f, sym, sh)` 与 `frame_static_parent(child_f, parent_f)`。
-- **确定性 Fallthrough 闭合计划（`StaticAnalysis.cpp`）**：对非 `frame_always_breaks` 的 `static_frame`，在主干直线路径上模拟 `#bind` / `#drop`（穿透单态 `#evaluate`），生成精确的闭合结构体字段偏移表 `StaticFallthroughPlan`。
+- **Stratum 3**：判定 `frame_dynamic_field`（仅 `#bind` 动态键；`#field` 动态键可由静态帧只读 `ShapeLayout` 在运行期处理）、`frame_has_non_mono_call`（仅限本帧就地 `#evaluate` / `#branch`，子 `#block` 不再连坐父帧）、`frame_has_bad_bind`（允许 `#bind(sym, #allocate | #allocate_val | #block)`）、`frame_has_bad_intrinsic`、`frame_has_bad_fallthrough`（非 always-breaks 帧存在条件 `#bind`/`#drop` 或非常量 `mut`）以及**跨帧 `#drop` 守卫**（任意后代帧若可能 `#drop` 到本帧槽位或未知目标，则否决本帧静态化）。
+- **Stratum 3→4（无 `transitive_from_child` 连坐）**：动态子帧不再向上否决静态父帧；仅在父帧自身违规或子帧返回值 shape 未知（非闭合静态）时才否决父帧。同时导出 `frame_anon_slot_expr(f, expr_id)`，为静态帧内的未绑定 `#block` / `#allocate` / `#allocate_val` 统一预留匿名槽（`StaticAnonSlot{expr_id, shape_id}`）。
+- **开放静态性 vs 闭合静态性解耦（`StaticAnalysis.cpp`）**：对**所有** `is_block_frame`（含“开放动态、闭合静态”的子帧）计算 `StaticFallthroughPlan`（含 `closed_shape_id`）与统一求值结果形状 `frame_eval_shape(f)`（覆盖 `#break` 唯一 shape 与确定性 fallthrough 闭合 shape）。
 
 ---
 
-## 5. 统一静态帧 ABI（负偏移 `parent` 胖指针 + 编译期 `ShapeLayout`）
+## 5. 统一 `frame_stack` 静态帧 ABI 与 `dst_ptr` 返回协议（RFC-002）
 
-所有 `static_frame` 在 LLVM 后端采用统一的栈帧内存布局与单参数调用约定：
+所有 `static_frame` 与动态 `OpenFrame` 统一在当前协程的 `coro->frame_stack` 栈顶分配并压入 `Coroutine::frames`（见 `std/design/rfcs/002-unified-frame-stack-and-return-protocol.md`）：
 
-```text
-[ optional align pad | parent: PointerLayout (24B, align 8) ] | (this.addr)[ slot_0 @ off_0, slot_1 @ off_1, ... ]
-                                                                ▲
-                                                                └── this_sf（对齐至 max_align >= 8）
-```
-
-1. **零头部字段语义**：`this.addr` 处直接开始首个槽位（遵循 `CORE_SPEC.md` §3.1），父帧胖指针固定位于 `this.addr - 24`（`header_size = align_up(24, max_align)`，保证 `this.addr` 与 `this.addr - 24` 同时满足对齐要求）。
-2. **编译期只读 `ShapeLayout`**：每个静态帧在模块初始化 `.lang_const_init` 期间通过 `lang_rt_make_sf_shape` 注册唯一 `ShapeLayout*`（独立实例地址，绝不与普通用户结构体撞址；`size = max(1, body_size) > 0`，槽位相对偏移与栈帧字节偏移完全一致）。`ShapeArena::field_of`、`lang_rt_deref`、`lang_rt_write` 无需任何修改即可透明操作物化后的 `#this` 胖指针；`lang_rt_parent` 在 `AotBridge.cpp` 中识别已注册的静态帧 `shape_ptr` 并直接读取 `*(const PointerLayout*)(p.addr - 24)`。
-3. **单参数 `@lang_sf_proto_<N>`**：所有静态帧原型函数统一签名 `(ptr %ctx, ptr %out_is_break, [ptr %out_val], ptr %this_sf)`，彻底移除 flat display 参数展开与 `compute_max_parent_hops`。
-   - 当 `frame_static_parent(child, parent)` 单态且父帧也是 `static_frame` 时，`#parent(#this)` 直接从 `*(i64*)(this_sf - 24)` 加载父帧指针并继续走零开销静态 `GEP`。
-   - 当父帧为动态帧或多态/递归父帧时，直接从 `this_sf - 24` 装箱 24B `PointerLayout`（零 `lang_rt_parent` 调用）。
+1. **统一 `frame_stack` 压帧/退帧**：进入静态帧调用 `lang_rt_push_static_frame(ctx, body_size, max_align, &rodata_open_shape)`，在 `frame_stack` 上分配 `body_size` 字节并压入 `FrameDesc{StaticFrame{base, saved_sp, &rodata_open_shape}}`；退出直接复用 `lang_rt_pop_frame(ctx)` 或 `finish_frame_break` / `finish_static_frame_close`。静态帧不再使用 C 栈 `alloca` 或 `this.addr - 24` 负偏移头。
+2. **`.rodata` 只读 `open_shape` 与 `closed_shape`**：每个静态帧在编译期 `.rodata` 生成开放帧 `ShapeLayout`（`size = body_size`，含绑定槽与 `sym == 0` 匿名槽，fallthrough 存活字段排在前面以保证 `src_offsets` 严格递增）及 fallthrough `closed_shape`。静态帧开放槽中 ZST 占 0B，且静态帧字段的 `#drop` 为运行期 no-op。
+3. **单参数 `@lang_sf_proto_<N>`**：签名统一为 `(ptr %ctx, ptr %out_is_break, [ptr %out_val], ptr %this_sf)`；内部对本帧槽位做直接 `GEP` 读写，对嵌套静态子块采用统一 `dst_ptr` 返回协议（静态父帧传预留槽指针 `parent_slot_ptr`，动态父帧传 `frame_stack.mark()`）与两阶段原地闭合算法（零 `#deref(#block)` 特判）。
 
 ---
 
@@ -139,9 +131,11 @@ Soufflé 要求所有否定（`!`）与聚合（`count`）必须满足**分层�
 
 | IDB `.output` 关系 | 供 `LlvmBackend` 驱动的优化 |
 | :--- | :--- |
-| `static_frame(f)` + `frame_static_slot(f, sym, sh)` | 统一静态帧布局、`alloca` 槽位直读写与只读 `ShapeLayout` 注册 |
-| `frame_always_breaks(f)` + `StaticFallthroughPlan` | 消除不可达 fallthrough 分支或生成确定性闭合结构体 |
-| `frame_static_parent(child_f, parent_f)` | 单态静态父帧直接 `GEP` 跨帧访问（无需 flat display） |
+| `static_frame(f)` + `frame_static_slot(f, sym, sh)` | 统一 `frame_stack` 静态帧布局、槽位直接 `GEP` 读写与 `.rodata` `open_shape` |
+| `is_block_frame(f)` + `frame_slot_unique_shape` + `frame_has_break` + `frame_break_unique_shape` | 计算所有 block 帧的 `StaticFallthroughPlan` 与统一 `frame_eval_shape(f)`（支持静态父帧调用动态子帧） |
+| `frame_anon_slot_expr(f, e)` | 为静态帧内未绑定 `#block` / `#allocate` / `#allocate_val` 预留 `StaticAnonSlot` |
+| `frame_always_breaks(f)` + `StaticFallthroughPlan` | 消除不可达 fallthrough 分支或驱动两阶段原地闭合 `lang_rt_finish_static_frame_close` |
+| `frame_static_parent(child_f, parent_f)` | 单态静态父帧跨帧访问优化 |
 | `monomorphic_eval` / `monomorphic_block` / `monomorphic_branch` | 单态 `Prototype` 去虚化、直调与单参数 `@lang_sf_proto_<N>` |
 | `expr_const_sym(e, sym)` / `expr_const_raw1(e, b)` | 常量 `#field` 静态偏移 `GEP` 与常量 `mut` 折叠 |
 | `expr_static_shape(e, sh)` + `expr_const_shape_val(e, sh)` | `sret` 无装箱返回、同质 `#branch` 合并与标量去装箱 |

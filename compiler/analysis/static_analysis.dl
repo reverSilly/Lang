@@ -98,6 +98,7 @@
 .decl proto_runs_in(p: number, f: number)
 .decl frame_parent(child_f: number, parent_f: number)
 .decl is_block_frame(f: number)
+.output is_block_frame
 .decl active_expr(f: number, e: number)
 .decl active_builtin(f: number, e: number, k: number)
 .decl active_seq_last(f: number, seq: number, last: number)
@@ -309,10 +310,35 @@ slot_type_shape(f, sym, sh),
 slot_unknown_val(f, sym) :-
     bind_target(f, _, sym, ptr_e), ptr_alloc_shape(f, ptr_e, sh).
 
-// #bind(sym, ptr) from any non-alloc pointer -> conservatively unknown
+// #bind(sym, #block(...)) inherits block break/trivial-unit shape (fallthrough closed shapes resolved in post-pass)
+slot_type_shape(f, sym, sh),
+slot_unknown_val(f, sym) :-
+    bind_target(f, _, sym, ptr_e), expr_builtin(ptr_e, K_BLOCK),
+    frame_break_shape(ptr_e, sh).
+slot_type_shape(f, sym, SH_UNIT),
+slot_unknown_val(f, sym) :-
+    bind_target(f, _, sym, ptr_e), expr_builtin(ptr_e, K_BLOCK),
+    expr_arg_count(ptr_e, 2), block_target(ptr_e, bp),
+    proto_may_fallthrough(bp, ptr_e), proto_is_trivial_unit_fallthrough(bp).
 slot_unknown_val(f, sym),
 slot_unknown_shape(f, sym) :-
-    bind_target(f, _, sym, ptr_e), expr_builtin(ptr_e, k), k != K_ALLOCATE_VAL, k != K_ALLOCATE.
+    bind_target(f, _, sym, ptr_e), expr_builtin(ptr_e, K_BLOCK),
+    (block_has_unknown(ptr_e) ; frame_break_unknown_shape(ptr_e)).
+slot_unknown_val(f, sym),
+slot_unknown_shape(f, sym) :-
+    bind_target(f, _, sym, ptr_e), expr_builtin(ptr_e, K_BLOCK),
+    block_target(ptr_e, bp), proto_may_fallthrough(bp, ptr_e),
+    !proto_is_trivial_unit_fallthrough(bp).
+slot_unknown_val(f, sym),
+slot_unknown_shape(f, sym) :-
+    bind_target(f, _, sym, ptr_e), expr_builtin(ptr_e, K_BLOCK),
+    expr_arg_count(ptr_e, n), n > 2,
+    block_target(ptr_e, bp), proto_may_fallthrough(bp, ptr_e).
+
+// #bind(sym, ptr) from any other non-alloc/non-block pointer -> conservatively unknown
+slot_unknown_val(f, sym),
+slot_unknown_shape(f, sym) :-
+    bind_target(f, _, sym, ptr_e), expr_builtin(ptr_e, k), k != K_ALLOCATE_VAL, k != K_ALLOCATE, k != K_BLOCK.
 
 // #block(proto, is_mut, sym_i, val_i, mut_i, ...) initial frame seeding:
 // Each (sym_i, val_i, mut_i) triple is evaluated in caller_f and bound in child frame b.
@@ -605,6 +631,7 @@ expr_static_slot(e, tf, sym) :-
 slot_shape_count(f, sym, c) :- slot_type_shape(f, sym, _), c = count : { slot_type_shape(f, sym, _) }.
 
 .decl frame_slot_unique_shape(f: number, sym: number, sh: number)
+.output frame_slot_unique_shape
 frame_slot_unique_shape(f, sym, sh) :-
     frame_has_slot(f, sym), slot_type_shape(f, sym, sh),
     slot_shape_count(f, sym, 1), !slot_unknown_shape(f, sym).
@@ -613,6 +640,21 @@ frame_slot_unique_shape(f, sym, sh) :-
 .output frame_always_breaks
 frame_always_breaks(f) :-
     is_block_frame(f), monomorphic_block(f, p), !proto_may_fallthrough(p, f).
+
+.decl frame_has_break(f: number)
+.output frame_has_break
+frame_has_break(f) :-
+    is_block_frame(f), proto_break_expr(_, f, _).
+
+.decl frame_break_shape_count_all(f: number, c: number)
+frame_break_shape_count_all(f, c) :-
+    is_block_frame(f), c = count : { frame_break_shape(f, _) }.
+
+.decl frame_break_unique_shape(f: number, sh: number)
+.output frame_break_unique_shape
+frame_break_unique_shape(f, sh) :-
+    is_block_frame(f), !frame_break_unknown_shape(f),
+    frame_break_shape_count_all(f, 1), frame_break_shape(f, sh).
 
 // 7. Sunk can_lower_static_block checks (Stratum 3)
 .decl frame_dynamic_field(f: number)
@@ -625,8 +667,6 @@ frame_dynamic_field(b) :-
 .decl frame_has_non_mono_call(f: number)
 frame_has_non_mono_call(f) :- active_builtin(f, ev, K_EVALUATE), !monomorphic_eval(ev, _).
 frame_has_non_mono_call(f) :- active_builtin(f, br, K_BRANCH), (idx = 1 ; idx = 2), !monomorphic_branch(br, idx, _).
-frame_has_non_mono_call(f) :- active_builtin(f, b, K_BLOCK), !monomorphic_block(b, _).
-frame_has_non_mono_call(f) :- active_builtin(f, b, K_BLOCK), monomorphic_block(b, bp), !is_ast_proto(bp).
 
 .decl frame_has_bad_bind(f: number)
 frame_has_bad_bind(f) :-
@@ -634,7 +674,7 @@ frame_has_bad_bind(f) :-
     expr_const_sym(sym_e, sym), !frame_slot_unique_shape(f, sym, _).
 frame_has_bad_bind(f) :-
     active_builtin(f, be, K_BIND), expr_arg(be, 1, ptr_e),
-    expr_builtin(ptr_e, k), k != K_ALLOCATE_VAL, k != K_ALLOCATE.
+    expr_builtin(ptr_e, k), k != K_ALLOCATE_VAL, k != K_ALLOCATE, k != K_BLOCK.
 frame_has_bad_bind(f) :-
     active_builtin(f, be, K_BIND), expr_arg(be, 1, ptr_e), !expr_builtin(ptr_e, _).
 frame_has_bad_bind(b) :-
@@ -658,7 +698,11 @@ frame_has_non_const_bind_mut(b) :-
 frame_has_bad_fallthrough(f) :- is_block_frame(f), !frame_always_breaks(f), frame_has_conditional_bind_or_drop(f).
 frame_has_bad_fallthrough(f) :- is_block_frame(f), !frame_always_breaks(f), frame_has_non_const_bind_mut(f).
 
-// 8. StaticFrame eligibility (Stratum 3->4: transitive disqualification up frame_parent)
+// 8. StaticFrame eligibility (RFC-002: open-static decoupled from child frames; guarded against cross-frame #drop)
+.decl frame_ancestor(f: number, anc: number)
+frame_ancestor(f, p) :- frame_parent(f, p).
+frame_ancestor(f, anc) :- frame_parent(f, p), frame_ancestor(p, anc).
+
 .decl frame_disqualified(f: number)
 frame_disqualified(f) :- frame_escapes(f).
 frame_disqualified(f) :- frame_dynamic_field(f).
@@ -670,11 +714,28 @@ frame_disqualified(f) :- frame_has_bad_intrinsic(f).
 frame_disqualified(f) :- frame_has_bad_fallthrough(f).
 frame_disqualified(f) :- is_block_frame(f), !monomorphic_block(f, _).
 frame_disqualified(f) :- is_block_frame(f), monomorphic_block(f, bp), !is_ast_proto(bp).
-frame_disqualified(parent_f) :- frame_disqualified(child_f), frame_parent(child_f, parent_f).
+// Cross-frame #drop guard: static frames can never be dropped by a dynamic child frame.
+frame_disqualified(target_f) :-
+    active_builtin(f, d, K_DROP), expr_arg(d, 0, ptr_e),
+    ptr_slot(f, ptr_e, target_f, _), target_f != f.
+frame_disqualified(anc) :-
+    active_builtin(f, d, K_DROP), expr_arg(d, 0, ptr_e),
+    !expr_static_slot(ptr_e, f, _), frame_ancestor(f, anc).
 
 .decl static_frame(f: number)
 .output static_frame
 static_frame(f) :- is_block_frame(f), !frame_disqualified(f).
+
+// Anonymous slot-producing expressions (#block / #allocate / #allocate_val) not directly bound via #bind.
+.decl bound_slot_expr(f: number, e: number)
+bound_slot_expr(f, ptr_e) :- active_builtin(f, b, K_BIND), expr_arg(b, 1, ptr_e).
+
+.decl frame_anon_slot_expr(f: number, e: number, k: number)
+.output frame_anon_slot_expr
+frame_anon_slot_expr(f, e, k) :-
+    static_frame(f), active_builtin(f, e, k),
+    (k = K_BLOCK ; k = K_ALLOCATE ; k = K_ALLOCATE_VAL),
+    !bound_slot_expr(f, e).
 
 // 9. Static slot shapes for StaticFrames
 .decl frame_static_slot(f: number, sym: number, sh: number)

@@ -97,7 +97,9 @@ static void test_aot_proto_block_break_and_exit_code() {
     uint8_t* p_ps = lang_rt_scratch_push(ctx, &p_struct_addr, 8, 8);
     Value p_struct{reinterpret_cast<uint64_t>(&lang_builtin_shape_prototype), p_ps};
 
-    Value blk_ptr = lang_rt_block(ctx, p_struct, 0, 0, nullptr, nullptr, nullptr);
+    uint8_t* dst1 = lang_rt_frame_stack_mark(ctx);
+    Value blk_placed = lang_rt_block(ctx, p_struct, 0, nullptr, nullptr, nullptr, dst1);
+    Value blk_ptr = lang_rt_register_live_slot(ctx, blk_placed, 0);
     Value closed_val = lang_rt_deref(ctx, blk_ptr);
     assert(lang_rt_extract_exit_code(ctx, closed_val) == 42);
 
@@ -113,7 +115,9 @@ static void test_aot_proto_block_break_and_exit_code() {
     uint64_t par_sym = lang_rt_intern_sym(ctx, "__parent", 8);
     Value par_val = lang_rt_this(ctx);
     uint8_t par_mut = 0;
-    Value brk_ptr = lang_rt_block(ctx, p_brk, 0, 1, &par_sym, &par_val, &par_mut);
+    uint8_t* dst2 = lang_rt_frame_stack_mark(ctx);
+    Value brk_placed = lang_rt_block(ctx, p_brk, 1, &par_sym, &par_val, &par_mut, dst2);
+    Value brk_ptr = lang_rt_register_live_slot(ctx, brk_placed, 0);
     Value brk_val = lang_rt_deref(ctx, brk_ptr);
     assert(read_u64(ctx, brk_val) == 77);
 

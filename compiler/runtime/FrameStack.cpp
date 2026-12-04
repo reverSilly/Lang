@@ -182,6 +182,8 @@ PointerLayout FrameDesc::allocate(uint64_t shape_addr, bool is_mut) {
     });
     d.addr_to_idx.emplace(addr, idx);
     sync_fields_on_append(d);
+    d.open_shape.size = static_cast<uint64_t>(d.frame_stack->mark() - base_ptr);
+    if (alloc_al > d.open_shape.align) d.open_shape.align = alloc_al;
     return entry_pointer(d.entries[idx]);
 }
 
@@ -213,6 +215,38 @@ PointerLayout FrameDesc::allocate_val(
     });
     d.addr_to_idx.emplace(addr, idx);
     sync_fields_on_append(d);
+    d.open_shape.size = static_cast<uint64_t>(d.frame_stack->mark() - base_ptr);
+    if (alloc_al > d.open_shape.align) d.open_shape.align = alloc_al;
+    return entry_pointer(d.entries[idx]);
+}
+
+PointerLayout FrameDesc::register_live_slot(uint8_t* mem, uint64_t shape_addr, bool is_mut) {
+    DynamicFrame& d = require_dynamic("FrameDesc::register_live_slot");
+    const auto* s = reinterpret_cast<const ShapeLayout*>(shape_addr);
+    if (!s) {
+        throw std::invalid_argument("FrameDesc::register_live_slot: null shape");
+    }
+    const uint64_t alloc_al = (s->align == 0) ? 1 : s->align;
+    // Open-frame ZST gets a 1-byte step owned by the dynamic parent frame so every slot has a unique address.
+    if (s->size == 0) {
+        uint8_t* min_end = mem + 1;
+        if (min_end > d.frame_stack->mark()) {
+            d.frame_stack->alloc(static_cast<uint64_t>(min_end - d.frame_stack->mark()), 1);
+        }
+    }
+    const uint64_t addr = reinterpret_cast<uint64_t>(mem);
+    const uint64_t delta = addr - frame_addr();
+    const size_t idx = d.entries.size();
+    d.entries.push_back(FieldEntry{
+        0ULL,
+        static_cast<uint8_t>(SlotState::Live),
+        {},
+        PointerLayout{delta, shape_addr, static_cast<uint8_t>(is_mut ? 1 : 0)},
+    });
+    d.addr_to_idx.emplace(addr, idx);
+    sync_fields_on_append(d);
+    d.open_shape.size = static_cast<uint64_t>(d.frame_stack->mark() - base_ptr);
+    if (alloc_al > d.open_shape.align) d.open_shape.align = alloc_al;
     return entry_pointer(d.entries[idx]);
 }
 
@@ -366,6 +400,97 @@ FrameDesc* Coroutine::current_frame() noexcept {
     return frames.empty() ? nullptr : &frames.back();
 }
 
+namespace {
+
+uint8_t* align_up_ptr(uint8_t* p, uint64_t align) noexcept {
+    const uintptr_t a = (align == 0) ? 1 : static_cast<uintptr_t>(align);
+    const uintptr_t u = reinterpret_cast<uintptr_t>(p);
+    return reinterpret_cast<uint8_t*>((u + a - 1) & ~(a - 1));
+}
+
+// Unified two-pass in-place frame close (RFC-002 §2.3):
+//   Pass 1 (forward): compact live bound fields tightly to dst_ptr (tight_off[i] <= src_off[i])
+//   Pass 2 (backward): expand & align to aligned_dst = align_up(dst_ptr, closed_align) + zero padding
+// Works identically for all 4 dynamic/static parent-child combinations with zero branches.
+Value close_frame_two_pass(
+    Coroutine& coro,
+    const ShapeLayout* closed_shape,
+    std::span<const uint64_t> src_offsets,
+    uint8_t* dst_ptr) {
+    if (coro.frames.empty()) {
+        throw std::runtime_error("Coroutine::close_frame_two_pass: empty frame stack");
+    }
+    if (!closed_shape) {
+        throw std::runtime_error("Coroutine::close_frame_two_pass: null closed_shape");
+    }
+    FrameDesc& child = coro.frames.back();
+    uint8_t* const base = child.base_ptr;
+    uint8_t* const saved_sp = child.saved_sp;
+    const uint64_t closed_shape_addr = reinterpret_cast<uint64_t>(closed_shape);
+    const uint64_t total_sz = closed_shape->size;
+    const uint64_t closed_align = closed_shape->align ? closed_shape->align : 1;
+    const FieldEntry* closed_entries = closed_shape->fields.entries_begin();
+    const size_t n = src_offsets.size();
+
+    uint8_t* const aligned_dst = align_up_ptr(dst_ptr, closed_align);
+    uint8_t* const obj_end = aligned_dst + total_sz;
+    if (obj_end > coro.frame_stack.mark()) {
+        coro.frame_stack.alloc(static_cast<uint64_t>(obj_end - coro.frame_stack.mark()), 1);
+    }
+
+    if (total_sz > 0) {
+        // Pass 1: forward compact (no internal padding; moves strictly toward lower addresses).
+        std::vector<uint64_t> tight_offs(n);
+        uint64_t cur_tight = 0;
+        for (size_t i = 0; i < n; ++i) {
+            tight_offs[i] = cur_tight;
+            const auto* sub = reinterpret_cast<const ShapeLayout*>(closed_entries[i].sub_shape_addr());
+            const uint64_t fsz = sub ? sub->size : 0;
+            if (fsz > 0) {
+                uint8_t* d = dst_ptr + cur_tight;
+                const uint8_t* s = base + src_offsets[i];
+                if (d != s) {
+                    std::memmove(d, s, static_cast<size_t>(fsz));
+                }
+                cur_tight += fsz;
+            }
+        }
+
+        // Pass 2: backward align & expand (moves strictly toward higher addresses) + zero padding.
+        uint64_t prev_end = total_sz;
+        for (size_t i = n; i-- > 0;) {
+            const auto* sub = reinterpret_cast<const ShapeLayout*>(closed_entries[i].sub_shape_addr());
+            const uint64_t fsz = sub ? sub->size : 0;
+            const uint64_t coff = closed_entries[i].offset();
+            const uint64_t fend = coff + fsz;
+            if (prev_end > fend) {
+                std::memset(aligned_dst + fend, 0, static_cast<size_t>(prev_end - fend));
+            }
+            if (fsz > 0) {
+                uint8_t* d = aligned_dst + coff;
+                const uint8_t* s = dst_ptr + tight_offs[i];
+                if (d != s) {
+                    std::memmove(d, s, static_cast<size_t>(fsz));
+                }
+            }
+            prev_end = coff;
+        }
+        if (prev_end > 0) {
+            std::memset(aligned_dst, 0, static_cast<size_t>(prev_end));
+        }
+    }
+
+    coro.frames.pop_back();
+    if (!coro.frames.empty()) {
+        coro.frames.back().pop_child_entry();
+    }
+    uint8_t* const new_sp = (obj_end > saved_sp) ? obj_end : saved_sp;
+    coro.frame_stack.reset(new_sp);
+    return Value{closed_shape_addr, aligned_dst};
+}
+
+} // namespace
+
 FrameDesc* Coroutine::push_frame() {
     uint8_t* sp = frame_stack.mark();
     auto dyn = std::make_unique<DynamicFrame>();
@@ -387,6 +512,25 @@ FrameDesc* Coroutine::push_frame() {
     return &f;
 }
 
+uint8_t* Coroutine::push_static_frame(
+    uint64_t body_size, uint64_t align, const ShapeLayout* open_shape) {
+    uint8_t* saved_sp = frame_stack.mark();
+    uint8_t* base_ptr = frame_stack.alloc(body_size, align ? align : 1);
+    const uint64_t child_shape_addr = reinterpret_cast<uint64_t>(open_shape);
+
+    if (!frames.empty()) {
+        FrameDesc& parent = frames.back();
+        const uint64_t child_delta = reinterpret_cast<uint64_t>(base_ptr) - parent.frame_addr();
+        parent.push_child_entry(child_delta, child_shape_addr);
+    }
+
+    FrameDesc& f = frames.emplace_back();
+    f.base_ptr = base_ptr;
+    f.saved_sp = saved_sp;
+    f.meta = open_shape;
+    return base_ptr;
+}
+
 void Coroutine::pop_frame() {
     if (frames.empty()) {
         throw std::runtime_error("Coroutine::pop_frame: empty frame stack");
@@ -399,17 +543,80 @@ void Coroutine::pop_frame() {
     frame_stack.reset(saved_sp);
 }
 
+Value Coroutine::finish_frame_break(const Value& break_val, uint8_t* dst_ptr) {
+    if (frames.empty()) {
+        throw std::runtime_error("Coroutine::finish_frame_break: empty frame stack");
+    }
+    uint8_t* const saved_sp = frames.back().saved_sp;
+    const auto* s = break_val.shape();
+    const uint64_t bsz = s ? s->size : 0;
+    const uint64_t bal = (s && s->align) ? s->align : 1;
+
+    uint8_t* const aligned_dst = align_up_ptr(dst_ptr, bal);
+    uint8_t* const obj_end = aligned_dst + bsz;
+    if (obj_end > frame_stack.mark()) {
+        frame_stack.alloc(static_cast<uint64_t>(obj_end - frame_stack.mark()), 1);
+    }
+    if (bsz > 0 && break_val.ptr != nullptr && aligned_dst != break_val.ptr) {
+        std::memmove(aligned_dst, break_val.ptr, static_cast<size_t>(bsz));
+    }
+
+    frames.pop_back();
+    if (!frames.empty()) {
+        frames.back().pop_child_entry();
+    }
+    uint8_t* const new_sp = (obj_end > saved_sp) ? obj_end : saved_sp;
+    frame_stack.reset(new_sp);
+    return Value{break_val.shape_addr, aligned_dst};
+}
+
+Value Coroutine::finish_frame_close(ShapeArena& shapes, uint8_t* dst_ptr) {
+    if (frames.empty()) {
+        throw std::runtime_error("Coroutine::finish_frame_close: empty frame stack");
+    }
+    const DynamicFrame* d = frames.back().dynamic();
+    std::vector<const FieldEntry*> live_slots;
+    if (d) {
+        live_slots.reserve(d->bound_count);
+        for (const FieldEntry& fe : d->entries) {
+            if (fe.is_bound() && fe.slot_state() == SlotState::Live) {
+                live_slots.push_back(&fe);
+            }
+        }
+    }
+    // Sort by original frame_stack offset ascending, then recompute compact aligned offsets via intern_struct_auto.
+    std::sort(live_slots.begin(), live_slots.end(), [](const FieldEntry* a, const FieldEntry* b) {
+        return a->offset() < b->offset();
+    });
+
+    std::vector<ShapeArena::FieldSpec> specs;
+    std::vector<uint64_t> src_offsets;
+    specs.reserve(live_slots.size());
+    src_offsets.reserve(live_slots.size());
+    for (const FieldEntry* fe : live_slots) {
+        specs.push_back({fe->sym, fe->sub_shape_addr(), fe->mutability()});
+        src_offsets.push_back(fe->offset());
+    }
+
+    uint64_t closed_shape_addr = shapes.intern_struct_auto(specs);
+    const auto* closed_shape = reinterpret_cast<const ShapeLayout*>(closed_shape_addr);
+    return close_frame_two_pass(*this, closed_shape, src_offsets, dst_ptr);
+}
+
+Value Coroutine::finish_static_frame_close(
+    const ShapeLayout* closed_shape,
+    std::span<const uint64_t> src_offsets,
+    uint8_t* dst_ptr) {
+    return close_frame_two_pass(*this, closed_shape, src_offsets, dst_ptr);
+}
+
 PointerLayout Coroutine::close_current_frame(ShapeArena& shapes, bool is_mut) {
     if (frames.size() < 2) {
         throw std::runtime_error("Coroutine::close_current_frame: no parent frame");
     }
-    uint8_t* m = scratch_stack.mark();
-    std::span<const uint8_t> packed;
-    uint64_t closed_shape_addr = pack_closed_frame(frames.back(), shapes, scratch_stack, packed);
-    pop_frame();
-    PointerLayout res = frames.back().allocate_val(closed_shape_addr, packed, is_mut);
-    scratch_stack.reset(m);
-    return res;
+    uint8_t* dst = frames.back().saved_sp;
+    Value placed = finish_frame_close(shapes, dst);
+    return frames.back().register_live_slot(placed.ptr, placed.shape_addr, is_mut);
 }
 
 PointerLayout Coroutine::root_frame_pointer() const noexcept {

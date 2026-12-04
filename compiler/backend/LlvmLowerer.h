@@ -106,6 +106,7 @@ private:
         uint64_t alloc_size = 1;   // == body_size (no negative-offset header)
         std::vector<StaticSlotLayout> slots;
         std::unordered_map<int32_t, size_t> sym_id_to_idx;
+        std::unordered_map<int32_t, size_t> anon_expr_to_idx;
         SymNameMap sym_name_to_idx;
     };
 
@@ -209,7 +210,7 @@ private:
     LoweredVal emit_direct_proto_and_check_break(llvm::Function* fn);
     LoweredVal emit_eval_proto_and_check_break(llvm::Value* proto_val);
     llvm::Function* try_monomorphic_target(const Ast::Expr* expr, int branch_idx = 0);
-    std::optional<LoweredVal> try_lower_static_frame_builtin(const Ast::BuiltinExpr& b, bool& handled);
+    std::optional<LoweredVal> try_lower_static_frame_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled);
     std::optional<LoweredVal> lower_memory_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr);
     std::optional<LoweredVal> lower_control_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled);
     struct PackedBlockSeeds {
@@ -242,7 +243,9 @@ private:
     uint32_t intern_const_sym(std::string_view text);
     llvm::Value* emit_make_sym(std::string_view text);
     uint32_t intern_const_value(const Ast::AstValue& av);
+    llvm::GlobalVariable* emit_sf_shape_gv(int32_t frame_id);
     llvm::Value* emit_sf_shape_addr(int32_t frame_id);
+    llvm::Value* emit_u64_array_global(llvm::ArrayRef<uint64_t> vals, const char* prefix);
     void finalize_const_table_and_emit_init();
 
     // Native LLVM intrinsic lowering (LlvmIntrinsics.cpp)
@@ -252,6 +255,7 @@ private:
     // Unified static-frame proto lowering, StaticPlace & sret (LlvmStaticFrame.cpp)
     const StaticFrameLayout& get_or_create_static_frame_layout(int32_t frame_id);
     const StaticSlotLayout* find_static_slot(int32_t frame_id, int32_t sym_id);
+    const StaticSlotLayout* find_static_anon_slot(int32_t frame_id, int32_t expr_id);
     const StaticSlotLayout* find_current_static_slot_by_name(std::string_view slot_name);
     llvm::Value* emit_sf_slot_ptr(llvm::Value* frame_ptr, const StaticSlotLayout& sl);
     llvm::Value* emit_static_place_ptr(const StaticPlace& place);
@@ -272,9 +276,16 @@ private:
         int32_t sret_shape_id,
         llvm::Value* this_sf_ptr,
         bool propagate_break);
-    std::optional<LoweredVal> emit_static_block_call(const Ast::BuiltinExpr& b, const Ast::Expr* block_expr, const Ast::ExprPtr& body);
-    std::optional<LoweredVal> try_emit_static_block(
-        const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool unwrap_deref);
+    llvm::Value* emit_static_block_placed(
+        const Ast::BuiltinExpr& b,
+        const Ast::Expr* block_expr,
+        const Ast::ExprPtr& body,
+        llvm::ArrayRef<LoweredVal> seed_args,
+        llvm::Value* dst_ptr);
+    std::optional<LoweredVal> emit_block_unified(
+        const Ast::BuiltinExpr& b,
+        const Ast::Expr* expr,
+        const StaticSlotLayout* bound_slot = nullptr);
     std::optional<LoweredVal> emit_monomorphic_proto_in_static_frame(int32_t proto_id);
 
     llvm::LLVMContext& ctx_;
