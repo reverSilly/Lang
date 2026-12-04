@@ -26,9 +26,9 @@ static void test_io_read_write_and_symbols_intern() {
 
     auto* rf = rt.current_frame();
     rf->bind(rt.symbols.intern("p_path"),
-             rt.allocate_val(rt.make_raw_bytes(tmp_path.data(), tmp_path.size()), false)->pointer());
+             rt.allocate_val(rt.make_raw_bytes(tmp_path.data(), tmp_path.size()), false));
     rf->bind(rt.symbols.intern("p_data"),
-             rt.allocate_val(rt.make_raw_bytes(payload.data(), payload.size()), false)->pointer());
+             rt.allocate_val(rt.make_raw_bytes(payload.data(), payload.size()), false));
 
     // Write file, read it back, intern its bytes to a Symbol, and verify
     Value sym_val = ev.run(fe.parse(R"(
@@ -56,9 +56,9 @@ static void test_intrinsics_bytes_u8_and_eq_shape() {
     const std::string text = "\"42\"";
     auto* rf = rt.current_frame();
     rf->bind(rt.symbols.intern("raw_str"),
-             rt.allocate_val(rt.make_raw_bytes(text.data(), text.size()), false)->pointer());
-    rf->bind(rt.symbols.intern("v1"), rt.allocate_val(rt.push<uint64_t>(rt.shapes.raw8_shape, 1), false)->pointer());
-    rf->bind(rt.symbols.intern("v2"), rt.allocate_val(rt.push<uint64_t>(rt.shapes.raw8_shape, 2), false)->pointer());
+             rt.allocate_val(rt.make_raw_bytes(text.data(), text.size()), false));
+    rf->bind(rt.symbols.intern("v1"), rt.allocate_val(rt.push<uint64_t>(rt.shapes.raw8_shape, 1), false));
+    rf->bind(rt.symbols.intern("v2"), rt.allocate_val(rt.push<uint64_t>(rt.shapes.raw8_shape, 2), false));
 
     // Slice "42" -> 42, read byte at index 1 ('2' == 50), convert u8 -> i64
     Value ch_i64 = ev.run(fe.parse(R"(
@@ -119,7 +119,7 @@ static void test_syntax_cst_view_bytes_and_child_view_sym() {
     const std::string sample = "foo:bar";
     auto* rf = rt.current_frame();
     rf->bind(rt.symbols.intern("sample_src"),
-             rt.allocate_val(rt.make_raw_bytes(sample.data(), sample.size()), false)->pointer());
+             rt.allocate_val(rt.make_raw_bytes(sample.data(), sample.size()), false));
 
     // Build handler in C++ AST for concise unit testing of cst_view_bytes & cst_child_view_sym
     // Handler returns ast.value(cst_view_bytes(node))
@@ -128,7 +128,7 @@ static void test_syntax_cst_view_bytes_and_child_view_sym() {
         #bind(val, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), cst_view_bytes))), #deref(#field(#this, F)))) ;
         #evaluate(#deref(#field(#field(#field(#this, capabilities), ast), value)))
     )"));
-    rf->bind(rt.symbols.intern("h_bytes"), rt.allocate_val(rt.make_proto(handler_bytes), false)->pointer());
+    rf->bind(rt.symbols.intern("h_bytes"), rt.allocate_val(rt.make_proto(handler_bytes), false));
 
     uint64_t handler_child1 = rt.prototypes.create_ast(fe.parse(R"(
         #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
@@ -136,7 +136,7 @@ static void test_syntax_cst_view_bytes_and_child_view_sym() {
         #bind(val, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), cst_child_view_sym))), #deref(#field(#this, F)))) ;
         #evaluate(#deref(#field(#field(#field(#this, capabilities), ast), value)))
     )"));
-    rf->bind(rt.symbols.intern("h_child1"), rt.allocate_val(rt.make_proto(handler_child1), false)->pointer());
+    rf->bind(rt.symbols.intern("h_child1"), rt.allocate_val(rt.make_proto(handler_child1), false));
 
     Value bytes_res = ev.run(fe.parse(R"(
         #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
@@ -235,7 +235,7 @@ void test_install_runtime_isolation() {
     RuntimeContext rt;
     install_runtime_capabilities(rt);
 
-    ConstructingFrame* root = rt.current_frame();
+    FrameDesc* root = rt.current_frame();
     PointerLayout caps_ptr = root->field(rt.symbols.intern("capabilities"));
     assert(!caps_ptr.is_null());
 
@@ -261,7 +261,7 @@ static void test_prototype_factory_intrinsics() {
 
     auto* rf = rt.current_frame();
     auto bind_val = [&](const char* name, const Value& v) {
-        rf->bind(rt.symbols.intern(name), rt.allocate_val(v, false)->pointer());
+        rf->bind(rt.symbols.intern(name), rt.allocate_val(v, false));
     };
 
     // Integer arithmetic, signed vs unsigned div/rem, shifts, bitwise, sext/zext/trunc
@@ -388,20 +388,20 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
     auto* trf = target_rt.current_frame();
     assert(trf->field(target_rt.symbols.intern("capabilities")).is_null());
 
-    trf->bind(target_rt.symbols.intern("fm"), target_rt.allocate_val(intern_ast_value(target_rt, fm_mod_ast), false)->pointer());
-    trf->bind(target_rt.symbols.intern("sh"), target_rt.allocate_val(intern_ast_value(target_rt, sh_mod_ast), false)->pointer());
-    trf->bind(target_rt.symbols.intern("sy"), target_rt.allocate_val(intern_ast_value(target_rt, sy_mod_ast), false)->pointer());
-    trf->bind(target_rt.symbols.intern("p_ba"), target_rt.allocate_val(intern_ast_value(target_rt, ba_ast), false)->pointer());
-    trf->bind(target_rt.symbols.intern("p_bs"), target_rt.allocate_val(intern_ast_value(target_rt, bs_ast), false)->pointer());
-    trf->bind(target_rt.symbols.intern("p_bc"), target_rt.allocate_val(intern_ast_value(target_rt, bc_ast), false)->pointer());
-    trf->bind(target_rt.symbols.intern("F"), target_rt.allocate_val(target_rt.push<uint8_t>(target_rt.shapes.raw1_shape, 0), false)->pointer());
-    trf->bind(target_rt.symbols.intern("T"), target_rt.allocate_val(target_rt.push<uint8_t>(target_rt.shapes.raw1_shape, 1), false)->pointer());
-    trf->bind(target_rt.symbols.intern("V0"), target_rt.allocate_val(target_rt.push<uint64_t>(target_rt.shapes.raw8_shape, 0), false)->pointer());
-    trf->bind(target_rt.symbols.intern("V1"), target_rt.allocate_val(target_rt.push<uint64_t>(target_rt.shapes.raw8_shape, 1), false)->pointer());
-    trf->bind(target_rt.symbols.intern("V3"), target_rt.allocate_val(target_rt.push<uint64_t>(target_rt.shapes.raw8_shape, 3), false)->pointer());
-    trf->bind(target_rt.symbols.intern("V8"), target_rt.allocate_val(target_rt.push<uint64_t>(target_rt.shapes.raw8_shape, 8), false)->pointer());
+    trf->bind(target_rt.symbols.intern("fm"), target_rt.allocate_val(intern_ast_value(target_rt, fm_mod_ast), false));
+    trf->bind(target_rt.symbols.intern("sh"), target_rt.allocate_val(intern_ast_value(target_rt, sh_mod_ast), false));
+    trf->bind(target_rt.symbols.intern("sy"), target_rt.allocate_val(intern_ast_value(target_rt, sy_mod_ast), false));
+    trf->bind(target_rt.symbols.intern("p_ba"), target_rt.allocate_val(intern_ast_value(target_rt, ba_ast), false));
+    trf->bind(target_rt.symbols.intern("p_bs"), target_rt.allocate_val(intern_ast_value(target_rt, bs_ast), false));
+    trf->bind(target_rt.symbols.intern("p_bc"), target_rt.allocate_val(intern_ast_value(target_rt, bc_ast), false));
+    trf->bind(target_rt.symbols.intern("F"), target_rt.allocate_val(target_rt.push<uint8_t>(target_rt.shapes.raw1_shape, 0), false));
+    trf->bind(target_rt.symbols.intern("T"), target_rt.allocate_val(target_rt.push<uint8_t>(target_rt.shapes.raw1_shape, 1), false));
+    trf->bind(target_rt.symbols.intern("V0"), target_rt.allocate_val(target_rt.push<uint64_t>(target_rt.shapes.raw8_shape, 0), false));
+    trf->bind(target_rt.symbols.intern("V1"), target_rt.allocate_val(target_rt.push<uint64_t>(target_rt.shapes.raw8_shape, 1), false));
+    trf->bind(target_rt.symbols.intern("V3"), target_rt.allocate_val(target_rt.push<uint64_t>(target_rt.shapes.raw8_shape, 3), false));
+    trf->bind(target_rt.symbols.intern("V8"), target_rt.allocate_val(target_rt.push<uint64_t>(target_rt.shapes.raw8_shape, 8), false));
     trf->bind(target_rt.symbols.intern("S_RAW8"), target_rt.allocate_val(
-        target_rt.make_pointer(PointerLayout{target_rt.shapes.raw8_shape, target_rt.shapes.shape_meta, 0}), false)->pointer());
+        target_rt.make_pointer(PointerLayout{target_rt.shapes.raw8_shape, target_rt.shapes.shape_meta, 0}), false));
 
     // 1. Stageable field_map.empty + shapes.intern_shape({ shape }) + #allocate in zero-cap target runtime
     Value leaf_slot_ptr = ev.run(fe.parse(R"(
@@ -415,9 +415,9 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
     // Also verify a brand-new dynamic leaf shape (size=3, align=1) via shapes.intern_shape
     {
         ShapeLayout leaf3{3, 1, FieldMapArena::empty()};
-        trf->drop_in_chain(trf->field(target_rt.symbols.intern("shape")));
+        target_rt.active_coro->drop_in_chain(target_rt.current_frame()->field(target_rt.symbols.intern("shape")));
         trf->bind(target_rt.symbols.intern("shape"),
-                  target_rt.allocate_val(target_rt.push(target_rt.shapes.shape_meta, leaf3), false)->pointer());
+                  target_rt.allocate_val(target_rt.push(target_rt.shapes.shape_meta, leaf3), false));
         Value p3 = ev.run(fe.parse(
             "#allocate(#evaluate(#deref(#field(#field(#this, sh), intern_shape))), #deref(#field(#this, T)))"));
         assert(p3.shape_addr == target_rt.shapes.pointer_shape);
@@ -433,8 +433,8 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
         ShapeLayout dyn_sl{8, 8, fm1};
         Value dyn_shape_val = target_rt.push(target_rt.shapes.shape_meta, dyn_sl);
 
-        trf->drop_in_chain(trf->field(target_rt.symbols.intern("shape")));
-        trf->bind(target_rt.symbols.intern("shape"), target_rt.allocate_val(dyn_shape_val, false)->pointer());
+        target_rt.active_coro->drop_in_chain(target_rt.current_frame()->field(target_rt.symbols.intern("shape")));
+        trf->bind(target_rt.symbols.intern("shape"), target_rt.allocate_val(dyn_shape_val, false));
 
         Value interned = ev.run(fe.parse("#evaluate(#deref(#field(#field(#this, sh), intern_shape)))"));
         assert(interned.shape_addr == target_rt.shapes.pointer_shape);
@@ -450,12 +450,12 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
         assert(sl3->fields.entries_begin()[0].mutability() == 1);
 
         // Also test StructVal mutability preservation
-        ConstructingFrame tmp_f;
+        FrameDesc* tmp_f = target_rt.active_coro->push_frame();
         Value v99 = target_rt.push<uint64_t>(target_rt.shapes.raw8_shape, 99);
-        FrameSlot* ms = tmp_f.allocate_val(v99.shape_addr, target_rt.bytes(v99), true);
-        tmp_f.bind(target_rt.symbols.intern("m"), ms->pointer());
-        FrameSlot* closed_mut_slot = tmp_f.close_into(*trf, target_rt.shapes, false);
-        Value closed_mut_struct = target_rt.deref(closed_mut_slot->pointer());
+        PointerLayout ms = tmp_f->allocate_val(v99.shape_addr, target_rt.bytes(v99), true);
+        tmp_f->bind(target_rt.symbols.intern("m"), ms);
+        PointerLayout closed_mut_slot = target_rt.active_coro->close_current_frame(target_rt.shapes, false);
+        Value closed_mut_struct = target_rt.deref(closed_mut_slot);
         AstValue av_struct = reify_ast_value(target_rt, closed_mut_struct);
         Value rt3_struct = intern_ast_value(rt3, av_struct);
         assert(rt3_struct.shape_addr == rt3.as<PointerLayout>(rt3_shape).addr);
@@ -473,6 +473,7 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
         )"));
         assert(sym_roundtrip.shape_addr == target_rt.shapes.symbol_shape);
         assert(target_rt.symbols.name(target_rt.as<SymbolId>(sym_roundtrip)) == "hello");
+        trf = target_rt.current_frame();
         assert(target_rt.as<uint64_t>(target_rt.deref(trf->field(target_rt.symbols.intern("n")))) == 5);
         assert(target_rt.as<uint8_t>(target_rt.deref(trf->field(target_rt.symbols.intern("ch1")))) == 'e');
 
@@ -493,9 +494,9 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
     // 4. shapes.intern_shape rejects invalid align (0 or non-power-of-2) and out-of-bounds field
     {
         auto expect_intern_throws = [&](ShapeLayout bad_sl) {
-            trf->drop_in_chain(trf->field(target_rt.symbols.intern("shape")));
+            target_rt.active_coro->drop_in_chain(target_rt.current_frame()->field(target_rt.symbols.intern("shape")));
             trf->bind(target_rt.symbols.intern("shape"),
-                      target_rt.allocate_val(target_rt.push(target_rt.shapes.shape_meta, bad_sl), false)->pointer());
+                      target_rt.allocate_val(target_rt.push(target_rt.shapes.shape_meta, bad_sl), false));
             bool threw = false;
             try {
                 (void)ev.run(fe.parse("#evaluate(#deref(#field(#field(#this, sh), intern_shape)))"));
@@ -666,7 +667,7 @@ static void test_backends_interpreter_emit() {
     )"));
 
     // Inspect Artifact fields via shape_of / field_of on a bound root slot
-    ConstructingFrame* rf = rt.active_coro->current_frame();
+    FrameDesc* rf = rt.active_coro->current_frame();
     PointerLayout a_ptr = rf->field(rt.symbols.intern("art"));
     assert(!a_ptr.is_null());
 

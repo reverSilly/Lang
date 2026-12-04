@@ -161,7 +161,7 @@ Value invoke_prepared(RuntimeContext& rt, const PreparedCif& state, void* fn_ptr
     if (!fn_ptr) {
         throw std::runtime_error("ffi: null C function pointer");
     }
-    ConstructingFrame* f = rt.current_frame();
+    FrameDesc* f = rt.current_frame();
     if (!f) {
         throw std::runtime_error("ffi: no active frame");
     }

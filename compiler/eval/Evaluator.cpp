@@ -30,7 +30,7 @@ uint64_t raw_shape_for_width(const Runtime::ShapeArena& shapes, uint8_t width) {
 }
 
 Runtime::Value read_slot_bytes(Runtime::RuntimeContext& rt, Runtime::SymbolId sym, uint8_t expected_width) {
-    Runtime::ConstructingFrame* f = rt.current_frame();
+    Runtime::FrameDesc* f = rt.current_frame();
     if (!f) throw std::runtime_error("intrinsic: no active frame");
     Runtime::PointerLayout p = f->field(sym);
     if (p.is_null()) {
@@ -47,7 +47,7 @@ Runtime::Value read_slot_bytes(Runtime::RuntimeContext& rt, Runtime::SymbolId sy
 }
 
 Runtime::Value read_named_slot(Runtime::RuntimeContext& rt, std::string_view name) {
-    Runtime::ConstructingFrame* f = rt.current_frame();
+    Runtime::FrameDesc* f = rt.current_frame();
     if (!f) throw std::runtime_error("intrinsic: no active frame");
     Runtime::SymbolId sym = rt.symbols.intern(name);
     Runtime::PointerLayout p = f->field(sym);
@@ -366,23 +366,21 @@ CoroEntry Evaluator::run_proto_entry(uint64_t proto_addr, bool* out_is_break) {
 CoroEntry Evaluator::run_block_entry(
     uint64_t proto_addr, bool is_mut, std::span<const BlockSeed> seeds) {
     uint8_t* const m = rt.mark();
-    Runtime::ConstructingFrame* parent_frame = rt.current_frame();
-    Runtime::ConstructingFrame* child_frame = rt.active_coro->push_frame();
-    Runtime::FrameSlot* slot = nullptr;
+    Runtime::FrameDesc* child_frame = rt.active_coro->push_frame();
+    Runtime::PointerLayout slot_ptr{};
     try {
         for (const auto& seed : seeds) {
-            Runtime::FrameSlot* s = child_frame->allocate_val(seed.val.shape_addr, rt.bytes(seed.val), seed.is_mut);
-            if (!child_frame->bind(seed.sym, s->pointer())) {
+            Runtime::PointerLayout sp = child_frame->allocate_val(seed.val.shape_addr, rt.bytes(seed.val), seed.is_mut);
+            if (!child_frame->bind(seed.sym, sp)) {
                 throw std::runtime_error("#block: duplicate seed symbol");
             }
         }
         EvalOutcome out = co_await eval_proto(proto_addr);
         if (out.is_break) {
             rt.active_coro->pop_frame();
-            slot = rt.allocate_val(out.value, is_mut);
+            slot_ptr = rt.allocate_val(out.value, is_mut);
         } else {
-            slot = child_frame->close_into(*parent_frame, rt.shapes, is_mut);
-            rt.active_coro->pop_frame();
+            slot_ptr = rt.active_coro->close_current_frame(rt.shapes, is_mut);
         }
     } catch (...) {
         rt.active_coro->pop_frame();
@@ -390,7 +388,7 @@ CoroEntry Evaluator::run_block_entry(
         throw;
     }
     rt.reset(m);
-    co_return rt.make_pointer(slot->pointer());
+    co_return rt.make_pointer(slot_ptr);
 }
 
 CoroEntry Evaluator::run_child_coro(Runtime::Coroutine* self, uint64_t proto_addr) {
@@ -863,7 +861,7 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
         args.push_back(arg_out.value);
     }
 
-    Runtime::ConstructingFrame* frame = rt.current_frame();
+    Runtime::FrameDesc* frame = rt.current_frame();
 
     switch (b.kind) {
         case K::This:
@@ -900,24 +898,22 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
                     rt.as<uint8_t>(args[base + 2]) != 0,
                 });
             }
-            Runtime::ConstructingFrame* parent_frame = rt.current_frame();
-            Runtime::ConstructingFrame* child_frame = rt.active_coro->push_frame();
-            Runtime::FrameSlot* slot = nullptr;
+            Runtime::FrameDesc* child_frame = rt.active_coro->push_frame();
+            Runtime::PointerLayout slot_ptr{};
             try {
                 for (const auto& seed : seeds) {
-                    Runtime::FrameSlot* s = child_frame->allocate_val(
+                    Runtime::PointerLayout sp = child_frame->allocate_val(
                         seed.val.shape_addr, rt.bytes(seed.val), seed.is_mut);
-                    if (!child_frame->bind(seed.sym, s->pointer())) {
+                    if (!child_frame->bind(seed.sym, sp)) {
                         throw std::runtime_error("#block: duplicate seed symbol");
                     }
                 }
                 EvalOutcome out = co_await eval_proto(proto_addr);
                 if (out.is_break) {
                     rt.active_coro->pop_frame();
-                    slot = rt.allocate_val(out.value, is_mut);
+                    slot_ptr = rt.allocate_val(out.value, is_mut);
                 } else {
-                    slot = child_frame->close_into(*parent_frame, rt.shapes, is_mut);
-                    rt.active_coro->pop_frame();
+                    slot_ptr = rt.active_coro->close_current_frame(rt.shapes, is_mut);
                 }
             } catch (...) {
                 rt.active_coro->pop_frame();
@@ -925,7 +921,7 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
                 throw;
             }
             rt.reset(m);
-            co_return EvalOutcome{rt.make_pointer(slot->pointer()), false};
+            co_return EvalOutcome{rt.make_pointer(slot_ptr), false};
         }
         case K::New: {
             expect_shape(args[0], rt.shapes.prototype_shape, "#new: argument must be a Prototype");
@@ -951,10 +947,10 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
         case K::CoroRootFrame: {
             expect_shape(args[0], rt.shapes.handle_shape, "#coro_root_frame: argument must be a Handle");
             Runtime::Coroutine* target = rt.coroutines.resolve(rt.as<uint64_t>(args[0]));
-            if (!target || !target->root_frame()) {
+            if (!target) {
                 co_return EvalOutcome{rt.make_pointer(Runtime::PointerLayout{}), false};
             }
-            co_return EvalOutcome{rt.make_pointer(target->root_frame()->frame_pointer()), false};
+            co_return EvalOutcome{rt.make_pointer(target->root_frame_pointer()), false};
         }
 
         case K::Allocate: {
@@ -965,15 +961,15 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
                 throw std::runtime_error("#allocate: arg 0 must be a valid Pointer(Shape) in ShapeArena");
             }
             bool is_mut = rt.as<uint8_t>(args[1]) != 0;
-            Runtime::FrameSlot* slot = frame->allocate(sp.addr, is_mut);
-            co_return EvalOutcome{rt.make_pointer(slot->pointer()), false};
+            Runtime::PointerLayout slot_ptr = frame->allocate(sp.addr, is_mut);
+            co_return EvalOutcome{rt.make_pointer(slot_ptr), false};
         }
         case K::AllocateVal: {
             expect_shape(args[1], rt.shapes.raw1_shape, "#allocate_val: arg 1 must be bytes(1, 1)");
             bool is_mut = rt.as<uint8_t>(args[1]) != 0;
-            Runtime::FrameSlot* slot = rt.allocate_val(args[0], is_mut);
+            Runtime::PointerLayout slot_ptr = rt.allocate_val(args[0], is_mut);
             rt.reset(m);
-            co_return EvalOutcome{rt.make_pointer(slot->pointer()), false};
+            co_return EvalOutcome{rt.make_pointer(slot_ptr), false};
         }
         case K::Touch: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#touch: argument must be a Pointer");
@@ -991,7 +987,7 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
         }
         case K::Drop: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#drop: argument must be a Pointer");
-            frame->drop_in_chain(rt.as<Runtime::PointerLayout>(args[0]));
+            rt.active_coro->drop_in_chain(rt.as<Runtime::PointerLayout>(args[0]));
             rt.reset(m);
             co_return EvalOutcome{rt.make_unit(), false};
         }
@@ -1010,7 +1006,7 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
                     }
                 }
                 if (frame) {
-                    std::string f_desc = rt.describe_shape(reinterpret_cast<uint64_t>(&frame->live_shape));
+                    std::string f_desc = rt.describe_shape(frame->open_shape());
                     if (!extra.empty()) extra += "; ";
                     extra += "#this has " + f_desc;
                 }

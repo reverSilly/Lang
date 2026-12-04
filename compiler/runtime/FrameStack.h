@@ -11,51 +11,74 @@
 #include <span>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace reverSilly::Lang::Runtime {
 
-struct ConstructingFrame;
-
-struct FrameSlot {
-    ConstructingFrame* owner = nullptr;
-    uint64_t shape_addr = 0;
-    uint8_t mutability = 0;
-    SlotState state = SlotState::Uninitialized;
-    bool is_bound = false;
-    SymbolId bound_sym = 0;
-    std::vector<uint8_t> storage;
-
-    uint64_t data_addr() const noexcept;
-    PointerLayout pointer() const noexcept;
+// Dynamic-frame-only metadata owned via std::unique_ptr inside FrameDesc::meta.
+// Embeds ShapeLayout by value so its address remains stable across Coroutine::frames reallocations.
+struct DynamicFrame {
+    Utility::VirtualStack* frame_stack = nullptr;
+    ShapeLayout open_shape{};
+    std::vector<FieldEntry> entries;
+    std::vector<uint32_t> buckets;
+    std::unordered_map<uint64_t, size_t> addr_to_idx;
+    uint32_t bound_count = 0;
+    bool has_active_child = false;
 };
 
-// Active constructing block frame whose live_shape is a standard 40B ShapeLayout.
-struct ConstructingFrame {
-    ConstructingFrame* parent = nullptr;
-    ConstructingFrame* active_child = nullptr;
-    std::vector<std::unique_ptr<FrameSlot>> slots;
-    std::unordered_map<uint64_t, FrameSlot*> addr_to_slot;
-    std::unordered_map<SymbolId, FrameSlot*> sym_to_slot;
-    std::vector<SymbolId> bind_order;
+// Unified open frame descriptor backed by Coroutine::frame_stack (ADR-0004 Decision 3).
+// Static frames store only {base_ptr, saved_sp, const ShapeLayout*} (32B, zero heap allocations).
+struct FrameDesc {
+    uint8_t* base_ptr = nullptr;
+    uint8_t* saved_sp = nullptr;
+    std::variant<const ShapeLayout*, std::unique_ptr<DynamicFrame>> meta;
 
-    // Live unified ShapeLayout describing this open frame (size=0 indicates open frame)
-    ShapeLayout live_shape{};
-    std::vector<FieldEntry> live_entries_;
-    std::vector<uint32_t> live_buckets_;
+    bool is_static() const noexcept {
+        return std::holds_alternative<const ShapeLayout*>(meta);
+    }
 
-    uint64_t frame_addr() const noexcept { return reinterpret_cast<uint64_t>(this); }
+    DynamicFrame* dynamic() noexcept {
+        auto* p = std::get_if<std::unique_ptr<DynamicFrame>>(&meta);
+        return p ? p->get() : nullptr;
+    }
+
+    const DynamicFrame* dynamic() const noexcept {
+        const auto* p = std::get_if<std::unique_ptr<DynamicFrame>>(&meta);
+        return p ? p->get() : nullptr;
+    }
+
+    uint64_t frame_addr() const noexcept { return reinterpret_cast<uint64_t>(base_ptr); }
+    uint64_t open_shape() const noexcept;
     PointerLayout frame_pointer() const noexcept;
 
-    void sync_live_shape();
-    FrameSlot* allocate(uint64_t shape_addr, bool is_mut);
-    FrameSlot* allocate_val(uint64_t shape_addr, std::span<const uint8_t> bytes, bool is_mut);
+    PointerLayout allocate(uint64_t shape_addr, bool is_mut);
+    PointerLayout allocate_val(uint64_t shape_addr, std::span<const uint8_t> bytes, bool is_mut);
     bool bind(SymbolId sym, const PointerLayout& ptr);
     PointerLayout field(SymbolId sym) const noexcept;
-    FrameSlot* find_direct_slot(uint64_t addr) const noexcept;
+    FieldEntry* find_direct_slot(uint64_t addr) noexcept;
+    const FieldEntry* find_direct_slot(uint64_t addr) const noexcept;
+    void mark_slot_live(uint64_t addr);
     void touch(const PointerLayout& ptr);
-    void drop_in_chain(const PointerLayout& ptr);
-    FrameSlot* close_into(ConstructingFrame& dst_frame, ShapeArena& shapes, bool is_mut) const;
+    bool drop_direct(const PointerLayout& ptr);
+    PointerLayout close_into(
+        FrameDesc& dst_frame,
+        ShapeArena& shapes,
+        Utility::VirtualStack& scratch,
+        bool is_mut) const;
+
+    void push_child_entry(uint64_t child_delta, uint64_t child_shape_addr);
+    void pop_child_entry();
+
+private:
+    DynamicFrame& require_dynamic(const char* op);
+    PointerLayout entry_pointer(const FieldEntry& fe) const noexcept {
+        return PointerLayout{frame_addr() + fe.offset(), fe.sub_shape_addr(), fe.mutability()};
+    }
+    static void rebuild_fields(DynamicFrame& d);
+    static void sync_fields_on_append(DynamicFrame& d);
+    static void sync_fields_on_pop_tail(DynamicFrame& d);
 };
 
 enum class CoroutineState : uint8_t {
@@ -65,25 +88,51 @@ enum class CoroutineState : uint8_t {
 };
 
 struct Coroutine {
+    struct InSlot {
+        uint64_t shape_addr = 0;
+        std::vector<uint8_t> storage;
+        bool valid = false;
+
+        PointerLayout pointer() const noexcept {
+            if (!valid) return PointerLayout{};
+            uint64_t a = storage.empty()
+                ? reinterpret_cast<uint64_t>(&storage)
+                : reinterpret_cast<uint64_t>(storage.data());
+            return PointerLayout{a, shape_addr, 0};
+        }
+    };
+
+    struct FoundSlot {
+        FrameDesc* frame = nullptr;
+        FieldEntry* entry = nullptr;
+    };
+
     uint64_t self_handle = 0;
     uint64_t caller_handle = 0;
     CoroutineState state = CoroutineState::Suspended;
     uint64_t proto_addr = 0;
     std::coroutine_handle<> resume_handle{};
     std::coroutine_handle<> root_handle{};
-    std::vector<std::unique_ptr<ConstructingFrame>> frames;
-    std::unique_ptr<FrameSlot> in_slot;
+    std::vector<FrameDesc> frames;
+    InSlot in_slot;
+    Utility::VirtualStack frame_stack;
     Utility::VirtualStack scratch_stack;
 
-    explicit Coroutine(size_t scratch_reserve = Utility::VirtualStack::kDefaultReserveBytes)
-        : scratch_stack(scratch_reserve) {}
+    explicit Coroutine(
+        size_t frame_reserve = Utility::VirtualStack::kDefaultReserveBytes,
+        size_t scratch_reserve = Utility::VirtualStack::kDefaultReserveBytes)
+        : frame_stack(frame_reserve), scratch_stack(scratch_reserve) {}
     ~Coroutine();
 
     void release_resources() noexcept;
-    ConstructingFrame* root_frame() noexcept;
-    ConstructingFrame* current_frame() noexcept;
-    ConstructingFrame* push_frame();
+    FrameDesc* root_frame() noexcept;
+    FrameDesc* current_frame() noexcept;
+    FrameDesc* push_frame();
     void pop_frame();
+    PointerLayout close_current_frame(ShapeArena& shapes, bool is_mut);
+    PointerLayout root_frame_pointer() const noexcept;
+    FoundSlot find_slot_in_chain(uint64_t addr) noexcept;
+    void drop_in_chain(const PointerLayout& ptr);
     void set_in_value(uint64_t shape_addr, std::span<const uint8_t> bytes);
     PointerLayout in_pointer() const noexcept;
 };
@@ -99,11 +148,13 @@ private:
     std::vector<uint32_t> free_list_;
 
     static uint64_t encode(uint32_t idx, uint32_t gen) noexcept {
-        return (static_cast<uint64_t>(gen) << 32) | static_cast<uint64_t>(idx);
+        return (static_cast<uint64_t>(gen) << 32) | static_cast<uint32_t>(idx);
     }
 
 public:
-    Coroutine* create(size_t scratch_reserve = Utility::VirtualStack::kDefaultReserveBytes);
+    Coroutine* create(
+        size_t frame_reserve = Utility::VirtualStack::kDefaultReserveBytes,
+        size_t scratch_reserve = Utility::VirtualStack::kDefaultReserveBytes);
     Coroutine* resolve(uint64_t handle) const noexcept;
     bool destroy(uint64_t handle);
     size_t live_count() const noexcept { return slots_.size() - free_list_.size(); }

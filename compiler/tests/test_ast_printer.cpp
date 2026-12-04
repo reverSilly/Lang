@@ -155,14 +155,14 @@ void test_capability_ast_to_text() {
     uint64_t to_text_p = rt.as<uint64_t>(rt.deref(rt.field(ast_mod, rt.symbols.intern("to_text"))));
     uint64_t destroy_arena_p = rt.as<uint64_t>(rt.deref(rt.field(ast_mod, rt.symbols.intern("destroy_arena"))));
 
-    Runtime::ConstructingFrame* rf = rt.current_frame();
+    Runtime::FrameDesc* rf = rt.current_frame();
     Runtime::Value arena_val = ev.eval_proto_sync(new_arena_p);
-    rf->bind(rt.symbols.intern("arena"), rt.allocate_val(arena_val, false)->pointer());
+    rf->bind(rt.symbols.intern("arena"), rt.allocate_val(arena_val, false));
     rf->bind(
         rt.symbols.intern("sym"),
-        rt.allocate_val(rt.make_symbol(rt.symbols.intern("hello_text")), false)->pointer());
+        rt.allocate_val(rt.make_symbol(rt.symbols.intern("hello_text")), false));
     Runtime::Value ast_handle = ev.eval_proto_sync(word_p);
-    rf->bind(rt.symbols.intern("ast"), rt.allocate_val(ast_handle, false)->pointer());
+    rf->bind(rt.symbols.intern("ast"), rt.allocate_val(ast_handle, false));
 
     Runtime::Value text_val = ev.eval_proto_sync(to_text_p);
     auto span = rt.bytes(text_val);

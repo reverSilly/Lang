@@ -72,7 +72,7 @@
 | **导航与反射 (2)** | `#field(ptr, sym)` | `Pointer` | 统一相对胖指针寻址：`{ ptr.addr + fe.offset, fe.sub_shape, ptr.mut && fe.mut }` |
 | | `#shape(val)` | `Pointer(Shape)` | 返回 `val` 驻留在 `ShapeArena` 的只读 `Pointer(Shape)` |
 | **求值与协程 (5)** | `#evaluate(proto)` | `Value` | 在当前 `#this` 就地执行 `proto`（不压新帧） |
-| | `#block(proto, is_mut, [sym, val, mut]...)` | `Pointer` | `2 + 3N` 参数均在父帧求值后压入子帧，按序注入初始绑定槽 `#bind(sym_i, #allocate_val(val_i, mut_i))` 并执行 `proto`；正常结束 `close_and_flatten`（按 `bind_order` 仅保留 `Live` 绑定槽，静默剥离 `Uninitialized` 与未绑定槽，零隐式删除），或捕获 `#break(val)`；退帧后在父帧以 `is_mut` 物化为未绑定 `Live` 匿名槽并返回其 `Pointer` |
+| | `#block(proto, is_mut, [sym, val, mut]...)` | `Pointer` | `2 + 3N` 参数均在父帧求值后压入子帧，按序注入初始绑定槽 `#bind(sym_i, #allocate_val(val_i, mut_i))` 并执行 `proto`；正常结束 `close_and_flatten`（按分配顺序仅保留 `Live` 绑定槽，静默剥离 `Uninitialized` 与未绑定槽，零隐式删除），或捕获 `#break(val)`；退帧后在父帧以 `is_mut` 物化为未绑定 `Live` 匿名槽并返回其 `Pointer` |
 | | `#new(proto)` | `Handle` | 惰性创建隔离帧树的新协程（初始停在 `Suspended`） |
 | | `#destroy(handle)` | `raw1` (`1/0`) | 手动提前销毁协程并回收槽位 |
 | | `#coro_root_frame(handle)` | `Pointer` | 返回目标协程根帧指针（为未来 stdlib mark-sweep GC 遍历保留的反射原语） |

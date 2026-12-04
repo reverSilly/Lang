@@ -21,10 +21,10 @@ static void test_pure_layer0_slots_and_intrinsics() {
     Frontend fe;
 
     auto root_frame = rt.current_frame();
-    auto* s_10 = rt.allocate_val(rt.push<int64_t>(rt.shapes.raw8_shape, 10), false);
-    root_frame->bind(rt.symbols.intern("v10"), s_10->pointer());
-    auto* s_32 = rt.allocate_val(rt.push<int64_t>(rt.shapes.raw8_shape, 32), false);
-    root_frame->bind(rt.symbols.intern("v32"), s_32->pointer());
+    PointerLayout s_10 = rt.allocate_val(rt.push<int64_t>(rt.shapes.raw8_shape, 10), false);
+    root_frame->bind(rt.symbols.intern("v10"), s_10);
+    PointerLayout s_32 = rt.allocate_val(rt.push<int64_t>(rt.shapes.raw8_shape, 32), false);
+    root_frame->bind(rt.symbols.intern("v32"), s_32);
 
     const char* src = R"(
         #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
@@ -55,8 +55,8 @@ static void test_block_flatten_break_and_branch() {
         #drop(#field(#this, __parent))
     )");
     uint64_t blk_proto = rt.prototypes.create_ast(blk_body);
-    auto* p_slot = rt.allocate_val(rt.make_proto(blk_proto), false);
-    rt.current_frame()->bind(rt.symbols.intern("blk_p"), p_slot->pointer());
+    PointerLayout p_slot = rt.allocate_val(rt.make_proto(blk_proto), false);
+    rt.current_frame()->bind(rt.symbols.intern("blk_p"), p_slot);
 
     Value closed_ptr_val = ev.run(fe.parse(
         "#block(#deref(#field(#this, blk_p)), #deref(#field(#field(#field(#this, capabilities), constants), false)), "
@@ -82,8 +82,8 @@ static void test_block_flatten_break_and_branch() {
 
     ExprPtr brk_body = fe.parse("#break(early_exit) ; unreachable");
     uint64_t brk_proto = rt.prototypes.create_ast(brk_body);
-    auto* bp_slot = rt.allocate_val(rt.make_proto(brk_proto), false);
-    rt.current_frame()->bind(rt.symbols.intern("brk_p"), bp_slot->pointer());
+    PointerLayout bp_slot = rt.allocate_val(rt.make_proto(brk_proto), false);
+    rt.current_frame()->bind(rt.symbols.intern("brk_p"), bp_slot);
 
     Value brk_ptr_val = ev.run(fe.parse(
         "#block(#deref(#field(#this, brk_p)), #deref(#field(#field(#field(#this, capabilities), constants), true)))"));
@@ -98,8 +98,8 @@ static void test_block_flatten_break_and_branch() {
 
     uint64_t p_yes = rt.prototypes.create_ast(fe.parse("yes_branch"));
     uint64_t p_no = rt.prototypes.create_ast(fe.parse("no_branch"));
-    rt.current_frame()->bind(rt.symbols.intern("p_yes"), rt.allocate_val(rt.make_proto(p_yes), false)->pointer());
-    rt.current_frame()->bind(rt.symbols.intern("p_no"), rt.allocate_val(rt.make_proto(p_no), false)->pointer());
+    rt.current_frame()->bind(rt.symbols.intern("p_yes"), rt.allocate_val(rt.make_proto(p_yes), false));
+    rt.current_frame()->bind(rt.symbols.intern("p_no"), rt.allocate_val(rt.make_proto(p_no), false));
 
     Value b_true = ev.run(fe.parse(
         "#branch(#deref(#field(#field(#field(#this, capabilities), constants), true)), "
@@ -124,10 +124,10 @@ static void test_block_flatten_break_and_branch() {
                 })})}));
     rt.current_frame()->bind(
         rt.symbols.intern("outer_tag"),
-        rt.allocate_val(rt.make_symbol(rt.symbols.intern("grandparent_ok")), false)->pointer());
+        rt.allocate_val(rt.make_symbol(rt.symbols.intern("grandparent_ok")), false));
     rt.current_frame()->bind(
         rt.symbols.intern("mid_p"),
-        rt.allocate_val(rt.make_proto(mid_p), false)->pointer());
+        rt.allocate_val(rt.make_proto(mid_p), false));
 
     Value gp_ptr_val = ev.run(fe.parse(
         "#block(#deref(#field(#this, mid_p)), #deref(#field(#field(#field(#this, capabilities), constants), false)), "
@@ -143,7 +143,7 @@ static void test_block_flatten_break_and_branch() {
     // Empty closed unit struct has no __parent field
     rt.current_frame()->bind(
         rt.symbols.intern("u_slot"),
-        rt.allocate_val(rt.make_unit(), false)->pointer());
+        rt.allocate_val(rt.make_unit(), false));
     Value non_frame_par = ev.run(fe.parse("#field(#field(#this, u_slot), __parent)"));
     assert(rt.as<PointerLayout>(non_frame_par).is_null());
 }
@@ -194,7 +194,7 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
     uint64_t worker_proto = rt.prototypes.create_ast(worker_ast);
     rt.current_frame()->bind(
         rt.symbols.intern("worker_p"),
-        rt.allocate_val(rt.make_proto(worker_proto), false)->pointer());
+        rt.allocate_val(rt.make_proto(worker_proto), false));
 
     // Resume #1: worker suspends INSIDE nested #block!
     // Verify #coro_root_frame(coro) exposes unified ShapeLayout containing:
@@ -255,7 +255,7 @@ static void test_zero_caret_layer0_bootstrap_of_caret_syntax() {
         "__parent, #this, #deref(#field(#field(#field(#this, capabilities), constants), false)))";
     rt.current_frame()->bind(
         rt.symbols.intern("target_src"),
-        rt.allocate_val(rt.make_raw_bytes(target_src.data(), target_src.size()), false)->pointer());
+        rt.allocate_val(rt.make_raw_bytes(target_src.data(), target_src.size()), false));
 
     const char* bootstrap_src = R"(
         #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
