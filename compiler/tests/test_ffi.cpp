@@ -52,16 +52,18 @@ static void test_ffi_extern_symbol_named_and_positional() {
         return rt.deref(rt.active_coro->close_current_frame(rt.shapes, false));
     };
 
+    root = rt.current_frame();
     root->bind(rt.symbols.intern("empty_lib"),
                rt.allocate_val(rt.make_raw_bytes(empty_lib), false));
     root->bind(rt.symbols.intern("sym_strlen"),
                rt.allocate_val(rt.make_raw_bytes(sym_strlen), false));
     root->bind(rt.symbols.intern("sym_abs"),
                rt.allocate_val(rt.make_raw_bytes(sym_abs), false));
-    root->bind(rt.symbols.intern("abi_strlen"),
-               rt.allocate_val(make_abi(strlen_args, rt.shapes.raw8_shape), false));
-    root->bind(rt.symbols.intern("abi_abs"),
-               rt.allocate_val(make_abi(abs_args, rt.shapes.raw4_shape), false));
+    Value v_abi_strlen = make_abi(strlen_args, rt.shapes.raw8_shape);
+    Value v_abi_abs = make_abi(abs_args, rt.shapes.raw4_shape);
+    root = rt.current_frame();
+    root->bind(rt.symbols.intern("abi_strlen"), rt.allocate_val(v_abi_strlen, false));
+    root->bind(rt.symbols.intern("abi_abs"), rt.allocate_val(v_abi_abs, false));
     root->bind(rt.symbols.intern("hello_bytes"),
                rt.allocate_val(rt.make_raw_bytes(hello_cstr), false));
     root->bind(rt.symbols.intern("neg42"),
@@ -165,12 +167,13 @@ static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
                rt.allocate_val(rt.make_raw_bytes(sym_strtod), false));
     root->bind(rt.symbols.intern("sym_div"),
                rt.allocate_val(rt.make_raw_bytes(sym_div), false));
-    root->bind(rt.symbols.intern("abi_strtod"),
-               rt.allocate_val(make_abi(strtod_args, f64_shape), false));
-    root->bind(rt.symbols.intern("abi_div"),
-               rt.allocate_val(make_abi(div_args, div_t_shape), false));
-    root->bind(rt.symbols.intern("abi_bad_packed"),
-               rt.allocate_val(make_abi(div_args, bad_packed_shape), false));
+    Value v_abi_strtod = make_abi(strtod_args, f64_shape);
+    Value v_abi_div = make_abi(div_args, div_t_shape);
+    Value v_abi_bad = make_abi(div_args, bad_packed_shape);
+    root = rt.current_frame();
+    root->bind(rt.symbols.intern("abi_strtod"), rt.allocate_val(v_abi_strtod, false));
+    root->bind(rt.symbols.intern("abi_div"), rt.allocate_val(v_abi_div, false));
+    root->bind(rt.symbols.intern("abi_bad_packed"), rt.allocate_val(v_abi_bad, false));
     root->bind(rt.symbols.intern("pi_bytes"),
                rt.allocate_val(rt.make_raw_bytes(pi_cstr), false));
     root->bind(rt.symbols.intern("v17"),

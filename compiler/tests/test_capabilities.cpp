@@ -415,7 +415,7 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
     // Also verify a brand-new dynamic leaf shape (size=3, align=1) via shapes.intern_shape
     {
         ShapeLayout leaf3{3, 1, FieldMapArena::empty()};
-        trf->drop_in_chain(trf->field(target_rt.symbols.intern("shape")));
+        target_rt.active_coro->drop_in_chain(target_rt.current_frame()->field(target_rt.symbols.intern("shape")));
         trf->bind(target_rt.symbols.intern("shape"),
                   target_rt.allocate_val(target_rt.push(target_rt.shapes.shape_meta, leaf3), false));
         Value p3 = ev.run(fe.parse(
@@ -433,7 +433,7 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
         ShapeLayout dyn_sl{8, 8, fm1};
         Value dyn_shape_val = target_rt.push(target_rt.shapes.shape_meta, dyn_sl);
 
-        trf->drop_in_chain(trf->field(target_rt.symbols.intern("shape")));
+        target_rt.active_coro->drop_in_chain(target_rt.current_frame()->field(target_rt.symbols.intern("shape")));
         trf->bind(target_rt.symbols.intern("shape"), target_rt.allocate_val(dyn_shape_val, false));
 
         Value interned = ev.run(fe.parse("#evaluate(#deref(#field(#field(#this, sh), intern_shape)))"));
@@ -473,6 +473,7 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
         )"));
         assert(sym_roundtrip.shape_addr == target_rt.shapes.symbol_shape);
         assert(target_rt.symbols.name(target_rt.as<SymbolId>(sym_roundtrip)) == "hello");
+        trf = target_rt.current_frame();
         assert(target_rt.as<uint64_t>(target_rt.deref(trf->field(target_rt.symbols.intern("n")))) == 5);
         assert(target_rt.as<uint8_t>(target_rt.deref(trf->field(target_rt.symbols.intern("ch1")))) == 'e');
 
@@ -493,7 +494,7 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
     // 4. shapes.intern_shape rejects invalid align (0 or non-power-of-2) and out-of-bounds field
     {
         auto expect_intern_throws = [&](ShapeLayout bad_sl) {
-            trf->drop_in_chain(trf->field(target_rt.symbols.intern("shape")));
+            target_rt.active_coro->drop_in_chain(target_rt.current_frame()->field(target_rt.symbols.intern("shape")));
             trf->bind(target_rt.symbols.intern("shape"),
                       target_rt.allocate_val(target_rt.push(target_rt.shapes.shape_meta, bad_sl), false));
             bool threw = false;

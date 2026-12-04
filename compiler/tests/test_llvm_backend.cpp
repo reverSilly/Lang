@@ -239,9 +239,9 @@ static void test_capabilities_llvm_emit() {
 
     // 1. kind = ir, opt_level = O2
     Runtime::PointerLayout opt_slot = rt.allocate_val(make_opts_struct("ir", "O2"), false);
-    rf->bind(rt.symbols.intern("options"), opt_slot);
+    rt.current_frame()->bind(rt.symbols.intern("options"), opt_slot);
     Runtime::Value art_ir = ev.eval_proto_sync(emit_p);
-    rf->drop_in_chain(opt_slot);
+    rt.active_coro->drop_in_chain(opt_slot);
 
     Runtime::PointerLayout ir_ptr = rt.allocate_val(art_ir, false);
     Runtime::Value ir_kind = rt.deref(rt.field(ir_ptr, rt.symbols.intern("kind")));
@@ -260,9 +260,9 @@ static void test_capabilities_llvm_emit() {
 
     // 2. kind = object
     Runtime::PointerLayout opt_obj_slot = rt.allocate_val(make_opts_struct("object", ""), false);
-    rf->bind(rt.symbols.intern("options"), opt_obj_slot);
+    rt.current_frame()->bind(rt.symbols.intern("options"), opt_obj_slot);
     Runtime::Value art_obj = ev.eval_proto_sync(emit_p);
-    rf->drop_in_chain(opt_obj_slot);
+    rt.active_coro->drop_in_chain(opt_obj_slot);
 
     Runtime::PointerLayout obj_ptr = rt.allocate_val(art_obj, false);
     Runtime::Value obj_kind = rt.deref(rt.field(obj_ptr, rt.symbols.intern("kind")));

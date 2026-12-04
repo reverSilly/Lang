@@ -123,18 +123,19 @@ static void test_unified_open_frame_shape_and_flatten() {
     try { rt.write(px, rt.push(rt.shapes.raw4_shape, v42)); } catch (...) { threw = true; }
     assert(threw);
 
-    // Unbound anonymous slot appears in frame->ensure_live_shape().fields with sym == 0 && state == Live
+    // Unbound anonymous slot appears in interned open_shape().fields with sym == 0 && state == Live
     uint64_t v99 = 99;
     PointerLayout slot_tmp = rt.allocate_val(rt.push(rt.shapes.raw8_shape, v99), false);
-    const ShapeLayout& lsh = frame->ensure_live_shape();
-    const FieldEntry& last_fe = FieldMapArena::at(lsh.fields, lsh.fields.count - 1);
+    const auto* lsh = reinterpret_cast<const ShapeLayout*>(frame->open_shape());
+    assert(lsh != nullptr && lsh->size == 0);
+    const FieldEntry& last_fe = FieldMapArena::at(lsh->fields, lsh->fields.count - 1);
     assert(last_fe.sym == 0 && last_fe.slot_state() == SlotState::Live);
     assert(frame->frame_addr() + last_fe.offset() == slot_tmp.addr);
 
     bool ok_tmp = frame->bind(sym_tmp, slot_tmp);
     assert(ok_tmp);
     (void)ok_tmp;
-    frame->drop_in_chain(slot_tmp);
+    rt.active_coro->drop_in_chain(slot_tmp);
     assert(rt.field(frame->frame_pointer(), sym_tmp).is_null());
 
     PointerLayout slot_u = frame->allocate(rt.shapes.raw8_shape, false);
@@ -148,7 +149,7 @@ static void test_unified_open_frame_shape_and_flatten() {
     assert(ok_y);
     (void)ok_y;
 
-    PointerLayout p_closed = frame->close_into(*frame, rt.shapes, true);
+    PointerLayout p_closed = frame->close_into(*frame, rt.shapes, rt.active_coro->scratch_stack, true);
     const auto* cs = reinterpret_cast<const ShapeLayout*>(p_closed.shape_ptr);
     assert(cs->size == 16 && cs->align == 8 && cs->fields.count == 2);
     PointerLayout p_x = rt.field(p_closed, sym_x);
@@ -182,7 +183,7 @@ static void test_frame_stack_zst_large_frame_and_loop_reclaim() {
         assert(f->bind(rt.symbols.intern("z1"), z1));
         assert(f->bind(rt.symbols.intern("z2"), z2)); // uninitialized -> omitted on close
         assert(f->bind(rt.symbols.intern("z3"), z3));
-        f->drop_in_chain(z2);
+        rt.active_coro->drop_in_chain(z2);
         assert(f->field(rt.symbols.intern("z2")).is_null());
 
         PointerLayout closed = rt.active_coro->close_current_frame(rt.shapes, false);
@@ -190,22 +191,22 @@ static void test_frame_stack_zst_large_frame_and_loop_reclaim() {
         assert(cs->size == 0 && cs->fields.count == 2);
     }
 
-    // 2. Large frame (>8 slots) promotes to hash maps and supports #field + #drop + close
+    // 2. Large frame (>8 slots) interns open shape with hash buckets and supports #field + #drop + close
     {
         FrameDesc* f = rt.active_coro->push_frame();
-        PointerLayout fp = f->frame_pointer(); // expose early to verify live_shape stays in sync
         for (int i = 0; i < 20; ++i) {
             uint64_t v = static_cast<uint64_t>(i * 10);
             PointerLayout p = f->allocate_val(rt.shapes.raw8_shape, rt.bytes(rt.push(rt.shapes.raw8_shape, v)), false);
             assert(f->bind(rt.symbols.intern("k_" + std::to_string(i)), p));
         }
-        assert(f->use_maps_);
+        PointerLayout fp = f->frame_pointer();
+        assert(fp.shape_ptr != 0 && reinterpret_cast<const ShapeLayout*>(fp.shape_ptr)->fields.buckets_ptr != 0);
         for (int i = 0; i < 20; ++i) {
             PointerLayout p = rt.field(fp, rt.symbols.intern("k_" + std::to_string(i)));
             assert(!p.is_null() && rt.as<uint64_t>(rt.deref(p)) == static_cast<uint64_t>(i * 10));
         }
-        f->drop_in_chain(f->field(rt.symbols.intern("k_7")));
-        assert(rt.field(fp, rt.symbols.intern("k_7")).is_null());
+        rt.active_coro->drop_in_chain(f->field(rt.symbols.intern("k_7")));
+        assert(rt.field(f->frame_pointer(), rt.symbols.intern("k_7")).is_null());
         PointerLayout closed = rt.active_coro->close_current_frame(rt.shapes, false);
         const auto* cs = reinterpret_cast<const ShapeLayout*>(closed.shape_ptr);
         assert(cs->fields.count == 19 && cs->size == 19 * 8);
@@ -227,12 +228,118 @@ static void test_frame_stack_zst_large_frame_and_loop_reclaim() {
     }
 }
 
+
+static void test_o1_drop_backward_shift_parent_drop_and_alloc_order_close() {
+    RuntimeContext rt;
+
+    // 1. Large frame (>8 slots): repeated named #drop + rebind exercises backward-shift deletion & swap-with-last.
+    {
+        FrameDesc* f = rt.active_coro->push_frame();
+        constexpr int kCount = 40;
+        for (int i = 0; i < kCount; ++i) {
+            uint64_t v = static_cast<uint64_t>(i + 1);
+            PointerLayout p = f->allocate_val(rt.shapes.raw8_shape, rt.bytes(rt.push(rt.shapes.raw8_shape, v)), false);
+            assert(f->bind(rt.symbols.intern("f_" + std::to_string(i)), p));
+        }
+        // Drop even indices in forward order, verifying all remaining odd indices stay reachable.
+        for (int i = 0; i < kCount; i += 2) {
+            SymbolId s = rt.symbols.intern("f_" + std::to_string(i));
+            PointerLayout p = f->field(s);
+            assert(!p.is_null());
+            rt.active_coro->drop_in_chain(p);
+            assert(f->field(s).is_null());
+        }
+        for (int i = 1; i < kCount; i += 2) {
+            SymbolId s = rt.symbols.intern("f_" + std::to_string(i));
+            PointerLayout p = f->field(s);
+            assert(!p.is_null() && rt.as<uint64_t>(rt.deref(p)) == static_cast<uint64_t>(i + 1));
+        }
+        // Rebind dropped names with new values and verify close preserves all 40 live fields.
+        for (int i = 0; i < kCount; i += 2) {
+            uint64_t v = static_cast<uint64_t>(1000 + i);
+            PointerLayout p = f->allocate_val(rt.shapes.raw8_shape, rt.bytes(rt.push(rt.shapes.raw8_shape, v)), false);
+            assert(f->bind(rt.symbols.intern("f_" + std::to_string(i)), p));
+        }
+        PointerLayout closed = rt.active_coro->close_current_frame(rt.shapes, false);
+        const auto* cs = reinterpret_cast<const ShapeLayout*>(closed.shape_ptr);
+        assert(cs->fields.count == kCount && cs->size == kCount * 8);
+        for (int i = 0; i < kCount; ++i) {
+            SymbolId s = rt.symbols.intern("f_" + std::to_string(i));
+            uint64_t expected = (i % 2 == 0) ? static_cast<uint64_t>(1000 + i) : static_cast<uint64_t>(i + 1);
+            assert(rt.as<uint64_t>(rt.deref(rt.field(closed, s))) == expected);
+        }
+        rt.scratch().clear();
+    }
+
+    // 2. Dropping a parent slot while a child frame is active preserves active_child at parent.entries.back(),
+    //    and #drop(#this) inside the child is rejected.
+    {
+        FrameDesc* parent = rt.active_coro->push_frame();
+        uint64_t v1 = 11, v2 = 22;
+        PointerLayout p1 = parent->allocate_val(rt.shapes.raw8_shape, rt.bytes(rt.push(rt.shapes.raw8_shape, v1)), false);
+        PointerLayout p2 = parent->allocate_val(rt.shapes.raw8_shape, rt.bytes(rt.push(rt.shapes.raw8_shape, v2)), false);
+        assert(parent->bind(rt.symbols.intern("p1"), p1));
+        assert(parent->bind(rt.symbols.intern("p2"), p2));
+
+        FrameDesc* child = rt.active_coro->push_frame();
+        uint64_t vc = 33;
+        PointerLayout pc = child->allocate_val(rt.shapes.raw8_shape, rt.bytes(rt.push(rt.shapes.raw8_shape, vc)), false);
+        assert(child->bind(rt.symbols.intern("c"), pc));
+
+        // #drop(#this) must fail (active_child is not in parent's addr_to_idx).
+        bool threw = false;
+        try {
+            rt.active_coro->drop_in_chain(child->frame_pointer());
+        } catch (...) {
+            threw = true;
+        }
+        assert(threw);
+
+        // Drop parent's p1 while child is active; parent must still expose p2 and active child.
+        rt.active_coro->drop_in_chain(p1);
+        assert(rt.active_coro->frames[rt.active_coro->frames.size() - 2].field(rt.symbols.intern("p1")).is_null());
+        assert(rt.as<uint64_t>(rt.deref(
+            rt.active_coro->frames[rt.active_coro->frames.size() - 2].field(rt.symbols.intern("p2")))) == 22);
+
+        // Pop child and close parent -> only p2 survives.
+        rt.active_coro->pop_frame();
+        PointerLayout closed_parent = rt.active_coro->close_current_frame(rt.shapes, false);
+        const auto* cs = reinterpret_cast<const ShapeLayout*>(closed_parent.shape_ptr);
+        assert(cs->fields.count == 1 && cs->size == 8);
+        assert(rt.as<uint64_t>(rt.deref(rt.field(closed_parent, rt.symbols.intern("p2")))) == 22);
+        rt.scratch().clear();
+    }
+
+    // 3. Allocation-order closing: allocate p_first then p_second, bind in reverse order (second then first),
+    //    closed struct fields follow allocation order (first @0, second @8).
+    {
+        FrameDesc* f = rt.active_coro->push_frame();
+        uint64_t v_first = 101, v_second = 202;
+        PointerLayout p_first = f->allocate_val(rt.shapes.raw8_shape, rt.bytes(rt.push(rt.shapes.raw8_shape, v_first)), false);
+        PointerLayout p_second = f->allocate_val(rt.shapes.raw8_shape, rt.bytes(rt.push(rt.shapes.raw8_shape, v_second)), false);
+        SymbolId sym_first = rt.symbols.intern("first");
+        SymbolId sym_second = rt.symbols.intern("second");
+        assert(f->bind(sym_second, p_second));
+        assert(f->bind(sym_first, p_first));
+
+        PointerLayout closed = rt.active_coro->close_current_frame(rt.shapes, false);
+        const auto* cs = reinterpret_cast<const ShapeLayout*>(closed.shape_ptr);
+        assert(cs->fields.count == 2 && cs->size == 16);
+        assert(cs->fields.at(0).sym == sym_first && cs->fields.at(0).offset() == 0);
+        assert(cs->fields.at(1).sym == sym_second && cs->fields.at(1).offset() == 8);
+        assert(rt.as<uint64_t>(rt.deref(rt.field(closed, sym_first))) == 101);
+        assert(rt.as<uint64_t>(rt.deref(rt.field(closed, sym_second))) == 202);
+        rt.scratch().clear();
+    }
+}
+
 int main() {
     test_symbol_pool();
     test_field_map_small_and_large_open_addressing();
     test_shape_bootstrap_and_interning();
     test_unified_open_frame_shape_and_flatten();
     test_frame_stack_zst_large_frame_and_loop_reclaim();
+    test_o1_drop_backward_shift_parent_drop_and_alloc_order_close();
     std::cout << "All Step 1 tests passed!" << std::endl;
     return 0;
 }
