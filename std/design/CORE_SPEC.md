@@ -61,6 +61,7 @@
 - **初始化与写**：`#touch(ptr)` 仅允许将 `#this` 的 `Uninitialized` 直接子槽翻转为 `Live`；`#write(dst_ptr, val)` 允许写入 `Uninitialized` 槽（无论是否可变，写后翻转 `Live`）或 `mutable Live` 槽/闭合对象可变字段；`#deref(ptr)` 拒绝读取 `Uninitialized` 槽。
 - **绑定与删除**：`#bind(sym, ptr)` 仅绑定 `#this` 的未绑定直接子槽，禁止一槽多绑与同名覆盖，返回 `raw1`（`1/0`）；`#drop(ptr)` 沿当前协程活跃构建链查找直接子槽，**同步删除槽实体与绑定关系**（支持循环复写与同名重绑）。
 - **内核零 RAII / 零 POD 检查**：所有 Core 原语均不检查 `__destroy` 或 POD；`#deref`/`#write` 仅沿 `active_coro` 链校验 `Uninitialized`。
+- **统一 `frame_stack` 开放帧与真实 `open_shape.size`**：动态与静态开放帧均在当前协程 `frame_stack` 栈顶分配并压入 `Coroutine::frames`，其开放帧 `ShapeLayout::size` 均反映真实字节跨度（动态帧为 `frame_stack.mark() - base_ptr`，静态帧为 `body_size`）。动态开放帧为 ZST 槽推进 +1B 以保持 `addr_to_idx` 地址唯一；静态开放帧槽位按静态偏移排布（ZST 占 0B）且静态帧字段的 `#drop` 为运行期 no-op（静态分析保证动态子帧不会跨帧 `#drop` 静态父帧）。
 
 ---
 

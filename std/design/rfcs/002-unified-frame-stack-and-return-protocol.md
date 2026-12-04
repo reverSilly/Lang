@@ -1,6 +1,6 @@
 # RFC-002: 统一 `frame_stack` 静态帧、两阶段原地闭合与 `dst_ptr` 统一返回协议
 
-- **状态**：Draft（ADR-0004 PR 3 实施规范）
+- **状态**：Implemented（ADR-0004 PR 3 已实现并验证）
 - **日期**：2026-12-04
 - **关联文档**：`std/design/CORE_SPEC.md`、`std/design/STATIC_ANALYSIS.md`、`std/design/adr/0004-mmap-linear-stacks-and-unified-value.md`
 - **关联 Issue**：#73（ADR-0004 主跟踪）
