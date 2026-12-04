@@ -168,4 +168,11 @@ void lang_bc_shape_field_of(const void* base_ptr, uint64_t sym, void* out_ptr) {
         shape_field_of(*static_cast<const PointerLayout*>(base_ptr), sym);
 }
 
+void lang_bc_make_shape_ptr(uint64_t shape_addr, uint64_t shape_meta_addr, void* out_ptr) {
+    if (shape_addr == 0) {
+        pure_trap("#shape: value has null shape");
+    }
+    *static_cast<PointerLayout*>(out_ptr) = PointerLayout{shape_addr, shape_meta_addr, 0};
+}
+
 } // extern "C"

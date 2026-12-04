@@ -202,6 +202,8 @@ private:
         llvm::BasicBlock* merge_bb, const char* name);
     void emit_store_lowered_to_ptr(llvm::Value* dst_ptr, int32_t expected_shape_id, const LoweredVal& val);
     llvm::Value* materialize_dyn(const LoweredVal& val);
+    LoweredVal emit_lowered_field(const LoweredVal& base, const LoweredVal& sym);
+    LoweredVal emit_lowered_shape(const LoweredVal& arg);
     void emit_trap_if(llvm::Value* cond_i1, const char* msg);
     llvm::Function* get_or_emit_ast_proto_fn(const Ast::ExprPtr& ast);
     llvm::Function* resolve_direct_proto_fn(int32_t proto_id);
