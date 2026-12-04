@@ -339,8 +339,8 @@ Runtime::Value Evaluator::eval_proto_sync(uint64_t proto_addr, bool* out_is_brea
 }
 
 Runtime::Value Evaluator::eval_block_sync(
-    uint64_t proto_addr, bool is_mut, std::span<const BlockSeed> seeds) {
-    auto entry = run_block_entry(proto_addr, is_mut, seeds);
+    uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr) {
+    auto entry = run_block_entry(proto_addr, seeds, dst_ptr);
     std::coroutine_handle<> prev_handle = rt.active_coro->resume_handle;
     rt.active_coro->resume_handle = entry.handle;
     entry.handle.resume();
@@ -364,10 +364,10 @@ CoroEntry Evaluator::run_proto_entry(uint64_t proto_addr, bool* out_is_break) {
 }
 
 CoroEntry Evaluator::run_block_entry(
-    uint64_t proto_addr, bool is_mut, std::span<const BlockSeed> seeds) {
+    uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr) {
     uint8_t* const m = rt.mark();
     Runtime::FrameDesc* child_frame = rt.active_coro->push_frame();
-    Runtime::PointerLayout slot_ptr{};
+    Runtime::Value placed{};
     try {
         for (const auto& seed : seeds) {
             Runtime::PointerLayout sp = child_frame->allocate_val(seed.val.shape_addr, rt.bytes(seed.val), seed.is_mut);
@@ -377,10 +377,9 @@ CoroEntry Evaluator::run_block_entry(
         }
         EvalOutcome out = co_await eval_proto(proto_addr);
         if (out.is_break) {
-            rt.active_coro->pop_frame();
-            slot_ptr = rt.allocate_val(out.value, is_mut);
+            placed = rt.active_coro->finish_frame_break(out.value, dst_ptr);
         } else {
-            slot_ptr = rt.active_coro->close_current_frame(rt.shapes, is_mut);
+            placed = rt.active_coro->finish_frame_close(rt.shapes, dst_ptr);
         }
     } catch (...) {
         rt.active_coro->pop_frame();
@@ -388,7 +387,7 @@ CoroEntry Evaluator::run_block_entry(
         throw;
     }
     rt.reset(m);
-    co_return rt.make_pointer(slot_ptr);
+    co_return placed;
 }
 
 CoroEntry Evaluator::run_child_coro(Runtime::Coroutine* self, uint64_t proto_addr) {
@@ -898,8 +897,9 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
                     rt.as<uint8_t>(args[base + 2]) != 0,
                 });
             }
+            uint8_t* dst_ptr = rt.active_coro->frame_stack.mark();
             Runtime::FrameDesc* child_frame = rt.active_coro->push_frame();
-            Runtime::PointerLayout slot_ptr{};
+            Runtime::Value placed{};
             try {
                 for (const auto& seed : seeds) {
                     Runtime::PointerLayout sp = child_frame->allocate_val(
@@ -910,10 +910,9 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
                 }
                 EvalOutcome out = co_await eval_proto(proto_addr);
                 if (out.is_break) {
-                    rt.active_coro->pop_frame();
-                    slot_ptr = rt.allocate_val(out.value, is_mut);
+                    placed = rt.active_coro->finish_frame_break(out.value, dst_ptr);
                 } else {
-                    slot_ptr = rt.active_coro->close_current_frame(rt.shapes, is_mut);
+                    placed = rt.active_coro->finish_frame_close(rt.shapes, dst_ptr);
                 }
             } catch (...) {
                 rt.active_coro->pop_frame();
@@ -921,6 +920,8 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
                 throw;
             }
             rt.reset(m);
+            Runtime::PointerLayout slot_ptr = rt.current_frame()->register_live_slot(
+                placed.ptr, placed.shape_addr, is_mut);
             co_return EvalOutcome{rt.make_pointer(slot_ptr), false};
         }
         case K::New: {
