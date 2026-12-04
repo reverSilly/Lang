@@ -28,7 +28,7 @@ namespace reverSilly::Lang::Backend::Detail {
 //   - ConstAstVal : compile-time Ast::AstValue literal (zero IR emitted until materialized)
 //   - StaticPlace : compile-time static frame / slot / subfield address
 //   - TypedVal    : runtime value with known ShapeId backed by a typed LLVM alloca ({} for ZST)
-//   - DynVal      : runtime boxed %LangVal = { i64 shape_ptr, i64 scratch_off }
+//   - DynVal      : runtime boxed %LangVal = { i64 shape_ptr, ptr data_ptr }
 struct ConstAstVal {
     const Ast::AstValue* val = nullptr;
 };
@@ -183,9 +183,7 @@ private:
     llvm::AllocaInst* create_entry_alloca(llvm::Type* ty, const char* name);
     llvm::FunctionCallee rt_fn(
         const char* name, llvm::Type* ret_ty, llvm::ArrayRef<llvm::Type*> param_tys);
-    llvm::Value* make_lang_val(llvm::Value* shape_addr, llvm::Value* offset);
-    llvm::Value* scratch_base_ptr();
-    llvm::Value* scratch_data_ptr(llvm::Value* offset);
+    llvm::Value* make_lang_val(llvm::Value* shape_addr, llvm::Value* data_ptr);
     llvm::Value* emit_read_scalar(llvm::Value* lang_val, llvm::Type* ty);
     llvm::Value* emit_push_scalar(llvm::Value* shape_addr, llvm::Value* scalar_val, uint64_t size, uint64_t align);
     llvm::Value* emit_push_bytes(llvm::Value* shape_addr, llvm::Value* src_ptr, uint64_t size, uint64_t align);

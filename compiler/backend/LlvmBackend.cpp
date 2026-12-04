@@ -45,7 +45,7 @@ HybridLowerer::HybridLowerer(llvm::LLVMContext& ctx, llvm::Module& mod)
       f32_ty_(llvm::Type::getFloatTy(ctx)),
       f64_ty_(llvm::Type::getDoubleTy(ctx)),
       empty_struct_ty_(llvm::StructType::get(ctx)),
-      lang_val_ty_(llvm::StructType::create(ctx, {i64_ty_, i64_ty_}, "LangVal")),
+      lang_val_ty_(llvm::StructType::create(ctx, {i64_ty_, ptr_ty_}, "LangVal")),
       ptr_layout_ty_(llvm::StructType::create(
           ctx, {i64_ty_, i64_ty_, i8_ty_, llvm::ArrayType::get(i8_ty_, 7)}, "LangPointerLayout")),
       field_entry_ty_(llvm::StructType::create(
@@ -132,7 +132,7 @@ llvm::Value* HybridLowerer::get_or_create_entry_mark() {
         llvm::BasicBlock& entry_bb = current_fn()->getEntryBlock();
         llvm::IRBuilder<> eb(&entry_bb, entry_bb.getFirstInsertionPt());
         fn_ctx_.entry_mark = eb.CreateCall(
-            rt_fn("lang_rt_scratch_mark", i64_ty_, {ptr_ty_}),
+            rt_fn("lang_rt_scratch_mark", ptr_ty_, {ptr_ty_}),
             {rt_ctx_arg()});
     }
     return fn_ctx_.entry_mark;
@@ -149,7 +149,7 @@ llvm::Function* HybridLowerer::create_proto_fn(
 
 void HybridLowerer::emit_return(uint8_t is_break, llvm::Value* lang_val) {
     llvm::Value* committed = builder_.CreateCall(
-        rt_fn("lang_rt_scratch_commit", lang_val_ty_, {ptr_ty_, i64_ty_, lang_val_ty_}),
+        rt_fn("lang_rt_scratch_commit", lang_val_ty_, {ptr_ty_, ptr_ty_, lang_val_ty_}),
         {rt_ctx_arg(), get_or_create_entry_mark(), lang_val});
     builder_.CreateStore(llvm::ConstantInt::get(i8_ty_, is_break), out_is_break_arg());
     builder_.CreateRet(committed);
@@ -162,7 +162,7 @@ void HybridLowerer::emit_fn_return(uint8_t is_break, const LoweredVal& val, bool
         }
         if (fn_ctx_.scratch_ops_counter > 0) {
             builder_.CreateCall(
-                rt_fn("lang_rt_scratch_reset", void_ty_, {ptr_ty_, i64_ty_}),
+                rt_fn("lang_rt_scratch_reset", void_ty_, {ptr_ty_, ptr_ty_}),
                 {rt_ctx_arg(), get_or_create_entry_mark()});
         }
         builder_.CreateStore(llvm::ConstantInt::get(i8_ty_, is_break), out_is_break_arg());
@@ -301,45 +301,35 @@ llvm::FunctionCallee HybridLowerer::rt_fn(
     return mod_.getOrInsertFunction(name, ft);
 }
 
-llvm::Value* HybridLowerer::make_lang_val(llvm::Value* shape_addr, llvm::Value* offset) {
+llvm::Value* HybridLowerer::make_lang_val(llvm::Value* shape_addr, llvm::Value* data_ptr) {
     llvm::Value* v = llvm::UndefValue::get(lang_val_ty_);
     v = builder_.CreateInsertValue(v, shape_addr, {0});
-    v = builder_.CreateInsertValue(v, offset, {1});
+    v = builder_.CreateInsertValue(v, data_ptr, {1});
     return v;
 }
 
-llvm::Value* HybridLowerer::scratch_base_ptr() {
-    return builder_.CreateCall(rt_fn("lang_rt_scratch_base", ptr_ty_, {ptr_ty_}), {rt_ctx_arg()});
-}
-
-llvm::Value* HybridLowerer::scratch_data_ptr(llvm::Value* offset) {
-    return builder_.CreateInBoundsGEP(i8_ty_, scratch_base_ptr(), offset);
-}
-
 llvm::Value* HybridLowerer::emit_read_scalar(llvm::Value* lang_val, llvm::Type* ty) {
-    llvm::Value* off = builder_.CreateExtractValue(lang_val, {1});
-    llvm::Value* ptr = scratch_data_ptr(off);
+    llvm::Value* ptr = builder_.CreateExtractValue(lang_val, {1});
     return builder_.CreateLoad(ty, ptr);
 }
 
 llvm::Value* HybridLowerer::emit_push_scalar(
     llvm::Value* shape_addr, llvm::Value* scalar_val, uint64_t size, uint64_t align) {
     ++fn_ctx_.scratch_ops_counter;
-    llvm::Value* off = builder_.CreateCall(
-        rt_fn("lang_rt_scratch_alloc", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
+    llvm::Value* ptr = builder_.CreateCall(
+        rt_fn("lang_rt_scratch_alloc", ptr_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
         {rt_ctx_arg(), llvm::ConstantInt::get(i64_ty_, size), llvm::ConstantInt::get(i64_ty_, align)});
-    llvm::Value* ptr = scratch_data_ptr(off);
     builder_.CreateStore(scalar_val, ptr);
-    return make_lang_val(shape_addr, off);
+    return make_lang_val(shape_addr, ptr);
 }
 
 llvm::Value* HybridLowerer::emit_push_bytes(
     llvm::Value* shape_addr, llvm::Value* src_ptr, uint64_t size, uint64_t align) {
     ++fn_ctx_.scratch_ops_counter;
-    llvm::Value* off = builder_.CreateCall(
-        rt_fn("lang_rt_scratch_push", i64_ty_, {ptr_ty_, ptr_ty_, i64_ty_, i64_ty_}),
+    llvm::Value* ptr = builder_.CreateCall(
+        rt_fn("lang_rt_scratch_push", ptr_ty_, {ptr_ty_, ptr_ty_, i64_ty_, i64_ty_}),
         {rt_ctx_arg(), src_ptr, llvm::ConstantInt::get(i64_ty_, size), llvm::ConstantInt::get(i64_ty_, align)});
-    return make_lang_val(shape_addr, off);
+    return make_lang_val(shape_addr, ptr);
 }
 
 llvm::Value* HybridLowerer::emit_shape_for_raw_width(uint8_t width) {
@@ -534,8 +524,7 @@ void HybridLowerer::emit_store_lowered_to_ptr(
                     llvm::Value* sv = emit_read_scalar(d.lang_val, scalar_ty);
                     builder_.CreateStore(sv, dst_ptr);
                 } else {
-                    llvm::Value* off = builder_.CreateExtractValue(d.lang_val, {1});
-                    llvm::Value* src_ptr = scratch_data_ptr(off);
+                    llvm::Value* src_ptr = builder_.CreateExtractValue(d.lang_val, {1});
                     builder_.CreateMemCpy(
                         dst_ptr, llvm::MaybeAlign(static_cast<unsigned>(align)),
                         src_ptr, llvm::MaybeAlign(1),
@@ -559,7 +548,7 @@ llvm::Value* HybridLowerer::materialize_dyn(const LoweredVal& val) {
                 const Ast::AstShape* sh = analysis_.shape_layout(t.shape_id);
                 llvm::Value* sh_addr = emit_runtime_shape_addr(t.shape_id);
                 if (!sh || sh->size == 0) {
-                    return make_lang_val(sh_addr, llvm::ConstantInt::get(i64_ty_, 0));
+                    return make_lang_val(sh_addr, llvm::ConstantPointerNull::get(ptr_ty_));
                 }
                 const uint64_t align = sh->align ? sh->align : 1;
                 if (llvm::Type* sty = scalar_ty_for_builtin_shape(t.shape_id)) {
@@ -575,14 +564,13 @@ llvm::Value* HybridLowerer::materialize_dyn(const LoweredVal& val) {
                 llvm::Value* target_sh = p.is_frame
                     ? emit_sf_shape_addr(p.frame_id)
                     : emit_runtime_shape_addr(p.target_shape_id);
-                llvm::Value* off = builder_.CreateCall(
-                    rt_fn("lang_rt_scratch_alloc", i64_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
+                llvm::Value* dst = builder_.CreateCall(
+                    rt_fn("lang_rt_scratch_alloc", ptr_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
                     {rt_ctx_arg(), llvm::ConstantInt::get(i64_ty_, 24), llvm::ConstantInt::get(i64_ty_, 8)});
-                llvm::Value* dst = scratch_data_ptr(off);
                 emit_store_pointer_layout(
                     dst, addr_i64, target_sh, llvm::ConstantInt::get(i64_ty_, p.mutability));
                 llvm::Value* ptr_sh = emit_builtin_shape_addr_const(BuiltinShapeKind::Pointer);
-                return make_lang_val(ptr_sh, off);
+                return make_lang_val(ptr_sh, dst);
             },
         },
         val);
@@ -607,7 +595,7 @@ LoweredVal HybridLowerer::emit_lowered_field(const LoweredVal& base, const Lower
         emit_trap_if(
             builder_.CreateICmpNE(sh, emit_builtin_shape_addr_const(BuiltinShapeKind::Pointer)),
             "#field: arg 0 must be a Pointer");
-        base_ptr_layout = scratch_data_ptr(builder_.CreateExtractValue(bv, {1}));
+        base_ptr_layout = builder_.CreateExtractValue(bv, {1});
     }
 
     llvm::Value* sym_i64 = nullptr;
@@ -1032,7 +1020,7 @@ HybridLowerer::PackedBlockSeeds HybridLowerer::emit_pack_block_seeds(llvm::Array
                 sym_i64 = builder_.CreateLoad(i64_ty_, tv->ptr);
             } else {
                 llvm::Value* dv = materialize_dyn(seed_args[base]);
-                sym_i64 = emit_read_scalar(scratch_data_ptr(builder_.CreateExtractValue(dv, {1})), i64_ty_);
+                sym_i64 = emit_read_scalar(dv, i64_ty_);
             }
         }
         llvm::Value* val_v = materialize_dyn(seed_args[base + 1]);
@@ -1180,9 +1168,9 @@ std::optional<LoweredVal> HybridLowerer::lower_expr(const Ast::ExprPtr& expr) {
                                 mark_builder.SetInsertPoint(start_bb, start_bb->begin());
                             }
                             llvm::Value* stmt_mark = mark_builder.CreateCall(
-                                rt_fn("lang_rt_scratch_mark", i64_ty_, {ptr_ty_}), {rt_ctx_arg()});
+                                rt_fn("lang_rt_scratch_mark", ptr_ty_, {ptr_ty_}), {rt_ctx_arg()});
                             builder_.CreateCall(
-                                rt_fn("lang_rt_scratch_reset", void_ty_, {ptr_ty_, i64_ty_}),
+                                rt_fn("lang_rt_scratch_reset", void_ty_, {ptr_ty_, ptr_ty_}),
                                 {rt_ctx_arg(), stmt_mark});
                         }
                     } else {
