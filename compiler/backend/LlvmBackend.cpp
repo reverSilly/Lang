@@ -8,6 +8,7 @@
 #if defined(LANG_HAS_LLVM)
 
 #include "EmbeddedPureOps.h"
+#include "../utility/SymbolHash.h"
 
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Config/llvm-config.h>
@@ -587,6 +588,80 @@ llvm::Value* HybridLowerer::materialize_dyn(const LoweredVal& val) {
         val);
 }
 
+LoweredVal HybridLowerer::emit_lowered_field(const LoweredVal& base, const LoweredVal& sym) {
+    llvm::Type* ptr_layout_ty = llvm_type_for_shape(Analysis::SH_POINTER);
+    llvm::Value* base_ptr_layout = nullptr;
+    if (const auto* tv = std::get_if<TypedVal>(&base); tv && tv->shape_id == Analysis::SH_POINTER) {
+        base_ptr_layout = tv->ptr;
+    } else if (const auto* sp = std::get_if<StaticPlace>(&base)) {
+        llvm::AllocaInst* tmp = create_entry_alloca(ptr_layout_ty, "field.base");
+        llvm::Value* addr_i64 = builder_.CreatePtrToInt(emit_static_place_ptr(*sp), i64_ty_);
+        llvm::Value* target_sh = sp->is_frame
+            ? emit_sf_shape_addr(sp->frame_id)
+            : emit_runtime_shape_addr(sp->target_shape_id);
+        emit_store_pointer_layout(tmp, addr_i64, target_sh, llvm::ConstantInt::get(i64_ty_, sp->mutability));
+        base_ptr_layout = tmp;
+    } else {
+        llvm::Value* bv = materialize_dyn(base);
+        llvm::Value* sh = builder_.CreateExtractValue(bv, {0});
+        emit_trap_if(
+            builder_.CreateICmpNE(sh, emit_builtin_shape_addr_const(BuiltinShapeKind::Pointer)),
+            "#field: arg 0 must be a Pointer");
+        base_ptr_layout = scratch_data_ptr(builder_.CreateExtractValue(bv, {1}));
+    }
+
+    llvm::Value* sym_i64 = nullptr;
+    if (const auto* cv = std::get_if<ConstAstVal>(&sym); cv && cv->val) {
+        if (const auto* sv = std::get_if<Ast::SymbolVal>(&cv->val->data)) {
+            (void)intern_const_sym(sv->name);
+            sym_i64 = llvm::ConstantInt::get(i64_ty_, Utility::hash_symbol(sv->name));
+        }
+    }
+    if (!sym_i64) {
+        if (const auto* tv = std::get_if<TypedVal>(&sym); tv && tv->shape_id == Analysis::SH_SYMBOL) {
+            sym_i64 = builder_.CreateLoad(i64_ty_, tv->ptr);
+        } else {
+            llvm::Value* sv = materialize_dyn(sym);
+            llvm::Value* sh = builder_.CreateExtractValue(sv, {0});
+            emit_trap_if(
+                builder_.CreateICmpNE(sh, emit_builtin_shape_addr_const(BuiltinShapeKind::Symbol)),
+                "#field: arg 1 must be a Symbol");
+            sym_i64 = emit_read_scalar(sv, i64_ty_);
+        }
+    }
+
+    llvm::AllocaInst* out = create_entry_alloca(ptr_layout_ty, "field.out");
+    builder_.CreateCall(
+        rt_fn("lang_bc_shape_field_of", void_ty_, {ptr_ty_, i64_ty_, ptr_ty_}),
+        {base_ptr_layout, sym_i64, out});
+    return TypedVal{Analysis::SH_POINTER, out};
+}
+
+LoweredVal HybridLowerer::emit_lowered_shape(const LoweredVal& arg) {
+    llvm::Value* shape_addr = std::visit(
+        Utility::Overloaded{
+            [&](const StaticPlace&) -> llvm::Value* {
+                return emit_builtin_shape_addr_const(BuiltinShapeKind::Pointer);
+            },
+            [&](const TypedVal& t) -> llvm::Value* {
+                return emit_runtime_shape_addr(t.shape_id);
+            },
+            [&](const ConstAstVal& c) -> llvm::Value* {
+                return emit_static_shape_addr(shape_of_ast_value(*c.val));
+            },
+            [&](const DynVal& d) -> llvm::Value* {
+                return builder_.CreateExtractValue(d.lang_val, {0});
+            },
+        },
+        arg);
+    llvm::AllocaInst* out = create_entry_alloca(
+        llvm_type_for_shape(Analysis::SH_POINTER), "shape.out");
+    builder_.CreateCall(
+        rt_fn("lang_bc_make_shape_ptr", void_ty_, {i64_ty_, i64_ty_, ptr_ty_}),
+        {shape_addr, emit_builtin_shape_addr_const(BuiltinShapeKind::Meta), out});
+    return TypedVal{Analysis::SH_POINTER, out};
+}
+
 void HybridLowerer::emit_trap_if(llvm::Value* cond_i1, const char* msg) {
     auto* trap_bb = llvm::BasicBlock::Create(ctx_, "trap", current_fn());
     auto* ok_bb = llvm::BasicBlock::Create(ctx_, "ok", current_fn());
@@ -712,10 +787,7 @@ std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
                 }
             }
         }
-        ++fn_ctx_.scratch_ops_counter;
-        return DynVal{builder_.CreateCall(
-            rt_fn("lang_rt_field", lang_val_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
-            {rt_ctx_arg(), materialize_dyn(*base), materialize_dyn(*sym)})};
+        return emit_lowered_field(*base, *sym);
     }
     if (b.kind == K::Bind) {
         handled = true;
@@ -995,15 +1067,9 @@ std::optional<LoweredVal> HybridLowerer::lower_dynamic_builtin(const Ast::Builti
             ++fn_ctx_.scratch_ops_counter;
             return DynVal{builder_.CreateCall(rt_fn("lang_rt_in", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg()})};
         case K::Field:
-            ++fn_ctx_.scratch_ops_counter;
-            return DynVal{builder_.CreateCall(
-                rt_fn("lang_rt_field", lang_val_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
-                {rt_ctx_arg(), materialize_dyn(args[0]), materialize_dyn(args[1])})};
+            return emit_lowered_field(args[0], args[1]);
         case K::Shape:
-            ++fn_ctx_.scratch_ops_counter;
-            return DynVal{builder_.CreateCall(
-                rt_fn("lang_rt_shape", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
-                {rt_ctx_arg(), materialize_dyn(args[0])})};
+            return emit_lowered_shape(args[0]);
         case K::Allocate: {
             llvm::Value* sh_v = materialize_dyn(args[0]);
             llvm::Value* is_mut = emit_read_i8(args[1]);

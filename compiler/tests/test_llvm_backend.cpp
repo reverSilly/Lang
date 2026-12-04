@@ -831,6 +831,33 @@ static void test_embedded_pure_ops_and_runtime_op_lowering_ir() {
     assert(ir2.find("@lang_bc_eq_bytes") == std::string::npos);
     assert(ir2.find("@lang_bc_field_map_count") == std::string::npos);
     assert(ir2.find("@lang_rt_make_runtime_intrinsic") == std::string::npos);
+
+    // #field and #shape lower directly to @lang_bc_shape_field_of / @lang_bc_make_shape_ptr (zero @lang_rt_field/@lang_rt_shape).
+    auto dyn_field_expr = Ast::make_expr<Ast::BuiltinExpr>(K::Field, std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{}),
+        Ast::make_symbol_expr("missing_dyn_field"),
+    });
+    auto shape_expr = Ast::make_expr<Ast::BuiltinExpr>(K::Shape, std::vector<Ast::ExprPtr>{
+        make_raw8(123),
+    });
+    auto fs_ast = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        keep_val(dyn_field_expr),
+        keep_val(shape_expr),
+        make_raw8(0),
+    });
+    Backend::LlvmEmitResult fs_r0 = Backend::emit_llvm(fs_ast, o0_opts);
+    std::string fs_ir0(reinterpret_cast<const char*>(fs_r0.bytes.data()), fs_r0.bytes.size());
+    assert(fs_ir0.find("@lang_bc_shape_field_of") != std::string::npos);
+    assert(fs_ir0.find("@lang_bc_make_shape_ptr") != std::string::npos);
+    assert(fs_ir0.find("@lang_rt_field(") == std::string::npos);
+    assert(fs_ir0.find("@lang_rt_shape(") == std::string::npos);
+
+    Backend::LlvmEmitResult fs_r2 = Backend::emit_llvm(fs_ast, o2_opts);
+    std::string fs_ir2(reinterpret_cast<const char*>(fs_r2.bytes.data()), fs_r2.bytes.size());
+    assert(fs_ir2.find("@lang_bc_shape_field_of") == std::string::npos);
+    assert(fs_ir2.find("@lang_bc_make_shape_ptr") == std::string::npos);
+    assert(fs_ir2.find("@lang_rt_field(") == std::string::npos);
+    assert(fs_ir2.find("@lang_rt_shape(") == std::string::npos);
 }
 
 int main() {
