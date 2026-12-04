@@ -924,9 +924,17 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
             co_return EvalOutcome{rt.make_pointer(slot_ptr), false};
         }
         case K::New: {
-            expect_shape(args[0], rt.shapes.prototype_shape, "#new: argument must be a Prototype");
+            expect_shape(args[0], rt.shapes.prototype_shape, "#new: arg 0 must be a Prototype");
+            expect_shape(args[1], rt.shapes.raw8_shape, "#new: arg 1 (frame_bytes) must be raw8");
+            expect_shape(args[2], rt.shapes.raw8_shape, "#new: arg 2 (scratch_bytes) must be raw8");
             uint64_t proto_addr = rt.as<uint64_t>(args[0]);
-            Runtime::Coroutine* child = rt.coroutines.create();
+            uint64_t frame_bytes = rt.as<uint64_t>(args[1]);
+            uint64_t scratch_bytes = rt.as<uint64_t>(args[2]);
+            if (frame_bytes == 0 || scratch_bytes == 0) {
+                throw std::runtime_error("#new: frame_bytes and scratch_bytes must be > 0");
+            }
+            Runtime::Coroutine* child = rt.coroutines.create(
+                static_cast<size_t>(frame_bytes), static_cast<size_t>(scratch_bytes));
             child->state = Runtime::CoroutineState::Suspended;
             child->proto_addr = proto_addr;
             child->push_frame();
