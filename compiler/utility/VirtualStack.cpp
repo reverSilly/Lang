@@ -1,5 +1,6 @@
 #include "VirtualStack.h"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 #include <utility>
@@ -29,44 +30,37 @@ size_t os_page_size() noexcept {
 #endif
 }
 
-size_t round_up_page(size_t n, size_t page) noexcept {
-    if (n == 0) return page;
-    return (n + page - 1) & ~(page - 1);
+size_t round_up_pow2(size_t n, size_t gran) noexcept {
+    if (n == 0) return gran;
+    return (n + gran - 1) & ~(gran - 1);
 }
 
 } // namespace
 
 VirtualStack::VirtualStack(size_t reserve_bytes) {
     const size_t page = os_page_size();
-    const size_t usable = round_up_page(reserve_bytes, page);
-    const size_t total = usable + page; // trailing guard page
+    const size_t usable = round_up_pow2(reserve_bytes, page);
+    const size_t total = usable + page; // trailing guard page stays inaccessible
 
 #if defined(_WIN32)
-    void* mem = VirtualAlloc(nullptr, total, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    void* mem = VirtualAlloc(nullptr, total, MEM_RESERVE, PAGE_NOACCESS);
     if (!mem) {
-        throw std::runtime_error("VirtualStack: VirtualAlloc failed");
-    }
-    DWORD old_prot = 0;
-    if (!VirtualProtect(static_cast<uint8_t*>(mem) + usable, page, PAGE_NOACCESS, &old_prot)) {
-        VirtualFree(mem, 0, MEM_RELEASE);
-        throw std::runtime_error("VirtualStack: VirtualProtect guard page failed");
+        throw std::runtime_error("VirtualStack: VirtualAlloc reserve failed");
     }
 #else
-    void* mem = mmap(nullptr, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void* mem = mmap(nullptr, total, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mem == MAP_FAILED) {
-        throw std::runtime_error("VirtualStack: mmap failed");
-    }
-    if (mprotect(static_cast<uint8_t*>(mem) + usable, page, PROT_NONE) != 0) {
-        munmap(mem, total);
-        throw std::runtime_error("VirtualStack: mprotect guard page failed");
+        throw std::runtime_error("VirtualStack: mmap reserve failed");
     }
 #endif
 
     base_ = static_cast<uint8_t*>(mem);
     sp_ = base_;
+    committed_ = base_;
     end_ = base_ + usable;
     capacity_ = usable;
     mapped_bytes_ = total;
+    page_size_ = page;
 }
 
 VirtualStack::~VirtualStack() {
@@ -76,20 +70,50 @@ VirtualStack::~VirtualStack() {
 VirtualStack::VirtualStack(VirtualStack&& other) noexcept
     : base_(std::exchange(other.base_, nullptr)),
       sp_(std::exchange(other.sp_, nullptr)),
+      committed_(std::exchange(other.committed_, nullptr)),
       end_(std::exchange(other.end_, nullptr)),
       capacity_(std::exchange(other.capacity_, 0)),
-      mapped_bytes_(std::exchange(other.mapped_bytes_, 0)) {}
+      mapped_bytes_(std::exchange(other.mapped_bytes_, 0)),
+      page_size_(std::exchange(other.page_size_, 4096)) {}
 
 VirtualStack& VirtualStack::operator=(VirtualStack&& other) noexcept {
     if (this != &other) {
         release();
         base_ = std::exchange(other.base_, nullptr);
         sp_ = std::exchange(other.sp_, nullptr);
+        committed_ = std::exchange(other.committed_, nullptr);
         end_ = std::exchange(other.end_, nullptr);
         capacity_ = std::exchange(other.capacity_, 0);
         mapped_bytes_ = std::exchange(other.mapped_bytes_, 0);
+        page_size_ = std::exchange(other.page_size_, 4096);
     }
     return *this;
+}
+
+void VirtualStack::ensure_committed(uint8_t* target) {
+    if (target <= committed_) {
+        return;
+    }
+    const size_t chunk = std::max(page_size_, kCommitChunkBytes);
+    const size_t need = static_cast<size_t>(target - base_);
+    const size_t rounded = round_up_pow2(need, chunk);
+    const size_t new_commit_bytes = std::min(capacity_, rounded);
+    uint8_t* new_committed = base_ + new_commit_bytes;
+    const size_t delta = static_cast<size_t>(new_committed - committed_);
+    if (delta == 0) {
+        return;
+    }
+
+#if defined(_WIN32)
+    if (!VirtualAlloc(committed_, delta, MEM_COMMIT, PAGE_READWRITE)) {
+        throw std::runtime_error("VirtualStack: VirtualAlloc commit failed");
+    }
+#else
+    if (mprotect(committed_, delta, PROT_READ | PROT_WRITE) != 0) {
+        throw std::runtime_error("VirtualStack: mprotect commit failed");
+    }
+#endif
+    committed_ = new_committed;
 }
 
 uint8_t* VirtualStack::alloc(uint64_t size, uint64_t align) {
@@ -103,7 +127,11 @@ uint8_t* VirtualStack::alloc(uint64_t size, uint64_t align) {
     if (aligned < cur || aligned > limit || static_cast<uintptr_t>(size) > limit - aligned) {
         throw std::runtime_error("VirtualStack::alloc: stack overflow");
     }
-    sp_ = reinterpret_cast<uint8_t*>(aligned + static_cast<uintptr_t>(size));
+    uint8_t* next_sp = reinterpret_cast<uint8_t*>(aligned + static_cast<uintptr_t>(size));
+    if (next_sp > committed_) {
+        ensure_committed(next_sp);
+    }
+    sp_ = next_sp;
     return reinterpret_cast<uint8_t*>(aligned);
 }
 
@@ -143,6 +171,7 @@ void VirtualStack::release() noexcept {
 #endif
         base_ = nullptr;
         sp_ = nullptr;
+        committed_ = nullptr;
         end_ = nullptr;
         capacity_ = 0;
         mapped_bytes_ = 0;
