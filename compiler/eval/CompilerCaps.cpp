@@ -433,6 +433,8 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
             out.insert(out.end(), payload.begin(), payload.end());
             out.insert(out.end(), trailer.begin(), trailer.end());
 
+            uint64_t bytes_sh = ev.rt.shapes.intern_leaf(out.size(), 1);
+            Runtime::Value bytes_view{bytes_sh, out.empty() ? nullptr : out.data()};
             return build_struct(ev.rt, {
                 {"kind",   make_sym(ev.rt, "executable")},
                 {"format", make_sym(ev.rt, "lang_pack")},
@@ -445,7 +447,7 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
                     {"entry",     make_sym(ev.rt, "main")},
                     {"link_libs", ev.rt.make_unit()},
                 })},
-                {"bytes",  ev.rt.make_raw_bytes(out.data(), out.size())},
+                {"bytes",  bytes_view},
             });
         })},
     });
@@ -496,6 +498,8 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
 
                 Backend::LlvmEmitResult res = Backend::emit_llvm(expr, emit_opts);
                 std::string_view kind_name = (res.kind == Backend::LlvmEmitKind::Ir) ? "ir" : "object";
+                uint64_t bytes_sh = ev.rt.shapes.intern_leaf(res.bytes.size(), 1);
+                Runtime::Value bytes_view{bytes_sh, res.bytes.empty() ? nullptr : res.bytes.data()};
                 return build_struct(ev.rt, {
                     {"kind",   make_sym(ev.rt, kind_name)},
                     {"format", make_sym(ev.rt, res.format)},
@@ -508,7 +512,7 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
                         {"entry",     make_sym(ev.rt, "lang_user_main")},
                         {"link_libs", ev.rt.make_unit()},
                     })},
-                    {"bytes",  ev.rt.make_raw_bytes(res.bytes.data(), res.bytes.size())},
+                    {"bytes",  bytes_view},
                 });
             })},
         });

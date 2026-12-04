@@ -10,7 +10,7 @@ namespace reverSilly::Lang::Utility {
 // The base address never moves for the lifetime of the stack, so raw pointers into it stay valid.
 class VirtualStack {
 public:
-    static constexpr size_t kDefaultReserveBytes = 16ULL * 1024ULL * 1024ULL; // 16 MiB
+    static constexpr size_t kDefaultReserveBytes = 64ULL * 1024ULL * 1024ULL; // 64 MiB
 
     explicit VirtualStack(size_t reserve_bytes = kDefaultReserveBytes);
     ~VirtualStack();
