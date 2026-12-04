@@ -33,7 +33,7 @@ public:
     ~RuntimeContext() = default;
 
     void flush_pending_reclaim();
-    ConstructingFrame* current_frame() noexcept;
+    FrameDesc* current_frame() noexcept;
 
     Utility::VirtualStack& scratch() noexcept { return active_coro->scratch_stack; }
     const Utility::VirtualStack& scratch() const noexcept { return active_coro->scratch_stack; }
@@ -81,7 +81,7 @@ public:
         return Value{shape_addr, scratch().push(&x, sizeof(T), alignof(T))};
     }
 
-    FrameSlot* allocate_val(Value val, bool is_mut) {
+    PointerLayout allocate_val(Value val, bool is_mut) {
         return current_frame()->allocate_val(val.shape_addr, bytes(val), is_mut);
     }
 

@@ -22,7 +22,7 @@ void RuntimeContext::flush_pending_reclaim() {
     }
 }
 
-ConstructingFrame* RuntimeContext::current_frame() noexcept {
+FrameDesc* RuntimeContext::current_frame() noexcept {
     return active_coro ? active_coro->current_frame() : nullptr;
 }
 
@@ -147,9 +147,9 @@ Value RuntimeContext::deref(const PointerLayout& ptr) {
     if (ptr.is_null() || ptr.shape_ptr == 0) {
         throw std::runtime_error("#deref: null or untyped pointer");
     }
-    ConstructingFrame* cur = active_coro ? active_coro->current_frame() : nullptr;
+    FrameDesc* cur = active_coro ? active_coro->current_frame() : nullptr;
     while (cur) {
-        if (FrameSlot* slot = cur->find_direct_slot(ptr.addr)) {
+        if (SlotMeta* slot = cur->find_direct_slot(ptr.addr)) {
             if (slot->state != SlotState::Live) {
                 throw std::runtime_error("#deref: cannot read Uninitialized slot");
             }
@@ -174,8 +174,8 @@ void RuntimeContext::write(const PointerLayout& dst_ptr, Value val) {
         throw std::runtime_error("#write: shape mismatch between destination and value");
     }
 
-    ConstructingFrame* cur = active_coro ? active_coro->current_frame() : nullptr;
-    FrameSlot* direct_slot = nullptr;
+    FrameDesc* cur = active_coro ? active_coro->current_frame() : nullptr;
+    SlotMeta* direct_slot = nullptr;
     while (cur) {
         direct_slot = cur->find_direct_slot(dst_ptr.addr);
         if (direct_slot) break;
@@ -190,10 +190,9 @@ void RuntimeContext::write(const PointerLayout& dst_ptr, Value val) {
             throw std::runtime_error("#write: cannot overwrite immutable Live slot");
         }
         if (!src.empty()) {
-            std::memcpy(direct_slot->storage.data(), src.data(), src.size());
+            std::memcpy(reinterpret_cast<void*>(direct_slot->addr), src.data(), src.size());
         }
-        direct_slot->state = SlotState::Live;
-        cur->sync_live_shape();
+        cur->mark_slot_live(dst_ptr.addr);
         return;
     }
 

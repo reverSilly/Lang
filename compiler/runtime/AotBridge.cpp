@@ -269,7 +269,7 @@ Value lang_rt_bytes_concat(LangRtCtx* ctx, Value lhs_val, Value rhs_val) {
 }
 
 Value lang_rt_this(LangRtCtx* ctx) {
-    ConstructingFrame* frame = ctx->rt.current_frame();
+    FrameDesc* frame = ctx->rt.current_frame();
     return ctx->rt.make_pointer(frame ? frame->frame_pointer() : PointerLayout{});
 }
 
@@ -297,13 +297,11 @@ Value lang_rt_shape(LangRtCtx* ctx, Value val) {
 
 Value lang_rt_alloc(LangRtCtx* ctx, Value shape_ptr_val, uint8_t is_mut) {
     uint64_t shape_addr = unbox_shape_addr(ctx, shape_ptr_val, "#allocate");
-    FrameSlot* slot = ctx->rt.current_frame()->allocate(shape_addr, is_mut != 0);
-    return ctx->rt.make_pointer(slot->pointer());
+    return ctx->rt.make_pointer(ctx->rt.current_frame()->allocate(shape_addr, is_mut != 0));
 }
 
 Value lang_rt_alloc_val(LangRtCtx* ctx, Value val, uint8_t is_mut) {
-    FrameSlot* slot = ctx->rt.allocate_val(val, is_mut != 0);
-    return ctx->rt.make_pointer(slot->pointer());
+    return ctx->rt.make_pointer(ctx->rt.allocate_val(val, is_mut != 0));
 }
 
 void lang_rt_touch(LangRtCtx* ctx, Value ptr_val) {
@@ -383,14 +381,13 @@ Value lang_rt_block_fn(
     const Value* seed_vals,
     const uint8_t* seed_muts) {
     uint8_t* const m = ctx->rt.mark();
-    ConstructingFrame* parent_frame = ctx->rt.current_frame();
-    ConstructingFrame* child_frame = ctx->rt.active_coro->push_frame();
-    FrameSlot* slot = nullptr;
+    FrameDesc* child_frame = ctx->rt.active_coro->push_frame();
+    PointerLayout slot_ptr{};
     try {
         for (uint32_t i = 0; i < seed_count; ++i) {
-            FrameSlot* s = child_frame->allocate_val(
+            PointerLayout sp = child_frame->allocate_val(
                 seed_vals[i].shape_addr, ctx->rt.bytes(seed_vals[i]), seed_muts[i] != 0);
-            if (!child_frame->bind(seed_syms[i], s->pointer())) {
+            if (!child_frame->bind(seed_syms[i], sp)) {
                 throw std::runtime_error("#block: duplicate seed symbol");
             }
         }
@@ -398,10 +395,9 @@ Value lang_rt_block_fn(
         Value out = fn(ctx, &is_break);
         if (is_break != 0) {
             ctx->rt.active_coro->pop_frame();
-            slot = ctx->rt.allocate_val(out, is_mut != 0);
+            slot_ptr = ctx->rt.allocate_val(out, is_mut != 0);
         } else {
-            slot = child_frame->close_into(*parent_frame, ctx->rt.shapes, is_mut != 0);
-            ctx->rt.active_coro->pop_frame();
+            slot_ptr = ctx->rt.active_coro->close_current_frame(ctx->rt.shapes, is_mut != 0);
         }
     } catch (const std::exception& ex) {
         ctx->rt.active_coro->pop_frame();
@@ -413,7 +409,7 @@ Value lang_rt_block_fn(
         fatal_error("lang_rt_block_fn: unknown exception");
     }
     ctx->rt.reset(m);
-    return ctx->rt.make_pointer(slot->pointer());
+    return ctx->rt.make_pointer(slot_ptr);
 }
 
 Value lang_rt_destroy(LangRtCtx* ctx, Value handle_val) {
