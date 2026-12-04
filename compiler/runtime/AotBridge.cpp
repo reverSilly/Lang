@@ -322,7 +322,7 @@ Value lang_rt_bind(LangRtCtx* ctx, Value sym_val, Value ptr_val) {
 void lang_rt_drop(LangRtCtx* ctx, Value ptr_val) {
     expect_shape(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#drop: argument must be a Pointer");
     const auto p = read_pod<PointerLayout>(ctx, ptr_val, "lang_rt_drop");
-    ctx->rt.current_frame()->drop_in_chain(p);
+    ctx->rt.active_coro->drop_in_chain(p);
 }
 
 Value lang_rt_deref(LangRtCtx* ctx, Value ptr_val) {
@@ -424,7 +424,7 @@ Value lang_rt_coro_root_frame(LangRtCtx* ctx, Value handle_val) {
     const uint64_t h = read_pod<uint64_t>(ctx, handle_val, "lang_rt_coro_root_frame");
     Coroutine* target = ctx->rt.coroutines.resolve(h);
     return ctx->rt.make_pointer(
-        (target && target->root_frame()) ? target->root_frame()->frame_pointer() : PointerLayout{});
+        target ? target->root_frame_pointer() : PointerLayout{});
 }
 
 } // extern "C"

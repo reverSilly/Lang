@@ -7,79 +7,78 @@
 #include <coroutine>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <memory>
 #include <span>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace reverSilly::Lang::Runtime {
 
-// Compact 32-byte POD slot descriptor stored inside a dynamic FrameDesc (ADR-0004 Decision 3).
-// All slot payload bytes live on Coroutine::frame_stack (zero per-slot heap allocation).
-struct SlotMeta {
-    uint64_t addr = 0;
-    uint64_t shape_addr = 0;
-    SymbolId sym = 0; // 0 if unbound
-    uint8_t mutability = 0;
-    SlotState state = SlotState::Uninitialized;
-
-    bool is_bound() const noexcept { return sym != 0; }
-    PointerLayout pointer() const noexcept { return PointerLayout{addr, shape_addr, mutability}; }
+// Dynamic-frame-only metadata owned via std::unique_ptr inside FrameDesc::meta.
+// Embeds ShapeLayout by value so its address remains stable across Coroutine::frames reallocations.
+struct DynamicFrame {
+    Utility::VirtualStack* frame_stack = nullptr;
+    ShapeLayout open_shape{};
+    std::vector<FieldEntry> entries;
+    std::vector<uint32_t> buckets;
+    std::unordered_map<uint64_t, size_t> addr_to_idx;
+    uint32_t bound_count = 0;
+    bool has_active_child = false;
 };
 
-static_assert(sizeof(SlotMeta) == 32, "SlotMeta must be 32 bytes");
-
 // Unified open frame descriptor backed by Coroutine::frame_stack (ADR-0004 Decision 3).
+// Static frames store only {base_ptr, saved_sp, const ShapeLayout*} (32B, zero heap allocations).
 struct FrameDesc {
-    static constexpr size_t kLinearThreshold = 8;
-
-    // Shared header (used by both dynamic frames and PR 3 static frames)
     uint8_t* base_ptr = nullptr;
     uint8_t* saved_sp = nullptr;
-    FrameDesc* parent = nullptr;
-    FrameDesc* active_child = nullptr;
-    const ShapeLayout* static_open_shape = nullptr;
-    bool is_static = false;
+    std::variant<const ShapeLayout*, std::unique_ptr<DynamicFrame>> meta;
 
-    // Dynamic frame metadata (!is_static)
-    Utility::VirtualStack* frame_stack = nullptr;
-    std::vector<SlotMeta> slots;
-    std::unordered_map<uint64_t, size_t> addr_to_idx;
-    std::unordered_map<SymbolId, size_t> sym_to_idx;
-    std::vector<SymbolId> bind_order;
+    bool is_static() const noexcept {
+        return std::holds_alternative<const ShapeLayout*>(meta);
+    }
 
-    // Lazily synchronized ShapeLayout describing this open frame (size=0 indicates open frame)
-    ShapeLayout live_shape{};
-    std::vector<FieldEntry> live_entries_;
-    std::vector<uint32_t> live_buckets_;
-    bool use_maps_ = false;
-    bool shape_dirty_ = true;
-    bool has_exposed_ptr_ = false;
+    DynamicFrame* dynamic() noexcept {
+        auto* p = std::get_if<std::unique_ptr<DynamicFrame>>(&meta);
+        return p ? p->get() : nullptr;
+    }
+
+    const DynamicFrame* dynamic() const noexcept {
+        const auto* p = std::get_if<std::unique_ptr<DynamicFrame>>(&meta);
+        return p ? p->get() : nullptr;
+    }
 
     uint64_t frame_addr() const noexcept { return reinterpret_cast<uint64_t>(base_ptr); }
-    const ShapeLayout& ensure_live_shape();
-    PointerLayout frame_pointer();
+    uint64_t open_shape() const noexcept;
+    PointerLayout frame_pointer() const noexcept;
 
-    void sync_live_shape();
-    void mark_shape_dirty();
     PointerLayout allocate(uint64_t shape_addr, bool is_mut);
     PointerLayout allocate_val(uint64_t shape_addr, std::span<const uint8_t> bytes, bool is_mut);
     bool bind(SymbolId sym, const PointerLayout& ptr);
     PointerLayout field(SymbolId sym) const noexcept;
-    SlotMeta* find_direct_slot(uint64_t addr) noexcept;
-    const SlotMeta* find_direct_slot(uint64_t addr) const noexcept;
+    FieldEntry* find_direct_slot(uint64_t addr) noexcept;
+    const FieldEntry* find_direct_slot(uint64_t addr) const noexcept;
     void mark_slot_live(uint64_t addr);
     void touch(const PointerLayout& ptr);
-    void drop_in_chain(const PointerLayout& ptr);
-    PointerLayout close_into(FrameDesc& dst_frame, ShapeArena& shapes, bool is_mut) const;
+    bool drop_direct(const PointerLayout& ptr);
+    PointerLayout close_into(
+        FrameDesc& dst_frame,
+        ShapeArena& shapes,
+        Utility::VirtualStack& scratch,
+        bool is_mut) const;
+
+    void push_child_entry(uint64_t child_delta, uint64_t child_shape_addr);
+    void pop_child_entry();
 
 private:
-    void promote_to_maps();
-    void rebuild_maps();
-    void on_slot_appended();
-    void on_slot_mutated(size_t idx);
+    DynamicFrame& require_dynamic(const char* op);
+    PointerLayout entry_pointer(const FieldEntry& fe) const noexcept {
+        return PointerLayout{frame_addr() + fe.offset(), fe.sub_shape_addr(), fe.mutability()};
+    }
+    static void rebuild_fields(DynamicFrame& d);
+    static void sync_fields_on_append(DynamicFrame& d);
+    static void sync_fields_on_pop_tail(DynamicFrame& d);
 };
 
 enum class CoroutineState : uint8_t {
@@ -103,13 +102,18 @@ struct Coroutine {
         }
     };
 
+    struct FoundSlot {
+        FrameDesc* frame = nullptr;
+        FieldEntry* entry = nullptr;
+    };
+
     uint64_t self_handle = 0;
     uint64_t caller_handle = 0;
     CoroutineState state = CoroutineState::Suspended;
     uint64_t proto_addr = 0;
     std::coroutine_handle<> resume_handle{};
     std::coroutine_handle<> root_handle{};
-    std::deque<FrameDesc> frames;
+    std::vector<FrameDesc> frames;
     InSlot in_slot;
     Utility::VirtualStack frame_stack;
     Utility::VirtualStack scratch_stack;
@@ -126,6 +130,9 @@ struct Coroutine {
     FrameDesc* push_frame();
     void pop_frame();
     PointerLayout close_current_frame(ShapeArena& shapes, bool is_mut);
+    PointerLayout root_frame_pointer() const noexcept;
+    FoundSlot find_slot_in_chain(uint64_t addr) noexcept;
+    void drop_in_chain(const PointerLayout& ptr);
     void set_in_value(uint64_t shape_addr, std::span<const uint8_t> bytes);
     PointerLayout in_pointer() const noexcept;
 };
@@ -141,7 +148,7 @@ private:
     std::vector<uint32_t> free_list_;
 
     static uint64_t encode(uint32_t idx, uint32_t gen) noexcept {
-        return (static_cast<uint64_t>(gen) << 32) | static_cast<uint64_t>(idx);
+        return (static_cast<uint64_t>(gen) << 32) | static_cast<uint32_t>(idx);
     }
 
 public:

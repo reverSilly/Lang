@@ -8,38 +8,30 @@ namespace reverSilly::Lang::Runtime {
 
 namespace {
 
-constexpr size_t kSmallCloseBufBytes = 256;
-
 uint64_t pack_closed_frame(
     const FrameDesc& src,
     ShapeArena& shapes,
-    uint8_t* small_buf,
-    std::vector<uint8_t>& heap_buf,
+    Utility::VirtualStack& scratch,
     std::span<const uint8_t>& out_bytes) {
-    std::vector<ShapeArena::FieldSpec> specs;
-    std::vector<const SlotMeta*> live_slots;
-    specs.reserve(src.bind_order.size());
-    live_slots.reserve(src.bind_order.size());
+    const DynamicFrame* d = src.dynamic();
+    std::vector<const FieldEntry*> live_slots;
+    if (d) {
+        live_slots.reserve(d->bound_count);
+        for (const FieldEntry& fe : d->entries) {
+            if (fe.is_bound() && fe.slot_state() == SlotState::Live) {
+                live_slots.push_back(&fe);
+            }
+        }
+    }
+    // Close in allocation order (monotonically increasing frame_stack offsets).
+    std::sort(live_slots.begin(), live_slots.end(), [](const FieldEntry* a, const FieldEntry* b) {
+        return a->offset() < b->offset();
+    });
 
-    for (SymbolId sym : src.bind_order) {
-        const SlotMeta* slot = nullptr;
-        if (src.use_maps_) {
-            auto it = src.sym_to_idx.find(sym);
-            if (it != src.sym_to_idx.end()) {
-                slot = &src.slots[it->second];
-            }
-        } else {
-            for (const auto& s : src.slots) {
-                if (s.sym == sym) {
-                    slot = &s;
-                    break;
-                }
-            }
-        }
-        if (slot && slot->state == SlotState::Live) {
-            specs.push_back({sym, slot->shape_addr, slot->mutability});
-            live_slots.push_back(slot);
-        }
+    std::vector<ShapeArena::FieldSpec> specs;
+    specs.reserve(live_slots.size());
+    for (const FieldEntry* fe : live_slots) {
+        specs.push_back({fe->sym, fe->sub_shape_addr(), fe->mutability()});
     }
 
     uint64_t closed_shape_addr = shapes.intern_struct_auto(specs);
@@ -50,22 +42,18 @@ uint64_t pack_closed_frame(
         return closed_shape_addr;
     }
 
-    uint8_t* dst = nullptr;
-    if (total_sz <= kSmallCloseBufBytes) {
-        std::memset(small_buf, 0, static_cast<size_t>(total_sz));
-        dst = small_buf;
-    } else {
-        heap_buf.assign(static_cast<size_t>(total_sz), 0);
-        dst = heap_buf.data();
-    }
+    const uint64_t closed_align = closed_shape->align ? closed_shape->align : 1;
+    uint8_t* dst = scratch.alloc(total_sz, closed_align);
+    std::memset(dst, 0, static_cast<size_t>(total_sz));
 
-    const FieldEntry* entries = closed_shape->fields.entries_begin();
+    const uint64_t base = src.frame_addr();
+    const FieldEntry* closed_entries = closed_shape->fields.entries_begin();
     for (size_t i = 0; i < live_slots.size(); ++i) {
-        const auto* sub = reinterpret_cast<const ShapeLayout*>(live_slots[i]->shape_addr);
+        const auto* sub = reinterpret_cast<const ShapeLayout*>(live_slots[i]->sub_shape_addr());
         if (sub && sub->size > 0) {
             std::memcpy(
-                dst + entries[i].offset(),
-                reinterpret_cast<const void*>(live_slots[i]->addr),
+                dst + closed_entries[i].offset(),
+                reinterpret_cast<const void*>(base + live_slots[i]->offset()),
                 static_cast<size_t>(sub->size));
         }
     }
@@ -73,129 +61,104 @@ uint64_t pack_closed_frame(
     return closed_shape_addr;
 }
 
+void bucket_erase_backward_shift(DynamicFrame& d, SymbolId sym, uint32_t target_idx) noexcept {
+    const uint32_t mask = d.open_shape.fields.bucket_mask;
+    uint32_t pos = hash_symbol_id(sym) & mask;
+    while (d.buckets[pos] != target_idx) {
+        if (d.buckets[pos] == FieldMapInline::kEmptyBucket) return;
+        pos = (pos + 1) & mask;
+    }
+    uint32_t cur = (pos + 1) & mask;
+    while (d.buckets[cur] != FieldMapInline::kEmptyBucket) {
+        const uint32_t cur_idx = d.buckets[cur];
+        const uint32_t home = hash_symbol_id(d.entries[cur_idx].sym) & mask;
+        if (((pos - home) & mask) < ((cur - home) & mask)) {
+            d.buckets[pos] = cur_idx;
+            pos = cur;
+        }
+        cur = (cur + 1) & mask;
+    }
+    d.buckets[pos] = FieldMapInline::kEmptyBucket;
+}
+
+void bucket_update_index(DynamicFrame& d, SymbolId sym, uint32_t old_idx, uint32_t new_idx) noexcept {
+    const uint32_t mask = d.open_shape.fields.bucket_mask;
+    uint32_t slot = hash_symbol_id(sym) & mask;
+    while (d.buckets[slot] != FieldMapInline::kEmptyBucket) {
+        if (d.buckets[slot] == old_idx) {
+            d.buckets[slot] = new_idx;
+            return;
+        }
+        slot = (slot + 1) & mask;
+    }
+}
+
 } // namespace
 
-const ShapeLayout& FrameDesc::ensure_live_shape() {
-    if (is_static && static_open_shape) {
-        return *static_open_shape;
+DynamicFrame& FrameDesc::require_dynamic(const char* op) {
+    if (DynamicFrame* d = dynamic()) {
+        return *d;
     }
-    has_exposed_ptr_ = true;
-    if (shape_dirty_) {
-        sync_live_shape();
-    }
-    return live_shape;
+    throw std::runtime_error(std::string(op) + ": cannot mutate a static frame");
 }
 
-PointerLayout FrameDesc::frame_pointer() {
-    if (is_static && static_open_shape) {
-        return PointerLayout{frame_addr(), reinterpret_cast<uint64_t>(static_open_shape), 1};
+uint64_t FrameDesc::open_shape() const noexcept {
+    if (const auto* s = std::get_if<const ShapeLayout*>(&meta)) {
+        return reinterpret_cast<uint64_t>(*s);
     }
-    const ShapeLayout& sl = ensure_live_shape();
-    return PointerLayout{frame_addr(), reinterpret_cast<uint64_t>(&sl), 1};
+    const DynamicFrame* d = dynamic();
+    return d ? reinterpret_cast<uint64_t>(&d->open_shape) : 0;
 }
 
-void FrameDesc::sync_live_shape() {
-    live_entries_.clear();
-    live_entries_.reserve(slots.size() + (active_child ? 1 : 0));
-    const uint64_t base = frame_addr();
-    for (const auto& s : slots) {
-        const uint64_t delta = s.addr - base; // wrapping mod 2^64
-        live_entries_.push_back(FieldEntry{
-            s.sym,
-            static_cast<uint8_t>(s.state),
-            {},
-            PointerLayout{delta, s.shape_addr, s.mutability},
-        });
-    }
-    if (active_child) {
-        const ShapeLayout& child_sl = active_child->ensure_live_shape();
-        const uint64_t child_delta = active_child->frame_addr() - base;
-        live_entries_.push_back(FieldEntry{
-            0ULL, // anonymous active child frame slot
-            static_cast<uint8_t>(SlotState::Live),
-            {},
-            PointerLayout{child_delta, reinterpret_cast<uint64_t>(&child_sl), 1},
-        });
-    }
-    live_shape.size = 0;
-    live_shape.align = 1;
-    live_shape.fields = FieldMapInline::build_view(live_entries_, live_buckets_);
-    shape_dirty_ = false;
+PointerLayout FrameDesc::frame_pointer() const noexcept {
+    return PointerLayout{frame_addr(), open_shape(), 1};
 }
 
-void FrameDesc::mark_shape_dirty() {
-    if (!has_exposed_ptr_) {
-        shape_dirty_ = true;
-        return;
-    }
-    sync_live_shape();
+void FrameDesc::rebuild_fields(DynamicFrame& d) {
+    d.open_shape.fields = FieldMapInline::build_view(d.entries, d.buckets);
 }
 
-void FrameDesc::on_slot_appended() {
-    if (!has_exposed_ptr_) {
-        shape_dirty_ = true;
-        return;
-    }
-    if (!shape_dirty_ && !active_child && slots.size() <= kLinearThreshold) {
-        const SlotMeta& s = slots.back();
-        const uint64_t delta = s.addr - frame_addr();
-        live_entries_.push_back(FieldEntry{
-            s.sym,
-            static_cast<uint8_t>(s.state),
-            {},
-            PointerLayout{delta, s.shape_addr, s.mutability},
-        });
-        live_shape.size = 0;
-        live_shape.align = 1;
-        live_shape.fields.entries_ptr = reinterpret_cast<uint64_t>(live_entries_.data());
-        live_shape.fields.count = static_cast<uint32_t>(live_entries_.size());
-        live_shape.fields.bucket_mask = 0;
-        live_shape.fields.buckets_ptr = 0;
-        return;
-    }
-    sync_live_shape();
-}
-
-void FrameDesc::on_slot_mutated(size_t idx) {
-    if (!has_exposed_ptr_) {
-        shape_dirty_ = true;
-        return;
-    }
-    if (!shape_dirty_ && live_shape.fields.bucket_mask == 0 && idx < live_entries_.size()) {
-        live_entries_[idx].sym = slots[idx].sym;
-        live_entries_[idx].state = static_cast<uint8_t>(slots[idx].state);
-        return;
-    }
-    sync_live_shape();
-}
-
-void FrameDesc::promote_to_maps() {
-    use_maps_ = true;
-    addr_to_idx.clear();
-    sym_to_idx.clear();
-    addr_to_idx.reserve(slots.size() * 2);
-    sym_to_idx.reserve(slots.size() * 2);
-    for (size_t i = 0; i < slots.size(); ++i) {
-        addr_to_idx.emplace(slots[i].addr, i);
-        if (slots[i].is_bound()) {
-            sym_to_idx.emplace(slots[i].sym, i);
-        }
+void FrameDesc::sync_fields_on_append(DynamicFrame& d) {
+    const uint32_t n = static_cast<uint32_t>(d.entries.size());
+    d.open_shape.fields.entries_ptr = reinterpret_cast<uint64_t>(d.entries.data());
+    d.open_shape.fields.count = n;
+    if (n > FieldMapInline::kLinearThreshold && d.open_shape.fields.buckets_ptr == 0) {
+        rebuild_fields(d);
     }
 }
 
-void FrameDesc::rebuild_maps() {
-    if (!use_maps_) return;
-    addr_to_idx.clear();
-    sym_to_idx.clear();
-    for (size_t i = 0; i < slots.size(); ++i) {
-        addr_to_idx.emplace(slots[i].addr, i);
-        if (slots[i].is_bound()) {
-            sym_to_idx.emplace(slots[i].sym, i);
-        }
+void FrameDesc::sync_fields_on_pop_tail(DynamicFrame& d) {
+    if (d.entries.empty()) {
+        d.open_shape.fields = FieldMapInline{};
+        d.buckets.clear();
+    } else {
+        d.open_shape.fields.count = static_cast<uint32_t>(d.entries.size());
     }
+}
+
+void FrameDesc::push_child_entry(uint64_t child_delta, uint64_t child_shape_addr) {
+    DynamicFrame* d = dynamic();
+    if (!d) return;
+    d->entries.push_back(FieldEntry{
+        0ULL,
+        static_cast<uint8_t>(SlotState::Live),
+        {},
+        PointerLayout{child_delta, child_shape_addr, 1},
+    });
+    d->has_active_child = true;
+    sync_fields_on_append(*d);
+}
+
+void FrameDesc::pop_child_entry() {
+    DynamicFrame* d = dynamic();
+    if (!d || !d->has_active_child) return;
+    d->has_active_child = false;
+    d->entries.pop_back();
+    sync_fields_on_pop_tail(*d);
 }
 
 PointerLayout FrameDesc::allocate(uint64_t shape_addr, bool is_mut) {
+    DynamicFrame& d = require_dynamic("FrameDesc::allocate");
     const auto* s = reinterpret_cast<const ShapeLayout*>(shape_addr);
     if (!s) {
         throw std::invalid_argument("FrameDesc::allocate: null shape");
@@ -203,31 +166,28 @@ PointerLayout FrameDesc::allocate(uint64_t shape_addr, bool is_mut) {
     // Open-frame ZST gets a 1-byte bump for unique address; eliminated upon close_into.
     const uint64_t alloc_sz = (s->size == 0) ? 1 : s->size;
     const uint64_t alloc_al = (s->align == 0) ? 1 : s->align;
-    uint8_t* mem = frame_stack->alloc(alloc_sz, alloc_al);
+    uint8_t* mem = d.frame_stack->alloc(alloc_sz, alloc_al);
     if (s->size > 0) {
         std::memset(mem, 0, static_cast<size_t>(s->size));
     }
 
-    const size_t idx = slots.size();
-    SlotMeta meta{
-        reinterpret_cast<uint64_t>(mem),
-        shape_addr,
+    const uint64_t addr = reinterpret_cast<uint64_t>(mem);
+    const uint64_t delta = addr - frame_addr();
+    const size_t idx = d.entries.size();
+    d.entries.push_back(FieldEntry{
         0ULL,
-        static_cast<uint8_t>(is_mut ? 1 : 0),
-        SlotState::Uninitialized,
-    };
-    slots.push_back(meta);
-    if (use_maps_) {
-        addr_to_idx.emplace(meta.addr, idx);
-    } else if (slots.size() > kLinearThreshold) {
-        promote_to_maps();
-    }
-    on_slot_appended();
-    return meta.pointer();
+        static_cast<uint8_t>(SlotState::Uninitialized),
+        {},
+        PointerLayout{delta, shape_addr, static_cast<uint8_t>(is_mut ? 1 : 0)},
+    });
+    d.addr_to_idx.emplace(addr, idx);
+    sync_fields_on_append(d);
+    return entry_pointer(d.entries[idx]);
 }
 
 PointerLayout FrameDesc::allocate_val(
     uint64_t shape_addr, std::span<const uint8_t> bytes, bool is_mut) {
+    DynamicFrame& d = require_dynamic("FrameDesc::allocate_val");
     const auto* s = reinterpret_cast<const ShapeLayout*>(shape_addr);
     if (!s) {
         throw std::invalid_argument("FrameDesc::allocate_val: null shape");
@@ -237,168 +197,148 @@ PointerLayout FrameDesc::allocate_val(
     }
     const uint64_t alloc_sz = (s->size == 0) ? 1 : s->size;
     const uint64_t alloc_al = (s->align == 0) ? 1 : s->align;
-    uint8_t* mem = frame_stack->alloc(alloc_sz, alloc_al);
+    uint8_t* mem = d.frame_stack->alloc(alloc_sz, alloc_al);
     if (!bytes.empty()) {
         std::memcpy(mem, bytes.data(), bytes.size());
     }
 
-    const size_t idx = slots.size();
-    SlotMeta meta{
-        reinterpret_cast<uint64_t>(mem),
-        shape_addr,
+    const uint64_t addr = reinterpret_cast<uint64_t>(mem);
+    const uint64_t delta = addr - frame_addr();
+    const size_t idx = d.entries.size();
+    d.entries.push_back(FieldEntry{
         0ULL,
-        static_cast<uint8_t>(is_mut ? 1 : 0),
-        SlotState::Live,
-    };
-    slots.push_back(meta);
-    if (use_maps_) {
-        addr_to_idx.emplace(meta.addr, idx);
-    } else if (slots.size() > kLinearThreshold) {
-        promote_to_maps();
-    }
-    on_slot_appended();
-    return meta.pointer();
+        static_cast<uint8_t>(SlotState::Live),
+        {},
+        PointerLayout{delta, shape_addr, static_cast<uint8_t>(is_mut ? 1 : 0)},
+    });
+    d.addr_to_idx.emplace(addr, idx);
+    sync_fields_on_append(d);
+    return entry_pointer(d.entries[idx]);
 }
 
 bool FrameDesc::bind(SymbolId sym, const PointerLayout& ptr) {
-    size_t idx = slots.size();
-    if (use_maps_) {
-        auto it = addr_to_idx.find(ptr.addr);
-        if (it == addr_to_idx.end()) return false;
-        idx = it->second;
-        if (slots[idx].is_bound()) return false;
-        if (sym_to_idx.find(sym) != sym_to_idx.end()) return false;
-        sym_to_idx.emplace(sym, idx);
-    } else {
-        for (size_t i = 0; i < slots.size(); ++i) {
-            if (slots[i].sym == sym) return false;
-            if (slots[i].addr == ptr.addr) idx = i;
-        }
-        if (idx == slots.size() || slots[idx].is_bound()) return false;
-    }
+    DynamicFrame* d = dynamic();
+    if (!d) return false;
+    auto it = d->addr_to_idx.find(ptr.addr);
+    if (it == d->addr_to_idx.end()) return false;
+    const size_t idx = it->second;
+    if (d->entries[idx].sub_shape_addr() != ptr.shape_ptr) return false;
+    if (d->entries[idx].is_bound()) return false;
+    if (d->open_shape.fields.find(sym) != nullptr) return false;
 
-    slots[idx].sym = sym;
-    bind_order.push_back(sym);
-    on_slot_mutated(idx);
+    d->entries[idx].sym = sym;
+    ++d->bound_count;
+    if (d->open_shape.fields.buckets_ptr != 0) {
+        if (d->bound_count * 2 > d->buckets.size()) {
+            rebuild_fields(*d);
+        } else {
+            uint32_t slot = hash_symbol_id(sym) & d->open_shape.fields.bucket_mask;
+            while (d->buckets[slot] != FieldMapInline::kEmptyBucket) {
+                slot = (slot + 1) & d->open_shape.fields.bucket_mask;
+            }
+            d->buckets[slot] = static_cast<uint32_t>(idx);
+        }
+    }
     return true;
 }
 
 PointerLayout FrameDesc::field(SymbolId sym) const noexcept {
-    if (use_maps_) {
-        auto it = sym_to_idx.find(sym);
-        return (it == sym_to_idx.end()) ? PointerLayout{} : slots[it->second].pointer();
-    }
-    for (const auto& s : slots) {
-        if (s.sym == sym) return s.pointer();
-    }
-    return PointerLayout{};
+    const ShapeLayout* sh = reinterpret_cast<const ShapeLayout*>(open_shape());
+    if (!sh) return PointerLayout{};
+    const FieldEntry* fe = sh->fields.find(sym);
+    return fe ? entry_pointer(*fe) : PointerLayout{};
 }
 
-SlotMeta* FrameDesc::find_direct_slot(uint64_t addr) noexcept {
-    if (use_maps_) {
-        auto it = addr_to_idx.find(addr);
-        return (it == addr_to_idx.end()) ? nullptr : &slots[it->second];
-    }
-    for (auto& s : slots) {
-        if (s.addr == addr) return &s;
-    }
-    return nullptr;
+FieldEntry* FrameDesc::find_direct_slot(uint64_t addr) noexcept {
+    DynamicFrame* d = dynamic();
+    if (!d) return nullptr;
+    auto it = d->addr_to_idx.find(addr);
+    return (it == d->addr_to_idx.end()) ? nullptr : &d->entries[it->second];
 }
 
-const SlotMeta* FrameDesc::find_direct_slot(uint64_t addr) const noexcept {
-    if (use_maps_) {
-        auto it = addr_to_idx.find(addr);
-        return (it == addr_to_idx.end()) ? nullptr : &slots[it->second];
-    }
-    for (const auto& s : slots) {
-        if (s.addr == addr) return &s;
-    }
-    return nullptr;
+const FieldEntry* FrameDesc::find_direct_slot(uint64_t addr) const noexcept {
+    const DynamicFrame* d = dynamic();
+    if (!d) return nullptr;
+    auto it = d->addr_to_idx.find(addr);
+    return (it == d->addr_to_idx.end()) ? nullptr : &d->entries[it->second];
 }
 
 void FrameDesc::mark_slot_live(uint64_t addr) {
-    if (use_maps_) {
-        auto it = addr_to_idx.find(addr);
-        if (it != addr_to_idx.end() && slots[it->second].state != SlotState::Live) {
-            slots[it->second].state = SlotState::Live;
-            on_slot_mutated(it->second);
-        }
-        return;
-    }
-    for (size_t i = 0; i < slots.size(); ++i) {
-        if (slots[i].addr == addr) {
-            if (slots[i].state != SlotState::Live) {
-                slots[i].state = SlotState::Live;
-                on_slot_mutated(i);
-            }
-            return;
-        }
+    DynamicFrame* d = dynamic();
+    if (!d) return;
+    auto it = d->addr_to_idx.find(addr);
+    if (it != d->addr_to_idx.end() && d->entries[it->second].slot_state() != SlotState::Live) {
+        d->entries[it->second].state = static_cast<uint8_t>(SlotState::Live);
     }
 }
 
 void FrameDesc::touch(const PointerLayout& ptr) {
-    size_t idx = slots.size();
-    if (use_maps_) {
-        auto it = addr_to_idx.find(ptr.addr);
-        if (it != addr_to_idx.end()) idx = it->second;
-    } else {
-        for (size_t i = 0; i < slots.size(); ++i) {
-            if (slots[i].addr == ptr.addr) {
-                idx = i;
-                break;
-            }
-        }
-    }
-    if (idx == slots.size()) {
+    DynamicFrame& d = require_dynamic("#touch");
+    auto it = d.addr_to_idx.find(ptr.addr);
+    if (it == d.addr_to_idx.end()) {
         throw std::runtime_error("#touch: target is not a direct child slot of #this");
     }
-    if (slots[idx].state == SlotState::Uninitialized) {
-        slots[idx].state = SlotState::Live;
-        on_slot_mutated(idx);
+    FieldEntry& fe = d.entries[it->second];
+    if (fe.sub_shape_addr() != ptr.shape_ptr) {
+        throw std::runtime_error("#touch: target is not a direct child slot of #this");
+    }
+    if (fe.slot_state() == SlotState::Uninitialized) {
+        fe.state = static_cast<uint8_t>(SlotState::Live);
         return;
     }
     throw std::runtime_error("#touch: target slot is already Live");
 }
 
-void FrameDesc::drop_in_chain(const PointerLayout& ptr) {
-    FrameDesc* cur = this;
-    while (cur) {
-        size_t idx = cur->slots.size();
-        if (cur->use_maps_) {
-            auto it = cur->addr_to_idx.find(ptr.addr);
-            if (it != cur->addr_to_idx.end()) idx = it->second;
-        } else {
-            for (size_t i = 0; i < cur->slots.size(); ++i) {
-                if (cur->slots[i].addr == ptr.addr) {
-                    idx = i;
-                    break;
-                }
-            }
-        }
-        if (idx < cur->slots.size()) {
-            const SymbolId sym = cur->slots[idx].sym;
-            cur->slots.erase(cur->slots.begin() + static_cast<std::ptrdiff_t>(idx));
-            if (sym != 0) {
-                std::erase(cur->bind_order, sym);
-            }
-            if (cur->use_maps_) {
-                cur->rebuild_maps();
-            }
-            cur->mark_shape_dirty();
-            return;
-        }
-        cur = cur->parent;
+bool FrameDesc::drop_direct(const PointerLayout& ptr) {
+    DynamicFrame* d = dynamic();
+    if (!d) return false;
+    auto it = d->addr_to_idx.find(ptr.addr);
+    if (it == d->addr_to_idx.end()) {
+        return false;
     }
-    throw std::runtime_error("#drop: target is not a direct child slot in active construction chain");
+    const size_t idx = it->second;
+    if (d->entries[idx].sub_shape_addr() != ptr.shape_ptr) {
+        return false;
+    }
+    const SymbolId sym = d->entries[idx].sym;
+    d->addr_to_idx.erase(it);
+
+    if (sym != 0) {
+        --d->bound_count;
+        if (d->open_shape.fields.buckets_ptr != 0) {
+            bucket_erase_backward_shift(*d, sym, static_cast<uint32_t>(idx));
+        }
+    }
+
+    const size_t last_slot = d->has_active_child ? (d->entries.size() - 2) : (d->entries.size() - 1);
+    if (idx != last_slot) {
+        d->entries[idx] = d->entries[last_slot];
+        const FieldEntry& moved = d->entries[idx];
+        d->addr_to_idx[frame_addr() + moved.offset()] = idx;
+        if (moved.is_bound() && d->open_shape.fields.buckets_ptr != 0) {
+            bucket_update_index(
+                *d, moved.sym, static_cast<uint32_t>(last_slot), static_cast<uint32_t>(idx));
+        }
+    }
+    if (d->has_active_child) {
+        d->entries[last_slot] = d->entries.back();
+    }
+    d->entries.pop_back();
+    sync_fields_on_pop_tail(*d);
+    return true;
 }
 
 PointerLayout FrameDesc::close_into(
-    FrameDesc& dst_frame, ShapeArena& shapes, bool is_mut) const {
-    alignas(8) uint8_t small_buf[kSmallCloseBufBytes];
-    std::vector<uint8_t> heap_buf;
+    FrameDesc& dst_frame,
+    ShapeArena& shapes,
+    Utility::VirtualStack& scratch,
+    bool is_mut) const {
+    uint8_t* m = scratch.mark();
     std::span<const uint8_t> packed;
-    uint64_t closed_shape_addr = pack_closed_frame(*this, shapes, small_buf, heap_buf, packed);
-    return dst_frame.allocate_val(closed_shape_addr, packed, is_mut);
+    uint64_t closed_shape_addr = pack_closed_frame(*this, shapes, scratch, packed);
+    PointerLayout res = dst_frame.allocate_val(closed_shape_addr, packed, is_mut);
+    scratch.reset(m);
+    return res;
 }
 
 Coroutine::~Coroutine() {
@@ -427,17 +367,23 @@ FrameDesc* Coroutine::current_frame() noexcept {
 }
 
 FrameDesc* Coroutine::push_frame() {
-    FrameDesc* par = current_frame();
     uint8_t* sp = frame_stack.mark();
+    auto dyn = std::make_unique<DynamicFrame>();
+    dyn->frame_stack = &frame_stack;
+    dyn->open_shape.size = 0;
+    dyn->open_shape.align = 1;
+    const uint64_t child_shape_addr = reinterpret_cast<uint64_t>(&dyn->open_shape);
+
+    if (!frames.empty()) {
+        FrameDesc& parent = frames.back();
+        const uint64_t child_delta = reinterpret_cast<uint64_t>(sp) - parent.frame_addr();
+        parent.push_child_entry(child_delta, child_shape_addr);
+    }
+
     FrameDesc& f = frames.emplace_back();
     f.base_ptr = sp;
     f.saved_sp = sp;
-    f.parent = par;
-    f.frame_stack = &frame_stack;
-    if (par) {
-        par->active_child = &f;
-        par->mark_shape_dirty();
-    }
+    f.meta = std::move(dyn);
     return &f;
 }
 
@@ -445,28 +391,47 @@ void Coroutine::pop_frame() {
     if (frames.empty()) {
         throw std::runtime_error("Coroutine::pop_frame: empty frame stack");
     }
-    FrameDesc* par = frames.back().parent;
     uint8_t* saved_sp = frames.back().saved_sp;
     frames.pop_back();
-    frame_stack.reset(saved_sp);
-    if (par) {
-        par->active_child = nullptr;
-        par->mark_shape_dirty();
+    if (!frames.empty()) {
+        frames.back().pop_child_entry();
     }
+    frame_stack.reset(saved_sp);
 }
 
 PointerLayout Coroutine::close_current_frame(ShapeArena& shapes, bool is_mut) {
     if (frames.size() < 2) {
         throw std::runtime_error("Coroutine::close_current_frame: no parent frame");
     }
-    const FrameDesc& child = frames.back();
-    FrameDesc* parent = child.parent;
-    alignas(8) uint8_t small_buf[kSmallCloseBufBytes];
-    std::vector<uint8_t> heap_buf;
+    uint8_t* m = scratch_stack.mark();
     std::span<const uint8_t> packed;
-    uint64_t closed_shape_addr = pack_closed_frame(child, shapes, small_buf, heap_buf, packed);
+    uint64_t closed_shape_addr = pack_closed_frame(frames.back(), shapes, scratch_stack, packed);
     pop_frame();
-    return parent->allocate_val(closed_shape_addr, packed, is_mut);
+    PointerLayout res = frames.back().allocate_val(closed_shape_addr, packed, is_mut);
+    scratch_stack.reset(m);
+    return res;
+}
+
+PointerLayout Coroutine::root_frame_pointer() const noexcept {
+    return frames.empty() ? PointerLayout{} : frames[0].frame_pointer();
+}
+
+Coroutine::FoundSlot Coroutine::find_slot_in_chain(uint64_t addr) noexcept {
+    for (size_t i = frames.size(); i-- > 0;) {
+        if (FieldEntry* fe = frames[i].find_direct_slot(addr)) {
+            return FoundSlot{&frames[i], fe};
+        }
+    }
+    return FoundSlot{};
+}
+
+void Coroutine::drop_in_chain(const PointerLayout& ptr) {
+    for (size_t i = frames.size(); i-- > 0;) {
+        if (frames[i].drop_direct(ptr)) {
+            return;
+        }
+    }
+    throw std::runtime_error("#drop: target is not a direct child slot in active construction chain");
 }
 
 void Coroutine::set_in_value(uint64_t shape_addr, std::span<const uint8_t> bytes) {
