@@ -23,7 +23,7 @@ struct LangRtCtx {
     Evaluator ev;
     std::unordered_map<const void*, uint64_t> aot_proto_cache;
 
-    LangRtCtx() : rt(), ev(rt) {}
+    LangRtCtx(size_t frame_bytes, size_t scratch_bytes) : rt(frame_bytes, scratch_bytes), ev(rt) {}
 };
 
 namespace {
@@ -77,8 +77,12 @@ auto aot_try(Fn&& fn) -> decltype(fn()) {
 
 extern "C" {
 
-LangRtCtx* lang_rt_ctx_create(int argc, const char* const* argv) {
-    auto ctx = std::make_unique<LangRtCtx>();
+LangRtCtx* lang_rt_ctx_create_with_stacks(
+    int argc, const char* const* argv, uint64_t frame_bytes, uint64_t scratch_bytes) {
+    auto ctx = aot_try([&] {
+        return std::make_unique<LangRtCtx>(
+            static_cast<size_t>(frame_bytes), static_cast<size_t>(scratch_bytes));
+    });
     if (argc > 0 && argv != nullptr) {
         std::vector<std::string_view> cli_args;
         cli_args.reserve(static_cast<size_t>(argc));
@@ -88,6 +92,13 @@ LangRtCtx* lang_rt_ctx_create(int argc, const char* const* argv) {
         install_cli_args(ctx->rt, cli_args);
     }
     return ctx.release();
+}
+
+LangRtCtx* lang_rt_ctx_create(int argc, const char* const* argv) {
+    return lang_rt_ctx_create_with_stacks(
+        argc, argv,
+        Utility::VirtualStack::kDefaultReserveBytes,
+        Utility::VirtualStack::kDefaultReserveBytes);
 }
 
 void lang_rt_ctx_destroy(LangRtCtx* ctx) {

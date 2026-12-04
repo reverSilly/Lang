@@ -7,8 +7,11 @@
 
 namespace reverSilly::Lang::Runtime {
 
-RuntimeContext::RuntimeContext() : symbols(), shapes(symbols) {
-    Coroutine* main_coro = coroutines.create();
+RuntimeContext::RuntimeContext(size_t frame_reserve, size_t scratch_reserve) : symbols(), shapes(symbols) {
+    if (frame_reserve == 0 || scratch_reserve == 0) {
+        throw std::invalid_argument("RuntimeContext: root coroutine stack reserve must be > 0");
+    }
+    Coroutine* main_coro = coroutines.create(frame_reserve, scratch_reserve);
     main_coro->state = CoroutineState::Running;
     main_coro->push_frame();
     active_coro = main_coro;

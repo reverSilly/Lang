@@ -22,12 +22,13 @@ idx := #allocate_val(1, $.T_raw) ;
 cond := $.sum == 55 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 ! 3. Coroutines with `@` (`#resume`) !
+_stk := 1048576 ; stk_raw := $._stk.__raw ;
 worker := #new(^(
     v1 := $#in ;
     #caller @ ($.v1 * 2) ;
     v2 := $#in ;
     #break($.v2 + 100)
-)) ;
+), $.stk_raw, $.stk_raw) ;
 $.worker @ 10 ;
 out1 := $#in ;
 cond := $.out1 == 20 ; #evaluate($.assert_true) ; #drop(.cond) ;

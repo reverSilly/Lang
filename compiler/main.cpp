@@ -4,6 +4,7 @@
 #include "runtime/Profiler.h"
 #include "runtime/Runtime.h"
 
+#include <cstdlib>
 #include <exception>
 #include <fstream>
 #include <iostream>
@@ -35,8 +36,23 @@ int main(int argc, char** argv) {
         cli_args.emplace_back(argv[i]);
     }
 
+    auto parse_env_stack = [](const char* name, size_t fallback) -> size_t {
+        const char* val = std::getenv(name);
+        if (!val || *val == '\0') return fallback;
+        char* end = nullptr;
+        unsigned long long parsed = std::strtoull(val, &end, 10);
+        if (!end || *end != '\0' || parsed == 0) {
+            throw std::runtime_error(std::string(name) + " must be a positive integer");
+        }
+        return static_cast<size_t>(parsed);
+    };
+
     try {
-        reverSilly::Lang::Runtime::RuntimeContext rt;
+        const size_t frame_bytes = parse_env_stack(
+            "LANG_FRAME_STACK_BYTES", reverSilly::Lang::Utility::VirtualStack::kDefaultReserveBytes);
+        const size_t scratch_bytes = parse_env_stack(
+            "LANG_SCRATCH_STACK_BYTES", reverSilly::Lang::Utility::VirtualStack::kDefaultReserveBytes);
+        reverSilly::Lang::Runtime::RuntimeContext rt(frame_bytes, scratch_bytes);
         reverSilly::Lang::Eval::install_all_capabilities(rt);
         reverSilly::Lang::Eval::install_cli_args(rt, cli_args);
         reverSilly::Lang::Eval::Evaluator ev(rt);

@@ -654,7 +654,7 @@ static void test_backends_interpreter_emit() {
     Evaluator ev(rt);
     Frontend fe;
 
-    // 1. Default emit({ ast }) returns pure Artifact with kind/format/target/meta/bytes (ending in LANGPK01)
+    // 1. Default emit({ ast }) returns pure Artifact with kind/format/target/meta/bytes (ending in LANGPK02)
     Value res = ev.run(fe.parse(R"(
         #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
         #bind(arena, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), new_arena))), #deref(#field(#this, F)))) ;
@@ -692,7 +692,7 @@ static void test_backends_interpreter_emit() {
     assert(rt.bytes(bytes_val).size() > 16);
     std::string_view magic(
         reinterpret_cast<const char*>(rt.bytes(bytes_val).data() + rt.bytes(bytes_val).size() - 8), 8);
-    assert(magic == "LANGPK01");
+    assert(magic == "LANGPK02");
 
     // 2. Reject unsupported options.kind
     bool bad_kind_rejected = false;

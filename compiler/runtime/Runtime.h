@@ -29,7 +29,9 @@ public:
     uint64_t pending_reclaim_coro = 0;
     FfiDispatchCache ffi_cache;
 
-    RuntimeContext();
+    explicit RuntimeContext(
+        size_t frame_reserve = Utility::VirtualStack::kDefaultReserveBytes,
+        size_t scratch_reserve = Utility::VirtualStack::kDefaultReserveBytes);
     ~RuntimeContext() = default;
 
     void flush_pending_reclaim();

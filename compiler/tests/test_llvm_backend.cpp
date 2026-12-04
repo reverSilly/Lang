@@ -58,6 +58,17 @@ static void test_cpp_api() {
     assert(pure_res.format == "llvm_ir");
     std::string pure_ir(reinterpret_cast<const char*>(pure_res.bytes.data()), pure_res.bytes.size());
     assert(pure_ir.find("@lang_user_main") != std::string::npos);
+    assert(pure_ir.find("@lang_root_frame_bytes = constant i64 67108864") != std::string::npos);
+    assert(pure_ir.find("@lang_root_scratch_bytes = constant i64 67108864") != std::string::npos);
+    {
+        Backend::LlvmEmitOptions custom_opts = ir_opts;
+        custom_opts.frame_bytes = 2ULL * 1024 * 1024;
+        custom_opts.scratch_bytes = 4ULL * 1024 * 1024;
+        Backend::LlvmEmitResult custom_res = Backend::emit_llvm(pure_seq_ast, custom_opts);
+        std::string custom_ir(reinterpret_cast<const char*>(custom_res.bytes.data()), custom_res.bytes.size());
+        assert(custom_ir.find("@lang_root_frame_bytes = constant i64 2097152") != std::string::npos);
+        assert(custom_ir.find("@lang_root_scratch_bytes = constant i64 4194304") != std::string::npos);
+    }
     assert(pure_ir.find("@lang_rt_scratch_reset") == std::string::npos);
     assert(pure_ir.find("@lang_rt_scratch_base") == std::string::npos);
     assert(pure_ir.find("@lang_rt_scratch_push") == std::string::npos);

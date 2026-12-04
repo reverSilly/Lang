@@ -381,8 +381,25 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
             const auto t0 = prof ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             const uint64_t ep0 = prof ? Runtime::Profiler::eval_proto_count() : 0;
 
-            Ast::ExprPtr expr = load_ast_node(ev.rt.as<uint64_t>(read_field(ev, "ast")));
-            Runtime::RuntimeContext target_rt;
+            auto args = frame_view(ev, "capabilities.backends.interpreter.run");
+            Ast::ExprPtr expr = load_ast_node(args.u64("ast"));
+            uint64_t frame_bytes = Utility::VirtualStack::kDefaultReserveBytes;
+            uint64_t scratch_bytes = Utility::VirtualStack::kDefaultReserveBytes;
+            if (auto opts = args.try_struct("options")) {
+                if (opts->try_field_ptr("frame_bytes")) {
+                    frame_bytes = opts->u64("frame_bytes");
+                    if (frame_bytes == 0) {
+                        throw std::runtime_error("capabilities.backends.interpreter.run: options.frame_bytes must be > 0");
+                    }
+                }
+                if (opts->try_field_ptr("scratch_bytes")) {
+                    scratch_bytes = opts->u64("scratch_bytes");
+                    if (scratch_bytes == 0) {
+                        throw std::runtime_error("capabilities.backends.interpreter.run: options.scratch_bytes must be > 0");
+                    }
+                }
+            }
+            Runtime::RuntimeContext target_rt(static_cast<size_t>(frame_bytes), static_cast<size_t>(scratch_bytes));
             Evaluator target_ev(target_rt);
             Runtime::Value target_res = target_ev.run(expr);
             Runtime::Value lifted = intern_ast_value(ev.rt, reify_ast_value(target_rt, target_res));
@@ -396,6 +413,8 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
         {"emit", native_proto(rt, "capabilities.backends.interpreter.emit", [](Evaluator& ev) {
             auto args = frame_view(ev, "capabilities.backends.interpreter.emit");
             Ast::ExprPtr expr = load_ast_node(args.u64("ast"));
+            uint64_t frame_bytes = Utility::VirtualStack::kDefaultReserveBytes;
+            uint64_t scratch_bytes = Utility::VirtualStack::kDefaultReserveBytes;
 
             if (auto opts = args.try_struct("options")) {
                 if (auto kind = opts->try_symbol_name("kind"); kind && *kind != "executable") {
@@ -415,6 +434,18 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
                     check_target("os", host_os_name());
                     check_target("abi", host_abi_name());
                 }
+                if (opts->try_field_ptr("frame_bytes")) {
+                    frame_bytes = opts->u64("frame_bytes");
+                    if (frame_bytes == 0) {
+                        throw std::runtime_error("capabilities.backends.interpreter.emit: options.frame_bytes must be > 0");
+                    }
+                }
+                if (opts->try_field_ptr("scratch_bytes")) {
+                    scratch_bytes = opts->u64("scratch_bytes");
+                    if (scratch_bytes == 0) {
+                        throw std::runtime_error("capabilities.backends.interpreter.emit: options.scratch_bytes must be > 0");
+                    }
+                }
             }
 
             std::span<const uint8_t> stub = embedded_lang_stub();
@@ -424,7 +455,7 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
 
             std::vector<uint8_t> payload = Ast::serialize(expr);
             std::array<uint8_t, Ast::kPackTrailerSize> trailer{};
-            Ast::encode_pack_trailer(static_cast<uint64_t>(payload.size()), trailer);
+            Ast::encode_pack_trailer(static_cast<uint64_t>(payload.size()), frame_bytes, scratch_bytes, trailer);
 
             std::vector<uint8_t> out;
             out.reserve(stub.size() + payload.size() + trailer.size());
@@ -492,6 +523,18 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
                     }
                     if (opts->try_field_ptr("inline_max_nodes")) {
                         emit_opts.inline_opts.max_body_nodes = static_cast<size_t>(opts->u64("inline_max_nodes"));
+                    }
+                    if (opts->try_field_ptr("frame_bytes")) {
+                        emit_opts.frame_bytes = opts->u64("frame_bytes");
+                        if (emit_opts.frame_bytes == 0) {
+                            throw std::runtime_error("capabilities.backends.llvm.emit: options.frame_bytes must be > 0");
+                        }
+                    }
+                    if (opts->try_field_ptr("scratch_bytes")) {
+                        emit_opts.scratch_bytes = opts->u64("scratch_bytes");
+                        if (emit_opts.scratch_bytes == 0) {
+                            throw std::runtime_error("capabilities.backends.llvm.emit: options.scratch_bytes must be > 0");
+                        }
                     }
                 }
 
