@@ -174,7 +174,7 @@ llvm::Value* HybridLowerer::emit_read_slot_data_ptr(std::string_view slot_name) 
     llvm::Value* v = builder_.CreateCall(
         rt_fn("lang_rt_deref", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
         {rt_ctx_arg(), f_ptr});
-    return scratch_data_ptr(builder_.CreateExtractValue(v, {1}));
+    return builder_.CreateExtractValue(v, {1});
 }
 
 llvm::Value* HybridLowerer::emit_read_slot_scalar(std::string_view slot_name, llvm::Type* ty) {

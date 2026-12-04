@@ -445,12 +445,12 @@ uint32_t HybridLowerer::register_const_entry(
 llvm::Value* HybridLowerer::emit_load_const(uint32_t cid) {
     const ConstEntry& e = const_entries_[cid];
     if (e.size == 0) {
-        return make_lang_val(e.shape_const, llvm::ConstantInt::get(i64_ty_, 0));
+        return make_lang_val(e.shape_const, llvm::ConstantPointerNull::get(ptr_ty_));
     }
     llvm::Value* src_ptr = e.is_rodata
         ? e.rodata_ptr
         : builder_.CreateInBoundsGEP(i8_ty_, const_data_gv_, llvm::ConstantInt::get(i64_ty_, e.data_off));
-    return emit_push_bytes(e.shape_const, src_ptr, e.size, e.align);
+    return make_lang_val(e.shape_const, src_ptr);
 }
 
 uint32_t HybridLowerer::intern_const_sym(std::string_view text) {

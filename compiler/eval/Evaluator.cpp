@@ -240,7 +240,7 @@ Ast::AstValue reify_ast_value(const Runtime::RuntimeContext& rt, const Runtime::
     st.fields.reserve(sl->fields.count);
     for (uint32_t i = 0; i < sl->fields.count; ++i) {
         const auto* sub = reinterpret_cast<const Runtime::ShapeLayout*>(arr[i].sub_shape_addr());
-        Runtime::Value fv{arr[i].sub_shape_addr(), (sub && sub->size > 0) ? (val.offset + arr[i].offset()) : 0};
+        Runtime::Value fv{arr[i].sub_shape_addr(), (sub && sub->size > 0) ? (val.ptr + arr[i].offset()) : nullptr};
         st.fields.push_back(Ast::AstStructField{
             std::string(rt.symbols.name(arr[i].sym)),
             arr[i].offset(),
@@ -290,7 +290,7 @@ Runtime::Value intern_ast_value(Runtime::RuntimeContext& rt, const Ast::AstValue
             return rt.make_proto(rt.prototypes.create_ffi_bind_ptr(spec));
         },
         [&](const Ast::StructVal& st) -> Runtime::Value {
-            const uint64_t m = rt.mark();
+            uint8_t* const m = rt.mark();
             std::vector<uint8_t> buf(st.size, 0);
             std::vector<Runtime::FieldEntry> entries;
             entries.reserve(st.fields.size());
@@ -365,7 +365,7 @@ CoroEntry Evaluator::run_proto_entry(uint64_t proto_addr, bool* out_is_break) {
 
 CoroEntry Evaluator::run_block_entry(
     uint64_t proto_addr, bool is_mut, std::span<const BlockSeed> seeds) {
-    const uint64_t m = rt.mark();
+    uint8_t* const m = rt.mark();
     Runtime::ConstructingFrame* parent_frame = rt.current_frame();
     Runtime::ConstructingFrame* child_frame = rt.active_coro->push_frame();
     Runtime::FrameSlot* slot = nullptr;
@@ -769,7 +769,7 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
 
 EvalTask Evaluator::eval_proto(uint64_t proto_addr) {
     Runtime::Profiler::record_eval_proto();
-    const uint64_t m = rt.mark();
+    uint8_t* const m = rt.mark();
     const Runtime::PrototypeObject* obj = rt.prototypes.get(proto_addr);
     if (const auto* ast_p = std::get_if<Runtime::AstProto>(&obj->payload)) {
         EvalOutcome out = co_await eval_expr(ast_p->ast);
@@ -826,7 +826,7 @@ EvalTask Evaluator::eval_expr(const Ast::ExprPtr& expr) {
         }
         EvalOutcome last{rt.make_unit(), false};
         for (size_t i = 0; i < s->items.size(); ++i) {
-            const uint64_t m_stmt = rt.mark();
+            uint8_t* const m_stmt = rt.mark();
             last = co_await eval_expr(s->items[i]);
             if (last.is_break) {
                 co_return last;
@@ -851,7 +851,7 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
         }
     };
 
-    const uint64_t m = rt.mark();
+    uint8_t* const m = rt.mark();
     std::vector<Runtime::Value> args;
     args.reserve(b.args.size());
     for (const auto& arg_expr : b.args) {

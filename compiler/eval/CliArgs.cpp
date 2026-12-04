@@ -5,7 +5,7 @@
 namespace reverSilly::Lang::Eval {
 
 void install_cli_args(Runtime::RuntimeContext& rt, const std::vector<std::string_view>& args) {
-    const uint64_t m = rt.mark();
+    uint8_t* const m = rt.mark();
     Runtime::ConstructingFrame tmp;
     Runtime::Value count_val = rt.push(rt.shapes.raw8_shape, static_cast<uint64_t>(args.size()));
     Runtime::FrameSlot* count_slot = tmp.allocate_val(count_val.shape_addr, rt.bytes(count_val), false);

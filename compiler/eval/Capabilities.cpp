@@ -153,19 +153,18 @@ Runtime::Value build_struct(
     uint64_t sh_addr = rt.shapes.intern_struct_auto(specs);
     const auto* sl = reinterpret_cast<const Runtime::ShapeLayout*>(sh_addr);
     if (sl->size == 0) {
-        return Runtime::Value{sh_addr, 0};
+        return Runtime::Value{sh_addr, nullptr};
     }
-    uint64_t off = rt.scratch().alloc(sl->size, sl->align);
-    uint8_t* base = rt.scratch().base;
-    std::memset(base + off, 0, sl->size);
+    uint8_t* dst = rt.scratch().alloc(sl->size, sl->align);
+    std::memset(dst, 0, sl->size);
     const Runtime::FieldEntry* entries = sl->fields.entries_begin();
     for (size_t i = 0; i < fields.size(); ++i) {
         const auto* fsl = fields[i].second.shape();
         if (fsl && fsl->size > 0) {
-            std::memcpy(base + off + entries[i].offset(), base + fields[i].second.offset, fsl->size);
+            std::memcpy(dst + entries[i].offset(), fields[i].second.ptr, fsl->size);
         }
     }
-    return Runtime::Value{sh_addr, off};
+    return Runtime::Value{sh_addr, dst};
 }
 
 Runtime::Value native_proto(Runtime::RuntimeContext& rt, std::string name, Runtime::NativeFn fn) {

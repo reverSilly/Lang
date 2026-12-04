@@ -38,10 +38,10 @@ Value RuntimeContext::make_raw_bytes(std::string_view data) {
 Value RuntimeContext::make_raw_bytes(const void* data, uint64_t len) {
     uint64_t leaf = shapes.intern_leaf(len, 1);
     if (len == 0) {
-        return Value{leaf, 0};
+        return Value{leaf, nullptr};
     }
-    uint64_t off = scratch().push(data, len, 1);
-    return Value{leaf, off};
+    uint8_t* p = scratch().push(data, len, 1);
+    return Value{leaf, p};
 }
 
 namespace {
@@ -117,10 +117,10 @@ Value RuntimeContext::bytes_slice(Value v, uint64_t start, uint64_t len) {
         throw std::out_of_range("intrinsics.bytes_slice: out of range");
     }
     uint64_t leaf = shapes.intern_leaf(len, 1);
-    if (len == 0) return Value{leaf, 0};
-    uint64_t dst_off = scratch().alloc(len, 1);
-    std::memcpy(scratch().base + dst_off, scratch().base + v.offset + start, len);
-    return Value{leaf, dst_off};
+    if (len == 0) return Value{leaf, nullptr};
+    uint8_t* dst = scratch().alloc(len, 1);
+    std::memcpy(dst, v.ptr + start, len);
+    return Value{leaf, dst};
 }
 
 Value RuntimeContext::bytes_concat(Value lhs, Value rhs) {
@@ -132,12 +132,11 @@ Value RuntimeContext::bytes_concat(Value lhs, Value rhs) {
     const uint64_t rsz = sl_r->size;
     const uint64_t total = lsz + rsz;
     uint64_t leaf = shapes.intern_leaf(total, 1);
-    if (total == 0) return Value{leaf, 0};
-    uint64_t dst_off = scratch().alloc(total, 1);
-    uint8_t* base = scratch().base;
-    if (lsz > 0) std::memcpy(base + dst_off, base + lhs.offset, lsz);
-    if (rsz > 0) std::memcpy(base + dst_off + lsz, base + rhs.offset, rsz);
-    return Value{leaf, dst_off};
+    if (total == 0) return Value{leaf, nullptr};
+    uint8_t* dst = scratch().alloc(total, 1);
+    if (lsz > 0) std::memcpy(dst, lhs.ptr, lsz);
+    if (rsz > 0) std::memcpy(dst + lsz, rhs.ptr, rsz);
+    return Value{leaf, dst};
 }
 
 PointerLayout RuntimeContext::field(const PointerLayout& ptr, SymbolId sym) const noexcept {
@@ -161,10 +160,10 @@ Value RuntimeContext::deref(const PointerLayout& ptr) {
 
     const auto* s = reinterpret_cast<const ShapeLayout*>(ptr.shape_ptr);
     if (s->size == 0) {
-        return Value{ptr.shape_ptr, 0};
+        return Value{ptr.shape_ptr, nullptr};
     }
-    uint64_t off = scratch().push(reinterpret_cast<const void*>(ptr.addr), s->size, s->align);
-    return Value{ptr.shape_ptr, off};
+    uint8_t* p = scratch().push(reinterpret_cast<const void*>(ptr.addr), s->size, s->align);
+    return Value{ptr.shape_ptr, p};
 }
 
 void RuntimeContext::write(const PointerLayout& dst_ptr, Value val) {

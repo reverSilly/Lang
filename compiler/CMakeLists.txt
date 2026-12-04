@@ -126,6 +126,7 @@ endif()
 # Module 1: lang_runtime — minimal target runtime (zero parser / compile caps)
 # ----------------------------------------------------------------------------
 add_library(lang_runtime STATIC
+    utility/VirtualStack.cpp
     ast/AstCodec.cpp ast/AstIndex.cpp ast/AstPrinter.cpp
     runtime/PureOps.cpp runtime/FieldMap.cpp runtime/Shape.cpp
     runtime/FrameStack.cpp runtime/Prototype.cpp runtime/FfiDispatch.cpp
@@ -256,7 +257,7 @@ function(lang_add_unit_test test_name link_lib)
     add_test(NAME ${test_name} COMMAND ${test_name})
 endfunction()
 
-foreach(t IN ITEMS test_ast_codec test_aot_bridge)
+foreach(t IN ITEMS test_virtual_stack test_ast_codec test_aot_bridge)
     lang_add_unit_test(${t} lang_runtime)
 endforeach()
 

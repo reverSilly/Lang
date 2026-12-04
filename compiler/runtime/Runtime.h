@@ -35,24 +35,24 @@ public:
     void flush_pending_reclaim();
     ConstructingFrame* current_frame() noexcept;
 
-    ScratchStack& scratch() noexcept { return active_coro->scratch; }
-    const ScratchStack& scratch() const noexcept { return active_coro->scratch; }
+    Utility::VirtualStack& scratch() noexcept { return active_coro->scratch_stack; }
+    const Utility::VirtualStack& scratch() const noexcept { return active_coro->scratch_stack; }
 
-    // ScratchStack watermarks on active_coro
-    uint64_t mark() const noexcept { return scratch().mark(); }
-    void reset(uint64_t m) noexcept { scratch().reset(m); }
-    Value commit(uint64_t m, Value val) {
+    // VirtualStack scratch watermarks on active_coro
+    uint8_t* mark() const noexcept { return scratch().mark(); }
+    void reset(uint8_t* m) noexcept { scratch().reset(m); }
+    Value commit(uint8_t* m, Value val) {
         const ShapeLayout* sl = val.shape();
         const uint64_t sz = sl ? sl->size : 0;
         const uint64_t al = (sl && sl->align > 0) ? sl->align : 1;
-        return Value{val.shape_addr, scratch().commit(m, val.offset, sz, al)};
+        return Value{val.shape_addr, scratch().commit(m, val.ptr, sz, al)};
     }
 
-    // Transient view into `val`'s bytes on `active_coro->scratch` (invalidated by subsequent push/alloc/reset/commit).
+    // View into `val`'s bytes (direct pointer; invalidated if backed by scratch_stack past reset/commit).
     std::span<const uint8_t> bytes(Value val) const {
         const ShapeLayout* sl = val.shape();
         if (!sl || sl->size == 0) return {};
-        return std::span<const uint8_t>(scratch().base + val.offset, sl->size);
+        return std::span<const uint8_t>(val.ptr, sl->size);
     }
 
     template <typename T>
@@ -62,13 +62,13 @@ public:
             throw std::runtime_error("RuntimeContext::as: byte size mismatch");
         }
         T out{};
-        std::memcpy(&out, scratch().base + val.offset, sizeof(T));
+        std::memcpy(&out, val.ptr, sizeof(T));
         return out;
     }
 
     Value push(uint64_t shape_addr, std::span<const uint8_t> data) {
         const auto* sl = reinterpret_cast<const ShapeLayout*>(shape_addr);
-        if (!sl || sl->size == 0) return Value{shape_addr, 0};
+        if (!sl || sl->size == 0) return Value{shape_addr, nullptr};
         if (data.size() != sl->size) {
             throw std::runtime_error("RuntimeContext::push: size mismatch");
         }
@@ -85,7 +85,7 @@ public:
         return current_frame()->allocate_val(val.shape_addr, bytes(val), is_mut);
     }
 
-    Value make_unit() const noexcept { return Value{shapes.unit_shape, 0}; }
+    Value make_unit() const noexcept { return Value{shapes.unit_shape, nullptr}; }
     Value make_symbol(SymbolId id);
     Value make_pointer(const PointerLayout& p);
     Value make_proto(uint64_t proto_addr);

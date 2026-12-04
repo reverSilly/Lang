@@ -17,14 +17,13 @@ void lang_rt_ctx_destroy(LangRtCtx* ctx);
 int lang_rt_extract_exit_code(LangRtCtx* ctx, reverSilly::Lang::Runtime::Value val);
 [[noreturn]] void lang_rt_trap(const char* msg);
 
-// --- Coroutine ScratchStack (5 primitives + base pointer) ---
-uint8_t* lang_rt_scratch_base(LangRtCtx* ctx);
-uint64_t lang_rt_scratch_mark(LangRtCtx* ctx);
-uint64_t lang_rt_scratch_alloc(LangRtCtx* ctx, uint64_t size, uint64_t align);
-uint64_t lang_rt_scratch_push(LangRtCtx* ctx, const void* src, uint64_t size, uint64_t align);
-void lang_rt_scratch_reset(LangRtCtx* ctx, uint64_t mark);
+// --- Coroutine scratch VirtualStack (5 pointer-based primitives; ADR-0004) ---
+uint8_t* lang_rt_scratch_mark(LangRtCtx* ctx);
+uint8_t* lang_rt_scratch_alloc(LangRtCtx* ctx, uint64_t size, uint64_t align);
+uint8_t* lang_rt_scratch_push(LangRtCtx* ctx, const void* src, uint64_t size, uint64_t align);
+void lang_rt_scratch_reset(LangRtCtx* ctx, uint8_t* mark);
 reverSilly::Lang::Runtime::Value lang_rt_scratch_commit(
-    LangRtCtx* ctx, uint64_t mark, reverSilly::Lang::Runtime::Value keep);
+    LangRtCtx* ctx, uint8_t* mark, reverSilly::Lang::Runtime::Value keep);
 
 // --- Static .rodata Shape / Symbol / Prototype Registration ---
 void lang_rt_register_static_shape(

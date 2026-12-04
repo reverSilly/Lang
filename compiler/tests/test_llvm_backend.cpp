@@ -59,6 +59,8 @@ static void test_cpp_api() {
     std::string pure_ir(reinterpret_cast<const char*>(pure_res.bytes.data()), pure_res.bytes.size());
     assert(pure_ir.find("@lang_user_main") != std::string::npos);
     assert(pure_ir.find("@lang_rt_scratch_reset") == std::string::npos);
+    assert(pure_ir.find("@lang_rt_scratch_base") == std::string::npos);
+    assert(pure_ir.find("@lang_rt_scratch_push") == std::string::npos);
     assert(pure_ir.find("@lang_rt_scratch_commit") != std::string::npos);
     assert(pure_ir.find("@lang_builtin_shape_raw8 = available_externally constant") != std::string::npos);
     assert(pure_ir.find("@lang_rt_shape_") == std::string::npos);
@@ -72,7 +74,8 @@ static void test_cpp_api() {
     std::string ir_str(reinterpret_cast<const char*>(ir_res.bytes.data()), ir_res.bytes.size());
     assert(ir_str.find("@lang_rt_scratch_mark") != std::string::npos);
     assert(ir_str.find("@lang_rt_scratch_reset") != std::string::npos);
-    assert(ir_str.find("@lang_rt_scratch_push") != std::string::npos);
+    assert(ir_str.find("@lang_rt_scratch_base") == std::string::npos);
+    assert(ir_str.find("@lang_rt_scratch_push") == std::string::npos);
 
     // 2. Native IntrinsicVal (add/icmp) + FfiExternVal (libffi registration) + #branch + #block + #break
     Ast::AstShape raw8_sh{8, 8, {}};
