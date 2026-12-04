@@ -37,11 +37,14 @@ if(LANG_USE_LLVM)
     find_program(LANG_CLANGXX_EXECUTABLE
         NAMES "clang++-${LLVM_VERSION_MAJOR}" clang++
         HINTS "${LLVM_TOOLS_BINARY_DIR}" "/usr/lib/llvm-${LLVM_VERSION_MAJOR}/bin")
-    if(NOT LANG_CLANGXX_EXECUTABLE)
+    find_program(LANG_LLVM_LINK_EXECUTABLE
+        NAMES "llvm-link-${LLVM_VERSION_MAJOR}" llvm-link
+        HINTS "${LLVM_TOOLS_BINARY_DIR}" "/usr/lib/llvm-${LLVM_VERSION_MAJOR}/bin")
+    if(NOT LANG_CLANGXX_EXECUTABLE OR NOT LANG_LLVM_LINK_EXECUTABLE)
         if(_LANG_LLVM_MODE STREQUAL "ON")
-            message(FATAL_ERROR "clang++-${LLVM_VERSION_MAJOR} not found (required for PureOps bitcode). Install clang-${LLVM_VERSION_MAJOR} or pass -DLANG_CLANGXX_EXECUTABLE=...")
+            message(FATAL_ERROR "clang++-${LLVM_VERSION_MAJOR} and llvm-link-${LLVM_VERSION_MAJOR} are required for embedded runtime bitcode.")
         endif()
-        message(STATUS "clang++-${LLVM_VERSION_MAJOR} not found; disabling LLVM AOT backend (AUTO)")
+        message(STATUS "clang++/llvm-link-${LLVM_VERSION_MAJOR} not found; disabling LLVM AOT backend (AUTO)")
         set(LANG_USE_LLVM FALSE)
     endif()
 endif()
@@ -166,18 +169,43 @@ set(EMBEDDED_PURE_OPS_SOURCES)
 if(LANG_USE_LLVM)
     set(PURE_OPS_BC "${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_ops.bc")
     set(EMBEDDED_PURE_OPS_CPP "${CMAKE_CURRENT_BINARY_DIR}/generated/EmbeddedPureOps.cpp")
+    set(LANG_RT_BC_SOURCES
+        runtime/PureOps.cpp
+        runtime/AotBridge.cpp
+        runtime/FrameStack.cpp
+        runtime/FieldMap.cpp
+        runtime/Shape.cpp
+        runtime/Runtime.cpp
+        runtime/Prototype.cpp
+        utility/VirtualStack.cpp
+    )
+    set(LANG_RT_BC_FILES)
+    foreach(_rt_src IN LISTS LANG_RT_BC_SOURCES)
+        get_filename_component(_rt_name "${_rt_src}" NAME_WE)
+        set(_rt_bc "${CMAKE_CURRENT_BINARY_DIR}/generated/rt_${_rt_name}.bc")
+        set(_rt_extra_flags)
+        if(_rt_name STREQUAL "PureOps")
+            list(APPEND _rt_extra_flags -DLANG_PURE_OPS_BITCODE=1)
+        endif()
+        add_custom_command(
+            OUTPUT "${_rt_bc}"
+            COMMAND "${LANG_CLANGXX_EXECUTABLE}"
+                -std=c++23 -O1 -emit-llvm -Wno-return-type-c-linkage
+                -I "${CMAKE_CURRENT_SOURCE_DIR}"
+                "$<$<BOOL:$<TARGET_PROPERTY:lang_runtime,INCLUDE_DIRECTORIES>>:-I$<JOIN:$<TARGET_PROPERTY:lang_runtime,INCLUDE_DIRECTORIES>,;-I>>"
+                ${_rt_extra_flags}
+                -c "${CMAKE_CURRENT_SOURCE_DIR}/${_rt_src}" -o "${_rt_bc}"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${_rt_src}"
+            COMMENT "Compiling ${_rt_src} to LLVM bitcode"
+            COMMAND_EXPAND_LISTS
+            VERBATIM)
+        list(APPEND LANG_RT_BC_FILES "${_rt_bc}")
+    endforeach()
     add_custom_command(
         OUTPUT "${PURE_OPS_BC}"
-        COMMAND "${LANG_CLANGXX_EXECUTABLE}"
-            -std=c++20 -O1 -emit-llvm -fno-exceptions -fno-rtti
-            -DLANG_PURE_OPS_BITCODE=1
-            -c "${CMAKE_CURRENT_SOURCE_DIR}/runtime/PureOps.cpp" -o "${PURE_OPS_BC}"
-        DEPENDS
-            "${CMAKE_CURRENT_SOURCE_DIR}/runtime/PureOps.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/runtime/PureOps.cpp"
-            "${CMAKE_CURRENT_SOURCE_DIR}/runtime/FieldMap.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/runtime/Shape.h"
-        COMMENT "Compiling runtime/PureOps.cpp to embedded_ops.bc"
+        COMMAND "${LANG_LLVM_LINK_EXECUTABLE}" ${LANG_RT_BC_FILES} -o "${PURE_OPS_BC}"
+        DEPENDS ${LANG_RT_BC_FILES}
+        COMMENT "Linking embedded runtime bitcode into embedded_ops.bc"
         VERBATIM)
     add_custom_command(
         OUTPUT "${EMBEDDED_PURE_OPS_CPP}"

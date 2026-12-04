@@ -161,6 +161,13 @@ struct StructVal {
     uint64_t size = 0;
     uint64_t align = 1;
     std::vector<AstStructField> fields;
+
+    StructVal();
+    ~StructVal();
+    StructVal(const StructVal&);
+    StructVal(StructVal&&) noexcept;
+    StructVal& operator=(const StructVal&);
+    StructVal& operator=(StructVal&&) noexcept;
 };
 
 struct AstValue {
@@ -176,7 +183,12 @@ struct AstValue {
 
     Variant data;
 
-    AstValue() : data(RawBytes{1, {}}) {}
+    AstValue();
+    ~AstValue();
+    AstValue(const AstValue&);
+    AstValue(AstValue&&) noexcept;
+    AstValue& operator=(const AstValue&);
+    AstValue& operator=(AstValue&&) noexcept;
     template <typename T>
     explicit AstValue(T&& v) : data(std::forward<T>(v)) {}
 };
@@ -187,6 +199,20 @@ struct AstStructField {
     AstValue value;
     uint8_t mutability = 0;
 };
+
+inline StructVal::StructVal() = default;
+inline StructVal::~StructVal() = default;
+inline StructVal::StructVal(const StructVal&) = default;
+inline StructVal::StructVal(StructVal&&) noexcept = default;
+inline StructVal& StructVal::operator=(const StructVal&) = default;
+inline StructVal& StructVal::operator=(StructVal&&) noexcept = default;
+
+inline AstValue::AstValue() : data(RawBytes{1, {}}) {}
+inline AstValue::~AstValue() = default;
+inline AstValue::AstValue(const AstValue&) = default;
+inline AstValue::AstValue(AstValue&&) noexcept = default;
+inline AstValue& AstValue::operator=(const AstValue&) = default;
+inline AstValue& AstValue::operator=(AstValue&&) noexcept = default;
 
 // Layer 0 Builtin invocation: #name or #name(arg1, arg2, ...)
 struct BuiltinExpr {

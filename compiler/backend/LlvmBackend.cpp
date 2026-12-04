@@ -1394,8 +1394,15 @@ LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast, const LlvmEmitOptions& opts) {
         throw std::runtime_error("LlvmBackend: LLVM module verification failed:\n" + verify_err);
     }
 
-    // Link needed @lang_bc_* definitions from embedded_ops.bc (ADR-0003 Decision 3).
+    // Link needed @lang_bc_* and @lang_rt_* runtime definitions from embedded_ops.bc.
     {
+        std::unordered_set<std::string> user_defined_fns;
+        for (const llvm::Function& f : mod) {
+            if (!f.isDeclaration()) {
+                user_defined_fns.insert(f.getName().str());
+            }
+        }
+
         auto bc_span = embedded_pure_ops_bc();
         llvm::StringRef bc_ref(reinterpret_cast<const char*>(bc_span.data()), bc_span.size());
         auto bc_buf = llvm::MemoryBuffer::getMemBuffer(bc_ref, "embedded_ops.bc", /*RequiresNullTerminator=*/false);
@@ -1410,19 +1417,30 @@ LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast, const LlvmEmitOptions& opts) {
         for (llvm::Function& f : *bc_mod) {
             f.removeFnAttr("target-cpu");
             f.removeFnAttr("target-features");
+            f.removeFnAttr("tune-cpu");
+        }
+        // Builtin ShapeLayout globals must resolve to liblang_runtime's single canonical address;
+        // drop their definitions in bc_mod so mod's available_externally declarations remain intact.
+        for (llvm::GlobalVariable& gv : bc_mod->globals()) {
+            if (!gv.isDeclaration() && gv.getName().starts_with("lang_builtin_shape_")) {
+                gv.setInitializer(nullptr);
+                gv.setLinkage(llvm::GlobalValue::ExternalLinkage);
+                gv.setComdat(nullptr);
+            }
         }
         if (llvm::Linker::linkModules(mod, std::move(bc_mod), llvm::Linker::Flags::LinkOnlyNeeded)) {
             throw std::runtime_error("LlvmBackend: failed to link embedded_ops.bc into user module");
         }
         for (llvm::Function& f : mod) {
-            if (!f.isDeclaration() && f.getName().starts_with("lang_bc_")) {
+            if (!f.isDeclaration() && user_defined_fns.find(f.getName().str()) == user_defined_fns.end()) {
+                f.setComdat(nullptr);
                 f.setLinkage(llvm::GlobalValue::InternalLinkage);
             }
         }
         verify_err.clear();
         if (llvm::verifyModule(mod, &verify_os)) {
             verify_os.flush();
-            throw std::runtime_error("LlvmBackend: LLVM module verification failed after linking pure ops:\n" + verify_err);
+            throw std::runtime_error("LlvmBackend: LLVM module verification failed after linking runtime bitcode:\n" + verify_err);
         }
     }
 
