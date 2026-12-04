@@ -251,20 +251,19 @@ Runtime::Value build_syntax_module(Runtime::RuntimeContext& rt) {
                     uint64_t arena_h = reinterpret_cast<uint64_t>(fe->active_parse_arena);
 
                     uint8_t* const m = ev_ptr->rt.mark();
-                    Runtime::ConstructingFrame* vf = ev_ptr->rt.active_coro->push_frame();
+                    Runtime::FrameDesc* vf = ev_ptr->rt.active_coro->push_frame();
                     Runtime::Value node_v = ev_ptr->rt.make_handle(cst_h);
-                    Runtime::FrameSlot* node_slot = vf->allocate_val(node_v.shape_addr, ev_ptr->rt.bytes(node_v), false);
-                    vf->bind(ev_ptr->rt.symbols.intern("node"), node_slot->pointer());
+                    vf->bind(ev_ptr->rt.symbols.intern("node"),
+                             vf->allocate_val(node_v.shape_addr, ev_ptr->rt.bytes(node_v), false));
                     Runtime::Value arena_v = ev_ptr->rt.make_handle(arena_h);
-                    Runtime::FrameSlot* arena_slot = vf->allocate_val(arena_v.shape_addr, ev_ptr->rt.bytes(arena_v), false);
-                    vf->bind(ev_ptr->rt.symbols.intern("arena"), arena_slot->pointer());
+                    vf->bind(ev_ptr->rt.symbols.intern("arena"),
+                             vf->allocate_val(arena_v.shape_addr, ev_ptr->rt.bytes(arena_v), false));
 
                     Runtime::SymbolId caps_sym = ev_ptr->rt.symbols.intern("capabilities");
                     Runtime::PointerLayout root_caps = ev_ptr->rt.active_coro->root_frame()->field(caps_sym);
                     if (!root_caps.is_null()) {
                         Runtime::Value caps_v = ev_ptr->rt.deref(root_caps);
-                        Runtime::FrameSlot* caps_slot = vf->allocate_val(caps_v.shape_addr, ev_ptr->rt.bytes(caps_v), false);
-                        vf->bind(caps_sym, caps_slot->pointer());
+                        vf->bind(caps_sym, vf->allocate_val(caps_v.shape_addr, ev_ptr->rt.bytes(caps_v), false));
                     }
 
                     Runtime::Value res_handle_val;

@@ -114,7 +114,7 @@ std::string StructView::string_bytes(std::string_view name) const {
 }
 
 StructView frame_view(Evaluator& ev, std::string_view ctx) {
-    Runtime::ConstructingFrame* f = ev.rt.current_frame();
+    Runtime::FrameDesc* f = ev.rt.current_frame();
     return StructView{ev.rt, f ? f->frame_pointer() : Runtime::PointerLayout{}, ctx};
 }
 
@@ -131,7 +131,7 @@ std::vector<uint8_t> read_raw_bytes(Evaluator& ev, std::string_view name) {
 }
 
 std::vector<Runtime::Value> read_positional(Evaluator& ev) {
-    Runtime::ConstructingFrame* f = ev.rt.current_frame();
+    Runtime::FrameDesc* f = ev.rt.current_frame();
     std::vector<Runtime::Value> out;
     for (size_t i = 0;; ++i) {
         Runtime::SymbolId sym = ev.rt.symbols.intern(std::to_string(i));
@@ -180,9 +180,9 @@ void mount_capabilities(
     Runtime::RuntimeContext& rt,
     const std::vector<std::pair<std::string_view, Runtime::Value>>& modules) {
     Runtime::Value capabilities_obj = CapabilitiesDetail::build_struct(rt, modules);
-    Runtime::ConstructingFrame* root = rt.current_frame();
-    Runtime::FrameSlot* slot = root->allocate_val(capabilities_obj.shape_addr, rt.bytes(capabilities_obj), false);
-    root->bind(rt.symbols.intern("capabilities"), slot->pointer());
+    Runtime::FrameDesc* root = rt.current_frame();
+    Runtime::PointerLayout slot_ptr = root->allocate_val(capabilities_obj.shape_addr, rt.bytes(capabilities_obj), false);
+    root->bind(rt.symbols.intern("capabilities"), slot_ptr);
     rt.scratch().clear();
 }
 
