@@ -74,10 +74,11 @@ cond := $.log == 123 ; #evaluate($.assert_true) ; #drop(.cond) ;
 ! 3. Coro resume (`c @ rhs`): POD resume & non-POD move-resume                 !
 ! ---------------------------------------------------------------------------- !
 .log = 0 ;
+_stk := 1048576 ; stk_raw := $._stk.__raw ;
 coro_pod := #new(^(
     v := $#in ;
     #break($.v + 10)
-)) ;
+), $.stk_raw, $.stk_raw) ;
 $.coro_pod @ 5 ;
 out_pod := $#in ;
 cond := $.out_pod == 15 ; #evaluate($.assert_true) ; #drop(.cond) ;
@@ -87,7 +88,7 @@ coro_res := #new(^(
     d_fn := #deref(#field(#in, __destroy)) ;
     $.d_fn (#in) ;
     #break($.rid)
-)) ;
+), $.stk_raw, $.stk_raw) ;
 r_send := $.make_res (6, .log) ;
 $.coro_res @ ($.mem.move (.r_send)) ;
 out_res := $#in ;

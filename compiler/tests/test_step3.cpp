@@ -195,13 +195,16 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
     rt.current_frame()->bind(
         rt.symbols.intern("worker_p"),
         rt.allocate_val(rt.make_proto(worker_proto), false));
+    rt.current_frame()->bind(
+        rt.symbols.intern("stack_sz"),
+        rt.allocate_val(rt.push<uint64_t>(rt.shapes.raw8_shape, 1024ULL * 1024ULL), false));
 
     // Resume #1: worker suspends INSIDE nested #block!
     // Verify #coro_root_frame(coro) exposes unified ShapeLayout containing:
     //   slot 0: `secret` (sym != 0, Live)
     //   slot 1: active child open frame (sym == 0, Live, sub_shape.size == 0) containing `nested_var`!
     Value root_ptr_val = ev.run(fe.parse(R"(
-        #bind(coro, #allocate_val(#new(#deref(#field(#this, worker_p))), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
+        #bind(coro, #allocate_val(#new(#deref(#field(#this, worker_p)), #deref(#field(#this, stack_sz)), #deref(#field(#this, stack_sz))), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
         #resume(#deref(#field(#this, coro)), first_in) ;
         #bind(r1, #allocate_val(#deref(#in), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
         #coro_root_frame(#deref(#field(#this, coro)))
@@ -236,11 +239,23 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
 
     // Core #destroy(coro) on an abandoned suspended coroutine
     Value destroyed = ev.run(fe.parse(R"(
-        #bind(abandoned, #allocate_val(#new(#deref(#field(#this, worker_p))), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
+        #bind(abandoned, #allocate_val(#new(#deref(#field(#this, worker_p)), #deref(#field(#this, stack_sz)), #deref(#field(#this, stack_sz))), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
         #destroy(#deref(#field(#this, abandoned)))
     )"));
     assert(rt.as<uint8_t>(destroyed) == 1);
     assert(rt.coroutines.live_count() == 1);
+
+    // #new rejects 0 for frame_bytes or scratch_bytes
+    bool zero_threw = false;
+    try {
+        (void)ev.run(fe.parse(
+            "#new(#deref(#field(#this, worker_p)), "
+            "#deref(#field(#field(#field(#this, capabilities), constants), u64_zero)), "
+            "#deref(#field(#this, stack_sz)))"));
+    } catch (const std::runtime_error&) {
+        zero_threw = true;
+    }
+    assert(zero_threw);
 }
 
 static void test_zero_caret_layer0_bootstrap_of_caret_syntax() {
