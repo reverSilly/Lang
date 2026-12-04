@@ -34,18 +34,18 @@ namespace {
     std::_Exit(1);
 }
 
-ScratchStack& cur_scratch(LangRtCtx* ctx) {
+Utility::VirtualStack& cur_scratch(LangRtCtx* ctx) {
     return ctx->rt.scratch();
 }
 
 template <typename T>
-T read_pod(LangRtCtx* ctx, Value v, const char* fn_name) {
+T read_pod(LangRtCtx*, Value v, const char* fn_name) {
     const ShapeLayout* sl = v.shape();
     if (!sl || sl->size != sizeof(T)) {
         fatal_error(std::string(fn_name) + ": byte size mismatch");
     }
     T out{};
-    std::memcpy(&out, cur_scratch(ctx).base + v.offset, sizeof(T));
+    std::memcpy(&out, v.ptr, sizeof(T));
     return out;
 }
 
@@ -99,7 +99,7 @@ int lang_rt_extract_exit_code(LangRtCtx* ctx, Value val) {
     RuntimeContext& rt = ctx->rt;
     const ShapeLayout* sl = val.shape();
     if (!sl) return 0;
-    const uint8_t* data = cur_scratch(ctx).base + val.offset;
+    const uint8_t* data = val.ptr;
 
     auto low_byte = [&](uint64_t shape_addr, size_t offset) -> int {
         if (shape_addr == rt.shapes.raw1_shape && offset + 1 <= sl->size) {
@@ -133,27 +133,23 @@ int lang_rt_extract_exit_code(LangRtCtx* ctx, Value val) {
     fatal_error(msg ? msg : "runtime trap");
 }
 
-uint8_t* lang_rt_scratch_base(LangRtCtx* ctx) {
-    return cur_scratch(ctx).base;
-}
-
-uint64_t lang_rt_scratch_mark(LangRtCtx* ctx) {
+uint8_t* lang_rt_scratch_mark(LangRtCtx* ctx) {
     return cur_scratch(ctx).mark();
 }
 
-uint64_t lang_rt_scratch_alloc(LangRtCtx* ctx, uint64_t size, uint64_t align) {
+uint8_t* lang_rt_scratch_alloc(LangRtCtx* ctx, uint64_t size, uint64_t align) {
     return cur_scratch(ctx).alloc(size, align);
 }
 
-uint64_t lang_rt_scratch_push(LangRtCtx* ctx, const void* src, uint64_t size, uint64_t align) {
+uint8_t* lang_rt_scratch_push(LangRtCtx* ctx, const void* src, uint64_t size, uint64_t align) {
     return cur_scratch(ctx).push(src, size, align);
 }
 
-void lang_rt_scratch_reset(LangRtCtx* ctx, uint64_t mark) {
+void lang_rt_scratch_reset(LangRtCtx* ctx, uint8_t* mark) {
     cur_scratch(ctx).reset(mark);
 }
 
-Value lang_rt_scratch_commit(LangRtCtx* ctx, uint64_t mark, Value keep) {
+Value lang_rt_scratch_commit(LangRtCtx* ctx, uint8_t* mark, Value keep) {
     return ctx->rt.commit(mark, keep);
 }
 
@@ -386,7 +382,7 @@ Value lang_rt_block_fn(
     const uint64_t* seed_syms,
     const Value* seed_vals,
     const uint8_t* seed_muts) {
-    const uint64_t m = ctx->rt.mark();
+    uint8_t* const m = ctx->rt.mark();
     ConstructingFrame* parent_frame = ctx->rt.current_frame();
     ConstructingFrame* child_frame = ctx->rt.active_coro->push_frame();
     FrameSlot* slot = nullptr;

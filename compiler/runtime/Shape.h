@@ -48,11 +48,11 @@ inline PointerLayout shape_field_of(const PointerLayout& ptr, SymbolId sym) noex
 
 #if !defined(LANG_PURE_OPS_BITCODE)
 
-// Transparent 16-byte runtime value shared by C++ Evaluator and LLVM AOT (ADR-0002).
-// `offset` is a byte offset relative to `RuntimeContext::active_coro->scratch.base`.
+// Transparent 16-byte runtime value shared by C++ Evaluator and LLVM AOT (ADR-0004).
+// `ptr` points directly to value bytes (scratch_stack, .rodata, frame storage, etc.).
 struct Value {
     uint64_t shape_addr = 0;
-    uint64_t offset = 0;
+    uint8_t* ptr = nullptr;
 
     const ShapeLayout* shape() const noexcept {
         return reinterpret_cast<const ShapeLayout*>(shape_addr);

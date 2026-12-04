@@ -187,7 +187,7 @@ Coroutine::~Coroutine() {
 void Coroutine::release_resources() noexcept {
     frames.clear();
     in_slot.reset();
-    scratch.clear();
+    scratch_stack.release();
     if (root_handle) {
         root_handle.destroy();
         root_handle = {};
@@ -242,7 +242,7 @@ PointerLayout Coroutine::in_pointer() const noexcept {
     return in_slot ? in_slot->pointer() : PointerLayout{};
 }
 
-Coroutine* CoroutinePool::create() {
+Coroutine* CoroutinePool::create(size_t scratch_reserve) {
     uint32_t idx = 0;
     if (!free_list_.empty()) {
         idx = free_list_.back();
@@ -251,7 +251,7 @@ Coroutine* CoroutinePool::create() {
         idx = static_cast<uint32_t>(slots_.size());
         slots_.push_back(Slot{1, nullptr});
     }
-    auto coro = std::make_unique<Coroutine>();
+    auto coro = std::make_unique<Coroutine>(scratch_reserve);
     coro->self_handle = encode(idx, slots_[idx].generation);
     Coroutine* raw = coro.get();
     slots_[idx].coro = std::move(coro);

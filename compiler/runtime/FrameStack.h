@@ -2,6 +2,7 @@
 
 #include "Shape.h"
 #include "../utility/SymbolPool.h"
+#include "../utility/VirtualStack.h"
 
 #include <coroutine>
 #include <cstdint>
@@ -15,63 +16,6 @@
 namespace reverSilly::Lang::Runtime {
 
 struct ConstructingFrame;
-
-// Pure byte-level linear temporary value stack owned by Coroutine and backed by std::vector<uint8_t>.
-// Values reference bytes via relative byte offset from `base`, remaining valid across reallocations.
-struct ScratchStack {
-    uint8_t* base = nullptr;   // Offset 0: mirrors buf.data() for direct native addressing.
-    std::vector<uint8_t> buf;
-
-    uint64_t mark() const noexcept { return static_cast<uint64_t>(buf.size()); }
-
-    void reset(uint64_t m) noexcept {
-        if (m < buf.size()) {
-            buf.resize(static_cast<size_t>(m));
-            base = buf.data();
-        }
-    }
-
-    uint64_t alloc(uint64_t size, uint64_t align) {
-        const size_t a = (align == 0) ? 1 : static_cast<size_t>(align);
-        const size_t cur = buf.size();
-        const size_t off = (cur + a - 1) & ~(a - 1);
-        buf.resize(off + static_cast<size_t>(size));
-        base = buf.data();
-        return static_cast<uint64_t>(off);
-    }
-
-    uint64_t push(const void* src, uint64_t size, uint64_t align) {
-        const uint64_t off = alloc(size, align);
-        if (size > 0 && src != nullptr) {
-            std::memcpy(base + off, src, static_cast<size_t>(size));
-        }
-        return off;
-    }
-
-    uint64_t commit(uint64_t m, uint64_t offset, uint64_t size, uint64_t align) {
-        if (size == 0) {
-            reset(m);
-            return 0;
-        }
-        if (offset < m) {
-            reset(m);
-            return offset;
-        }
-        const size_t a = (align == 0) ? 1 : static_cast<size_t>(align);
-        const size_t dst = (static_cast<size_t>(m) + a - 1) & ~(a - 1);
-        if (dst != static_cast<size_t>(offset)) {
-            std::memmove(base + dst, base + offset, static_cast<size_t>(size));
-        }
-        buf.resize(dst + static_cast<size_t>(size));
-        base = buf.data();
-        return static_cast<uint64_t>(dst);
-    }
-
-    void clear() noexcept {
-        buf.clear();
-        base = buf.data();
-    }
-};
 
 struct FrameSlot {
     ConstructingFrame* owner = nullptr;
@@ -129,8 +73,10 @@ struct Coroutine {
     std::coroutine_handle<> root_handle{};
     std::vector<std::unique_ptr<ConstructingFrame>> frames;
     std::unique_ptr<FrameSlot> in_slot;
-    ScratchStack scratch;
+    Utility::VirtualStack scratch_stack;
 
+    explicit Coroutine(size_t scratch_reserve = Utility::VirtualStack::kDefaultReserveBytes)
+        : scratch_stack(scratch_reserve) {}
     ~Coroutine();
 
     void release_resources() noexcept;
@@ -157,7 +103,7 @@ private:
     }
 
 public:
-    Coroutine* create();
+    Coroutine* create(size_t scratch_reserve = Utility::VirtualStack::kDefaultReserveBytes);
     Coroutine* resolve(uint64_t handle) const noexcept;
     bool destroy(uint64_t handle);
     size_t live_count() const noexcept { return slots_.size() - free_list_.size(); }
