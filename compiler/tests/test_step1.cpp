@@ -93,23 +93,23 @@ static void test_shape_bootstrap_and_interning() {
 
 static void test_unified_open_frame_shape_and_flatten() {
     RuntimeContext rt;
-    ConstructingFrame* frame = rt.current_frame();
+    FrameDesc* frame = rt.current_frame();
 
     SymbolId sym_x = rt.symbols.intern("x");
     SymbolId sym_y = rt.symbols.intern("y");
     SymbolId sym_tmp = rt.symbols.intern("tmp");
     SymbolId sym_uninit = rt.symbols.intern("uninit_slot");
 
-    FrameSlot* slot_x = frame->allocate(rt.shapes.raw4_shape, false);
-    bool ok_x = frame->bind(sym_x, slot_x->pointer());
+    PointerLayout slot_x = frame->allocate(rt.shapes.raw4_shape, false);
+    bool ok_x = frame->bind(sym_x, slot_x);
     assert(ok_x);
     (void)ok_x;
 
-    // Unified #field on open frame pointer (hashmap indexes all bound slots, including Uninitialized):
+    // Unified #field on open frame pointer (indexes all bound slots, including Uninitialized):
     // Uninitialized bound slot IS addressable via #field for deferred #write(.x, val),
     // while #deref still rejects reading it until initialized.
     PointerLayout px_uninit = rt.field(frame->frame_pointer(), sym_x);
-    assert(!px_uninit.is_null() && px_uninit.addr == slot_x->data_addr());
+    assert(!px_uninit.is_null() && px_uninit.addr == slot_x.addr);
     bool deref_uninit_threw = false;
     try { (void)rt.deref(px_uninit); } catch (...) { deref_uninit_threw = true; }
     assert(deref_uninit_threw);
@@ -123,34 +123,34 @@ static void test_unified_open_frame_shape_and_flatten() {
     try { rt.write(px, rt.push(rt.shapes.raw4_shape, v42)); } catch (...) { threw = true; }
     assert(threw);
 
-    // Unbound anonymous slot appears in frame->live_shape.fields with sym == 0 && state == Live
+    // Unbound anonymous slot appears in frame->ensure_live_shape().fields with sym == 0 && state == Live
     uint64_t v99 = 99;
-    FrameSlot* slot_tmp = rt.allocate_val(rt.push(rt.shapes.raw8_shape, v99), false);
-    const FieldEntry& last_fe = FieldMapArena::at(frame->live_shape.fields, frame->live_shape.fields.count - 1);
+    PointerLayout slot_tmp = rt.allocate_val(rt.push(rt.shapes.raw8_shape, v99), false);
+    const ShapeLayout& lsh = frame->ensure_live_shape();
+    const FieldEntry& last_fe = FieldMapArena::at(lsh.fields, lsh.fields.count - 1);
     assert(last_fe.sym == 0 && last_fe.slot_state() == SlotState::Live);
-    assert(frame->frame_addr() + last_fe.offset() == slot_tmp->data_addr());
+    assert(frame->frame_addr() + last_fe.offset() == slot_tmp.addr);
 
-    bool ok_tmp = frame->bind(sym_tmp, slot_tmp->pointer());
+    bool ok_tmp = frame->bind(sym_tmp, slot_tmp);
     assert(ok_tmp);
     (void)ok_tmp;
-    frame->drop_in_chain(slot_tmp->pointer());
+    frame->drop_in_chain(slot_tmp);
     assert(rt.field(frame->frame_pointer(), sym_tmp).is_null());
 
-    FrameSlot* slot_u = frame->allocate(rt.shapes.raw8_shape, false);
-    bool ok_uninit = frame->bind(sym_uninit, slot_u->pointer());
+    PointerLayout slot_u = frame->allocate(rt.shapes.raw8_shape, false);
+    bool ok_uninit = frame->bind(sym_uninit, slot_u);
     assert(ok_uninit);
     (void)ok_uninit;
 
     uint64_t v777 = 777;
-    FrameSlot* slot_y = rt.allocate_val(rt.push(rt.shapes.raw8_shape, v777), true);
-    bool ok_y = frame->bind(sym_y, slot_y->pointer());
+    PointerLayout slot_y = rt.allocate_val(rt.push(rt.shapes.raw8_shape, v777), true);
+    bool ok_y = frame->bind(sym_y, slot_y);
     assert(ok_y);
     (void)ok_y;
 
-    FrameSlot* closed_slot = frame->close_into(*frame, rt.shapes, true);
-    const auto* cs = reinterpret_cast<const ShapeLayout*>(closed_slot->shape_addr);
+    PointerLayout p_closed = frame->close_into(*frame, rt.shapes, true);
+    const auto* cs = reinterpret_cast<const ShapeLayout*>(p_closed.shape_ptr);
     assert(cs->size == 16 && cs->align == 8 && cs->fields.count == 2);
-    PointerLayout p_closed = closed_slot->pointer();
     PointerLayout p_x = rt.field(p_closed, sym_x);
     PointerLayout p_y = rt.field(p_closed, sym_y);
     assert(rt.as<uint32_t>(rt.deref(p_x)) == 42);
@@ -165,11 +165,74 @@ static void test_unified_open_frame_shape_and_flatten() {
     assert(threw);
 }
 
+static void test_frame_stack_zst_large_frame_and_loop_reclaim() {
+    RuntimeContext rt;
+
+    // 1. Multiple ZST slots in an open frame get unique addresses, support #bind/#touch/#drop,
+    //    and collapse to 0 bytes upon close_current_frame.
+    {
+        FrameDesc* f = rt.active_coro->push_frame();
+        PointerLayout z1 = f->allocate(rt.shapes.unit_shape, false);
+        PointerLayout z2 = f->allocate(rt.shapes.unit_shape, false);
+        PointerLayout z3 = f->allocate_val(rt.shapes.unit_shape, {}, false);
+        assert(z1.addr != 0 && z2.addr != 0 && z3.addr != 0);
+        assert(z1.addr != z2.addr && z2.addr != z3.addr && z1.addr != z3.addr);
+
+        f->touch(z1);
+        assert(f->bind(rt.symbols.intern("z1"), z1));
+        assert(f->bind(rt.symbols.intern("z2"), z2)); // uninitialized -> omitted on close
+        assert(f->bind(rt.symbols.intern("z3"), z3));
+        f->drop_in_chain(z2);
+        assert(f->field(rt.symbols.intern("z2")).is_null());
+
+        PointerLayout closed = rt.active_coro->close_current_frame(rt.shapes, false);
+        const auto* cs = reinterpret_cast<const ShapeLayout*>(closed.shape_ptr);
+        assert(cs->size == 0 && cs->fields.count == 2);
+    }
+
+    // 2. Large frame (>8 slots) promotes to hash maps and supports #field + #drop + close
+    {
+        FrameDesc* f = rt.active_coro->push_frame();
+        PointerLayout fp = f->frame_pointer(); // expose early to verify live_shape stays in sync
+        for (int i = 0; i < 20; ++i) {
+            uint64_t v = static_cast<uint64_t>(i * 10);
+            PointerLayout p = f->allocate_val(rt.shapes.raw8_shape, rt.bytes(rt.push(rt.shapes.raw8_shape, v)), false);
+            assert(f->bind(rt.symbols.intern("k_" + std::to_string(i)), p));
+        }
+        assert(f->use_maps_);
+        for (int i = 0; i < 20; ++i) {
+            PointerLayout p = rt.field(fp, rt.symbols.intern("k_" + std::to_string(i)));
+            assert(!p.is_null() && rt.as<uint64_t>(rt.deref(p)) == static_cast<uint64_t>(i * 10));
+        }
+        f->drop_in_chain(f->field(rt.symbols.intern("k_7")));
+        assert(rt.field(fp, rt.symbols.intern("k_7")).is_null());
+        PointerLayout closed = rt.active_coro->close_current_frame(rt.shapes, false);
+        const auto* cs = reinterpret_cast<const ShapeLayout*>(closed.shape_ptr);
+        assert(cs->fields.count == 19 && cs->size == 19 * 8);
+        rt.scratch().clear();
+    }
+
+    // 3. Repeated #block push/pop loop keeps frame_stack.used() strictly constant
+    {
+        const size_t before = rt.active_coro->frame_stack.used();
+        for (int iter = 0; iter < 1000; ++iter) {
+            FrameDesc* f = rt.active_coro->push_frame();
+            uint64_t v = static_cast<uint64_t>(iter);
+            PointerLayout p = f->allocate_val(rt.shapes.raw8_shape, rt.bytes(rt.push(rt.shapes.raw8_shape, v)), false);
+            (void)f->bind(rt.symbols.intern("tmp"), p);
+            rt.active_coro->pop_frame();
+            rt.scratch().clear();
+        }
+        assert(rt.active_coro->frame_stack.used() == before);
+    }
+}
+
 int main() {
     test_symbol_pool();
     test_field_map_small_and_large_open_addressing();
     test_shape_bootstrap_and_interning();
     test_unified_open_frame_shape_and_flatten();
+    test_frame_stack_zst_large_frame_and_loop_reclaim();
     std::cout << "All Step 1 tests passed!" << std::endl;
     return 0;
 }
