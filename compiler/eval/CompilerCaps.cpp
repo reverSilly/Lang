@@ -250,7 +250,7 @@ Runtime::Value build_syntax_module(Runtime::RuntimeContext& rt) {
                     uint64_t cst_h = reinterpret_cast<uint64_t>(&ctx);
                     uint64_t arena_h = reinterpret_cast<uint64_t>(fe->active_parse_arena);
 
-                    const uint64_t m = ev_ptr->rt.mark();
+                    uint8_t* const m = ev_ptr->rt.mark();
                     Runtime::ConstructingFrame* vf = ev_ptr->rt.active_coro->push_frame();
                     Runtime::Value node_v = ev_ptr->rt.make_handle(cst_h);
                     Runtime::FrameSlot* node_slot = vf->allocate_val(node_v.shape_addr, ev_ptr->rt.bytes(node_v), false);

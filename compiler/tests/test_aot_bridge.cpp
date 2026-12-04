@@ -9,33 +9,33 @@
 using reverSilly::Lang::Runtime::Value;
 
 static Value push_raw8(LangRtCtx* ctx, uint64_t v) {
-    uint64_t off = lang_rt_scratch_push(ctx, &v, 8, 8);
-    return Value{reinterpret_cast<uint64_t>(&lang_builtin_shape_raw8), off};
+    uint8_t* p = lang_rt_scratch_push(ctx, &v, 8, 8);
+    return Value{reinterpret_cast<uint64_t>(&lang_builtin_shape_raw8), p};
 }
 
 static Value push_sym(LangRtCtx* ctx, const char* s, uint64_t len) {
     uint64_t id = lang_rt_intern_sym(ctx, s, len);
-    uint64_t off = lang_rt_scratch_push(ctx, &id, 8, 8);
-    return Value{reinterpret_cast<uint64_t>(&lang_builtin_shape_symbol), off};
+    uint8_t* p = lang_rt_scratch_push(ctx, &id, 8, 8);
+    return Value{reinterpret_cast<uint64_t>(&lang_builtin_shape_symbol), p};
 }
 
 static Value push_unit() {
-    return Value{reinterpret_cast<uint64_t>(&lang_builtin_shape_unit), 0};
+    return Value{reinterpret_cast<uint64_t>(&lang_builtin_shape_unit), nullptr};
 }
 
-static uint64_t read_u64(LangRtCtx* ctx, Value v) {
+static uint64_t read_u64(LangRtCtx*, Value v) {
     uint64_t out = 0;
-    std::memcpy(&out, lang_rt_scratch_base(ctx) + v.offset, 8);
+    std::memcpy(&out, v.ptr, 8);
     return out;
 }
 
-static uint8_t read_u8(LangRtCtx* ctx, Value v) {
-    return *(lang_rt_scratch_base(ctx) + v.offset);
+static uint8_t read_u8(LangRtCtx*, Value v) {
+    return *v.ptr;
 }
 
 static Value sample_struct_block_proto(LangRtCtx* ctx, uint8_t* out_is_break) {
     *out_is_break = 0;
-    uint64_t m = lang_rt_scratch_mark(ctx);
+    uint8_t* m = lang_rt_scratch_mark(ctx);
 
     Value s_raw = push_sym(ctx, "__raw", 5);
     Value v42 = push_raw8(ctx, 42);
@@ -66,7 +66,7 @@ static void test_cli_args_and_slots() {
     const char* argv[] = {"prog", "hello"};
     LangRtCtx* ctx = lang_rt_ctx_create(2, argv);
 
-    uint64_t m0 = lang_rt_scratch_mark(ctx);
+    uint8_t* m0 = lang_rt_scratch_mark(ctx);
     Value self = lang_rt_this(ctx);
     Value p_args = lang_rt_field(ctx, self, push_sym(ctx, "args", 4));
     Value p_cnt = lang_rt_field(ctx, p_args, push_sym(ctx, "count", 5));
@@ -94,8 +94,8 @@ static void test_aot_proto_block_break_and_exit_code() {
 
     // 1. Register AOT proto that closes a struct `{ __raw: 42, __i64_tag: {} }` -> exit code 42
     uint64_t p_struct_addr = lang_rt_register_aot_proto(ctx, "make_i64_42", &sample_struct_block_proto);
-    uint64_t off_ps = lang_rt_scratch_push(ctx, &p_struct_addr, 8, 8);
-    Value p_struct{reinterpret_cast<uint64_t>(&lang_builtin_shape_prototype), off_ps};
+    uint8_t* p_ps = lang_rt_scratch_push(ctx, &p_struct_addr, 8, 8);
+    Value p_struct{reinterpret_cast<uint64_t>(&lang_builtin_shape_prototype), p_ps};
 
     Value blk_ptr = lang_rt_block(ctx, p_struct, 0, 0, nullptr, nullptr, nullptr);
     Value closed_val = lang_rt_deref(ctx, blk_ptr);
@@ -107,8 +107,8 @@ static void test_aot_proto_block_break_and_exit_code() {
     assert(read_u8(ctx, ok) == 1);
 
     uint64_t p_brk_addr = lang_rt_register_aot_proto(ctx, "break_parent_val", &sample_break_proto);
-    uint64_t off_pb = lang_rt_scratch_push(ctx, &p_brk_addr, 8, 8);
-    Value p_brk{reinterpret_cast<uint64_t>(&lang_builtin_shape_prototype), off_pb};
+    uint8_t* p_pb = lang_rt_scratch_push(ctx, &p_brk_addr, 8, 8);
+    Value p_brk{reinterpret_cast<uint64_t>(&lang_builtin_shape_prototype), p_pb};
 
     uint64_t par_sym = lang_rt_intern_sym(ctx, "__parent", 8);
     Value par_val = lang_rt_this(ctx);
@@ -124,15 +124,27 @@ static void test_aot_proto_block_break_and_exit_code() {
     assert(lang_rt_extract_exit_code(ctx, eval_res) == 0); // unit -> 0
 
     // 4. ScratchStack commit compacts return value and reclaims garbage
-    uint64_t m = lang_rt_scratch_mark(ctx);
+    uint8_t* m = lang_rt_scratch_mark(ctx);
     (void)push_raw8(ctx, 111);
     (void)push_raw8(ctx, 222);
     Value keep = push_raw8(ctx, 333);
     Value compacted = lang_rt_scratch_commit(ctx, m, keep);
-    const uint64_t expected_off = (m + 7ULL) & ~7ULL;
-    assert(compacted.offset == expected_off);
+    uint8_t* expected_ptr = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(m) + 7ULL) & ~7ULL);
+    assert(compacted.ptr == expected_ptr);
     assert(read_u64(ctx, compacted) == 333);
-    assert(lang_rt_scratch_mark(ctx) == expected_off + 8);
+    assert(lang_rt_scratch_mark(ctx) == expected_ptr + 8);
+
+    // 5. Commit with external (.rodata) pointer resets mark and returns pointer unchanged
+    static const uint64_t kStatic42 = 42;
+    uint8_t* m_ext = lang_rt_scratch_mark(ctx);
+    (void)push_raw8(ctx, 999);
+    Value ext_val{
+        reinterpret_cast<uint64_t>(&lang_builtin_shape_raw8),
+        const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(&kStatic42))};
+    Value committed_ext = lang_rt_scratch_commit(ctx, m_ext, ext_val);
+    assert(committed_ext.ptr == ext_val.ptr);
+    assert(read_u64(ctx, committed_ext) == 42);
+    assert(lang_rt_scratch_mark(ctx) == m_ext);
 
     lang_rt_ctx_destroy(ctx);
 }
