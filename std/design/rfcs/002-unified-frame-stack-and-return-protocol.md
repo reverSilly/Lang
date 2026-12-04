@@ -19,25 +19,27 @@
 注：`scratch_stack` 仍然保留，职责与 `frame_stack` 正交——`frame_stack` 管理帧与槽位生命周期，`scratch_stack` 承载不对应已有帧槽的表达式级短命右值（如 24B `PointerLayout` 返回值、算术/字节拼接临时结果、FFI 返回值以及即将随子帧弹栈失效的 `#break` 值）。
 
 本 RFC 确立 PR 3 的核心设计：
-- **动/静开放帧全部在 `coro->frame_stack` 栈顶分配**并统一压入 `Coroutine::frames`（弹栈统一复用 `pop_frame()`，开放帧严格维护 `size == 0`）。
+- **动/静开放帧全部在 `coro->frame_stack` 栈顶分配**并统一压入 `Coroutine::frames`（弹栈统一复用 `pop_frame()`；开放帧 `open_shape->size` 统一维护**真实字节跨度**）。
 - **单一 `uint8_t* dst_ptr` 统一返回协议**：静态父帧传预留槽地址，动态父帧传当前 `frame_stack.mark()`（栈顶），**彻底消除 `nullptr` 判别与 2×2 分类讨论**；不携带 `expected_shape`（由 Soufflé 静态证明）也不携带 `is_mut`（由父帧登记槽位时设置）。
-- **单一两阶段原地闭合算法通吃全部 4 种动/静父子组合**：先算闭合 `ShapeLayout`（动态子帧按原 `offset` 排序后重新计算紧凑对齐偏移 `closed_off[i]`），再 Pass 1 向前紧密整理 + Pass 2 向后对齐展开，统一栈顶恢复 `reset(max(saved_sp, aligned_dst + total_sz))`；ZST +1 完全归动态父帧处理。
+- **单一两阶段原地闭合算法通吃全部 4 种动/静父子组合**：先算闭合 `ShapeLayout`（动态子帧按原 `offset` 排序后重新计算紧凑对齐偏移 `closed_off[i]`），再 Pass 1 向前紧密整理 + Pass 2 向后对齐展开，统一栈顶恢复 `reset(max(saved_sp, aligned_dst + total_sz))`；动态开放帧 ZST +1 完全归动态父帧处理，静态开放帧 ZST 占 0B 且静态字段 `#drop` 为 no-op。
 - **“开放静态”与“闭合静态（含 `#break`）”正交分离**，统一预留匿名槽分析接口（覆盖 `#block` / `#allocate` / `#allocate_val` 三类产槽原语），移除 `transitive_from_child` 并由静态分析保证静态父帧永不被动态子帧 `#drop`。
 
 ---
 
 ## 2. 核心设计决策
 
-### 2.1 开放帧统一在栈顶分配与 `size == 0` 不变量
+### 2.1 开放帧统一在栈顶分配、真实 `size` 与静态帧槽语义
 
 - **全部开放帧在 `frame_stack` 栈顶分配**：
   - **动态帧**：`Coroutine::push_frame()` 记录 `saved_sp = base_ptr = frame_stack.mark()`，槽位按需在 `frame_stack` 栈顶 bump 分配。
   - **静态帧**：不再使用 C 栈 `alloca`，而是通过 `Coroutine::push_static_frame(body_size, align, open_shape)` 在 `frame_stack` 栈顶记录 `saved_sp = frame_stack.mark()`、按 `align` 一次性 bump 分配 `body_size` 字节得到 `base_ptr`（`saved_sp <= base_ptr`），并压入 `FrameDesc{base_ptr, saved_sp, open_shape}`（复用 PR 2 预留的 `std::variant<const ShapeLayout*, std::unique_ptr<DynamicFrame>>`，零堆分配）。
   - 弹栈 **100% 复用 `Coroutine::pop_frame()`**（不新增 `pop_static_frame`）。
-- **开放帧 `size == 0` 严格不变量**：
-  - 遵循 `CORE_SPEC.md`：所有未闭合的开放帧（无论动态还是静态），其 `open_shape->size` 必须严格为 `0`。
-  - `LlvmConstTable.cpp` 中的 `emit_sf_shape_addr(frame_id)` 修正为发射 `sh.size = 0`（而非 `layout.body_size`），直接复用 `emit_static_shape_gv` 的 `.rodata` `FieldEntry[]` + `buckets[]` 发射逻辑（`hash_ast_shape` 已包含 `s.size`，开放 `size == 0` 与非空闭合 `size > 0` 天然不碰撞；开放帧不注册进闭合 `ShapeArena`）。
-  - 静态帧开放期 `open_shape` 包含其全部命名槽与全部预留匿名槽（`sym = 0`），各槽位偏移相对于 `base_ptr`，`mutability` 反映静态已知可变性。
+- **开放帧 `open_shape->size` 统一使用真实大小**：
+  - **静态开放帧**：`open_shape.size = layout.body_size`、`open_shape.align = layout.max_align`，直接复用 `emit_static_shape_gv` 发射 `.rodata` `ShapeLayout`（若开放帧布局与闭合结构体完全同构则天然共享同一 `.rodata` 常量；布局不同则 `hash_ast_shape` 自然区分）。
+  - **动态开放帧**：初始 `open_shape.size = 0, align = 1`，每次在当前帧分配/登记槽位后同步维护 `open_shape.size = frame_stack.mark() - base_ptr`（即当前帧在 `frame_stack` 上的真实占用跨度）。同步更新 `test_step3.cpp` 中的协程帧反射断言。
+- **静态开放帧 ZST 与 `#drop` 语义**：
+  - **ZST 不步进 1 字节**：静态帧槽位全部在编译期按 `sym_id` / `expr_id` 解析，不走 `addr_to_idx` 反查，因此静态开放帧内 ZST 直接占 0B（仅动态开放帧在 `DynamicFrame` 内对 ZST 做 +1 步进以保证 `addr_to_idx` 唯一）。
+  - **静态字段 `#drop` 为运行期 no-op**：内存随 `pop_frame()` 一次性回收，闭合剔除由编译期 `StaticFallthroughPlan` 静态完成，同 shape 重绑直接覆写原槽（异 shape 重绑已由 Soufflé `slot_shape_count == 1` 自动退化为动态帧）。
 
 ### 2.2 静态分析：正交分离“开放静态”与“闭合静态” + 统一匿名槽接口
 
@@ -134,11 +136,12 @@
 4. 弹出 `frames.pop_back()`、`parent.pop_child_entry()`，执行 `frame_stack.reset(std::max(saved_sp, obj_end))`；
 5. 返回 `Value{break_val.shape_addr, aligned_dst}`。
 
-#### 父帧侧统一收尾（ZST +1 与 `is_mut` 归父帧）
+#### 父帧侧统一收尾（ZST +1、`is_mut` 与动态 `open_shape.size` 归父帧）
 - **静态父帧**：对象已在预留槽 `aligned_dst == parent_slot_ptr`，直接以 `StaticPlace`（带 `is_mut`）作为 fatptr 继续参与后续 lowering。
 - **动态父帧**：调用 `parent.register_live_slot(aligned_dst, shape_addr, is_mut)`：
   - 将 `{aligned_dst, shape_addr, is_mut}` 登记进 `DynamicFrame::entries`（未绑定 `Live` 槽 `R_B`）；
   - **若 `shape->size == 0`（ZST）**：由动态父帧自己把 `frame_stack` 栈顶推进至 `std::max(frame_stack.mark(), aligned_dst + 1)`，保证后续槽位地址唯一；
+  - 同步更新 `open_shape.size = frame_stack.mark() - base_ptr`；
   - 返回 `PointerLayout{aligned_dst, shape_addr, is_mut}`。
 
 ### 2.4 接口设计（干净 breaking change，零 2×2 分支）
@@ -150,7 +153,7 @@
 uint8_t* Coroutine::push_static_frame(
     uint64_t body_size, uint64_t align, const ShapeLayout* open_shape);
 
-// 动态父帧登记子帧已落盘的结果槽（负责 is_mut 与开放帧 ZST +1 步进）
+// 动态父帧登记子帧已落盘的结果槽（负责 is_mut、开放帧 ZST +1 步进与 open_shape.size 更新）
 PointerLayout FrameDesc::register_live_slot(
     uint8_t* mem, uint64_t shape_addr, bool is_mut);
 
@@ -235,8 +238,8 @@ Value lang_rt_block_fn(
   - `compiler/backend/LlvmStaticFrame.cpp`
   - `compiler/backend/LlvmBackend.cpp`
 - **Tests**：
-  - `compiler/tests/test_step3.cpp`（两阶段原地闭合单测：未对齐 `base_ptr`、`raw1+raw8+raw1` 交错、ZST、空块、过对齐类型）
-  - `compiler/tests/test_llvm_backend.cpp`（4 种动/静父子组合、静态帧内匿名 `#block`/`#allocate`/`#allocate_val` 槽、跨 `__parent` 读写静态父帧、动态子帧 `#drop` 父帧触发退化、`open_shape.size == 0` 断言、零 `unwrap_deref` 路径验证）
+  - `compiler/tests/test_step3.cpp`（两阶段原地闭合单测 + 开放帧真实 `size` 断言）
+  - `compiler/tests/test_llvm_backend.cpp`（4 种动/静父子组合、静态帧内匿名 `#block`/`#allocate`/`#allocate_val` 槽、跨 `__parent` 读写静态父帧、动态子帧 `#drop` 父帧触发退化、开放帧真实 `size`、零 `unwrap_deref` 路径验证）
 
 ---
 
