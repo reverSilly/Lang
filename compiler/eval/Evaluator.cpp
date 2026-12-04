@@ -947,10 +947,10 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
         case K::CoroRootFrame: {
             expect_shape(args[0], rt.shapes.handle_shape, "#coro_root_frame: argument must be a Handle");
             Runtime::Coroutine* target = rt.coroutines.resolve(rt.as<uint64_t>(args[0]));
-            if (!target || !target->root_frame()) {
+            if (!target) {
                 co_return EvalOutcome{rt.make_pointer(Runtime::PointerLayout{}), false};
             }
-            co_return EvalOutcome{rt.make_pointer(target->root_frame()->frame_pointer()), false};
+            co_return EvalOutcome{rt.make_pointer(target->root_frame_pointer()), false};
         }
 
         case K::Allocate: {
@@ -987,7 +987,7 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
         }
         case K::Drop: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#drop: argument must be a Pointer");
-            frame->drop_in_chain(rt.as<Runtime::PointerLayout>(args[0]));
+            rt.active_coro->drop_in_chain(rt.as<Runtime::PointerLayout>(args[0]));
             rt.reset(m);
             co_return EvalOutcome{rt.make_unit(), false};
         }
@@ -1006,7 +1006,7 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
                     }
                 }
                 if (frame) {
-                    std::string f_desc = rt.describe_shape(reinterpret_cast<uint64_t>(&frame->ensure_live_shape()));
+                    std::string f_desc = rt.describe_shape(frame->open_shape());
                     if (!extra.empty()) extra += "; ";
                     extra += "#this has " + f_desc;
                 }
