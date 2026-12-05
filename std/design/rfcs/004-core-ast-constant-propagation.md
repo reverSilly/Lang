@@ -3,7 +3,7 @@
 - **状态**：Draft
 - **日期**：2026-12-05
 - **关联文档**：`std/design/CORE_SPEC.md`、`std/design/STATIC_ANALYSIS.md`、`std/design/adr/0003-static-shape-rodata-and-embedded-bc.md`、`std/design/adr/0004-mmap-linear-stacks-and-unified-value.md`、`std/design/rfcs/002-unified-frame-stack-and-return-protocol.md`
-- **关联 Issue**：#76（主跟踪）、#82（LLVM -O2 常量传播）、#75（后续 1-CFA / 特化）
+- **关联 Issue**：#76（主跟踪）、#82（LLVM -O2 常量传播）、#75（后续 1-CFA / 特化）、#85（`ScalarOps`/`PureOps`/`AotBridge` 三层重构）
 
 ---
 
@@ -204,10 +204,13 @@ struct FrameStack {
 
 ---
 
-## 3. Core AST 节点传输函数（3 种 `Expr`）与独立原型覆盖
+## 3. Core AST 节点传输函数（3 种 `Expr`）与根帧 / 独立原型覆盖
 
 1. **`ValueExpr(v)`**：返回 `AbstractValue::constant(v)`（不改变 `flow`）。
-   - **独立原型覆盖**：对整份 AST 中所有未在调用点被直接求值的 `AstProtoVal(body)`（包括 `#new` 的协程体、挂在 `StructVal` 里的闭包函数体、未内联的大原型），Phase 1 额外以**全新独立根帧 `FrameStack`** 各跑一遍抽象解释，确保协程体与闭包体内部的 `:=` / `#branch` 死分支同样被剪枝。
+   - **协程根帧与独立原型覆盖**：
+     - 程序顶层主根帧以全新 `FrameStack{ { FrameEnv{frame_id=0} } }`、初始 **`branch_depth = 0`** 启动分析；
+     - 对整份 AST 中所有未在调用点被直接求值的 `AstProtoVal(body)`（包括 `#new` 的协程体、挂在 `StructVal` 里的闭包函数体、未内联的大原型），Phase 1 额外以全新独立根帧 `FrameStack{ { FrameEnv{frame_id=0} } }`、初始 **`branch_depth = 1`**（视作条件可达上下文，避免 `RejectUnconditional` 误杀从未被 `#resume` 或调用的协程/函数）各跑一遍抽象解释；
+     - 根帧内 `#break(val)` 与 `FlowState` 100% 复用普通 `#block` 规则；结束时因无父帧，不做父帧匿名槽物化与 `Trapped` 向上传播，记录完终轮重写决策与 `expr_summaries` 后直接收尾丢弃临时 `FrameStack`。
 2. **`SequenceExpr(items)`**：
    - 空序列返回 `Const(Unit)`；
    - 按序求值 `items[0 .. n-1]`：每求值完一项若 `cur_frame.flow != FlowState::Normal`，**立刻短路停止**求值后续项并返回 **`Bottom`**；
@@ -268,7 +271,7 @@ struct FrameStack {
 | :--- | :--- |
 | `#evaluate(proto_expr)` | 1. `proto_expr == Const(IntrinsicVal(spec))` → 转第 5 节 Intrinsic 求值；<br>2. `proto_expr == Const(AstProtoVal(body))`：<br>　- **命中 `active_stack`（自递归回边，如 `while` / `loop_p`）**：将当前 `FrameStack` 汇入该 `body` 对应的 `backedge_stack = join(backedge_stack, cur_stack)`，标记 `saw_backedge = true`，置当前路径不继续向下落，返回 `Bottom`；<br>　- **首次进入 `body`**：若节点数在预算内（`opts.max_eval_nodes` / 自递归 `opts.max_loop_eval_nodes`），启动**入口不动点循环**（迭代上限 `opts.max_fixpoint_iters`）：<br>　　1. 令 `entry_stack = cur_stack`，`recording = false` 试探求值 `body`；<br>　　2. 若未触发回边：直接保留结果并在当前态记录重写；<br>　　3. 若触发回边：令 `next_entry = join(entry_stack, backedge_stack)`；若 `next_entry != entry_stack`，更新 `entry_stack = next_entry` 重跑（常规循环 2–3 轮必收敛；超上限则保守 `clobber_frame_all`）；<br>　　4. 收敛后用最终 `entry_stack` 以 `recording = true` 再跑一遍，**仅在终轮记录 Phase 2 重写决策**；<br>　- 注意：`body` 与调用方共享当前 `FrameEnv`，若 `body` 结束时 `cur_frame.flow != Normal`，该状态直接透传给外层；<br>　- 超大或超深：保守 `clobber_frame_all(cur_frame)` 返回 `Top`；<br>3. `proto_expr == Const(FfiExternVal{ret})` / `Const(FfiBindPtrVal{ret})` → `weaken_mut_slots_keep_shape`，返回 **`Shaped(ret)`**；<br>4. 未知 `proto_expr` → `clobber_frame_all(cur_frame)`，返回 `Top`。 |
 | `#block(proto_expr, is_mut_expr, [sym_i, val_i, mut_i]...)` | 1. 先在父帧按序求值全部参数（任意参数非 `Normal` 即短路返回 `Bottom`）；<br>2. 若 `proto_expr == Const(AstProtoVal(body))` 且未递归超限：分配新 `child_frame_id` 压入 `FrameStack`，按序播种 `(sym_i, val_i, mut_i)`（所有参数一视同仁作为普通槽写入子帧，`mut_i` 复用三态 `std::optional<bool>`），在子帧运行抽象求值：<br>　- **穿透 trap 检查**：若子帧结束时 `child_frame.flow == FlowState::Trapped && child_frame.break_acc == Bottom`，弹出子帧并置 **`parent_frame.flow = FlowState::Trapped`**，直接返回 **`Bottom`**；<br>　- **确定性 fallthrough 闭合**（仅当 `child_frame.flow == FlowState::Normal`）：若 `!has_dynamic_layout`，且 `child_frame.slots` 中所有 `status == Live && bound_symbol.has_value()` 的槽**均有已知 `shape_of(slot.value)` 且 `mutability.has_value()`**（因为 `AstField::mutability` 是 `AstShape` 身份的一部分），则**按 `slots[0 .. n-1]` 分配/偏移递增顺序**（对齐 RFC-002）算出闭合 `closed_shape` 并收集各槽 `value` 构造 `Shaped(closed_shape, field_values)`；否则 fallthrough 结果为 `Top`；<br>　- **拦截 `Broke` 合并结果**：综合 `res = join(child_frame.break_acc, fallthrough_val)`（`child_frame.flow == Broke` 在此被消费，父帧保持 `Normal`）；<br>　- 弹出子帧；父帧中被子帧写入/删除的槽位已通过 `FrameStack` 精确同步；<br>　- 若 `res` 有已知 `shape`，在父帧建匿名槽（`mutability` 复用 `is_mut_expr` 三态解析）并返回 `Shaped(pointer_shape, { SymbolicAddr::Slot(parent_frame_id, slot_id), Const(ShapeVal(res_shape)), is_mut_field_val, Const(Unit) })`；<br>3. 未知 `proto_expr` → 保守降级父帧并返回 `Shaped(pointer_shape)`。 |
-| `#new(proto_expr, frame_bytes, scratch_bytes)` | 仅创建挂起态隔离协程，对当前 `FrameStack` **零副作用**，返回 `Shaped(handle_shape)`；`proto_expr` 内的 `AstProtoVal(body)` 由第 3 节独立根帧遍历处理。 |
+| `#new(proto_expr, frame_bytes, scratch_bytes)` | 仅创建挂起态隔离协程，对当前 `FrameStack` **零副作用**，返回 `Shaped(handle_shape)`；`proto_expr` 内的 `AstProtoVal(body)` 由第 3 节独立根帧遍历处理（`branch_depth = 1`）。 |
 | `#destroy(coro_expr)` | 销毁目标协程，对当前 `FrameStack` **零副作用**，返回 `Shaped(raw1)`（`1/0`）。 |
 | `#coro_root_frame(coro_expr)` | 返回目标协程根帧指针 `Shaped(pointer_shape)`，对当前 `FrameStack` 无副作用。 |
 
@@ -280,7 +283,7 @@ struct FrameStack {
 
 LLVM Backend 目前将 Intrinsics 分为两路：纯标量运算与纯只读反射走 `PureOps.bc`（`lang_bc_*`），有状态 Arena/Symbol/Bytes 分配走 `AotBridge`（`lang_rt_*`）。常量传播位于 `compiler/opt/`，**严禁依赖 `compiler/runtime/`（含 `PureOps.h` 与 `AotBridge.h`）**：
 
-- **5 类纯标量运算（`AstIntBinOp` / `IntUnary` / `FloatBinOp` / `CastOp` / `CmpOp`）**：将 `PureOps.cpp` 中零外部依赖的纯标量计算核心（仅依赖 `<cstdint>`/`<cstring>`）下沉为 **`compiler/utility/ScalarOps.h`**，供 **`opt/AstConstProp`** 与 **`runtime/PureOps.cpp`**（解释器 + Embedded `.bc`）共同复用，保证单一真相源且 100% 通过 `check_arch.py`。
+- **5 类纯标量运算（`AstIntBinOp` / `IntUnary` / `FloatBinOp` / `CastOp` / `CmpOp`）**：将 `PureOps.cpp` 中零外部依赖的纯标量计算核心（仅依赖 `<cstdint>`/`<cstring>`）下沉为 **`compiler/utility/ScalarOps.h`**，供 **`opt/AstConstProp`** 与 **`runtime/PureOps.cpp`**（解释器 + Embedded `.bc`）共同复用，保证单一真相源且 100% 通过 `check_arch.py`（见 #85）。
 - **其余 `AstRuntimeOp`（`Symbol*`、`Bytes*`、`FieldMapPtrShape` 等）**：在 `AstConstProp` 中直接操作纯 `AstValue`（`SymbolVal::name`、`RawBytes::bytes`、`AstShape`），无需 `SymbolPool` / `ShapeArena` / `AotBridge`。
 
 ### 5.2 求值规则
@@ -333,7 +336,7 @@ struct Diagnostic {
 
 ### 6.2 分级诊断策略（`TrapPolicy`）
 - **必然执行路径（`branch_depth == 0`）**：在 `WarnOnGuaranteedTrap` 下写入 `ConstPropResult::diagnostics`（`Severity::Warning`），在 `RejectUnconditional` 下直接以 `Severity::Error` 拒绝编译；
-- **条件分支内（`branch_depth > 0`）**：**绝不静态拒绝**（避免误杀 `assert` 惯用法）；仅对高置信代码缺陷（`DivByZero`、`WriteToImmutable`、`WriteShapeMismatch`）发 `Warning`，对 `#deref` 缺字段等断言惯用法保持静默；
+- **条件分支内（`branch_depth > 0`，含独立分析的 `#new` 协程体与未直接求值的闭包体）**：**绝不静态拒绝**（避免误杀 `assert` 惯用法与未调用函数）；仅对高置信代码缺陷（`DivByZero`、`WriteToImmutable`、`WriteShapeMismatch`）发 `Warning`，对 `#deref` 缺字段等断言惯用法保持静默；
 - **仅在终轮（`recording == true`）记录诊断**，避免自递归试探轮次产生重复告警。
 
 ### 6.3 不可达收敛优化红利（`FlowState::Trapped`）
@@ -388,7 +391,9 @@ struct ConstPropResult {
   - 未替换的非纯 `Const(SymbolVal / ShapeVal / RawBytes{1B} / AstProtoVal)` → 补充对应常量值 EDB 种子。
 - 实施分两步：先验证纯 `Core AST -> Core AST` 重写收益，再对比开启 `expr_summaries` EDB 种子前后的 `static_frame` 率与 Soufflé 耗时。
 
-### 8.3 管线集成（`compiler/backend/LlvmBackend.cpp`）
+### 8.3 管线集成与解释器路径按需暴露
+
+- **LLVM AOT 管线（`compiler/backend/LlvmBackend.cpp`）**：默认启用内循环：
 
 ```cpp
 Ast::ExprPtr lowered_ast = ast;
@@ -417,12 +422,16 @@ for (size_t round = 0; round < max_rounds; ++round) {
 // Analysis::analyze_ast(lowered_ast, &final_summaries);
 ```
 
+- **解释器路径（可选/按需暴露，不在 `run.lang` 默认强开）**：
+  - 后续可向 `capabilities.ast` / `build.lang`（打包 `lang_stub` 解释器可执行文件）按需暴露该纯 AST 优化内循环（`scripts/check_arch.py` 允许 `eval -> opt` 即可，单向无环）；
+  - 双重收益：① 打包版解释器可执行文件白赚 `:=` 死分支消除与热循环提速；② 单元测试可直接做毫秒级 **`eval(ast) == eval(opt(ast))`** 语义等价性 Oracle 校验，同时保留未优化解释器作为绝对语义基准。
+
 ### 8.4 预计改动文件（~600–700 LOC）
 - `compiler/utility/ScalarOps.h`：从 `compiler/runtime/PureOps.cpp` 下沉纯标量运算核心（零外部依赖，同时供 `opt/` 与 `runtime/PureOps.cpp` 共用）。
 - `compiler/opt/AstConstProp.h` / `compiler/opt/AstConstProp.cpp`：统一 4 层 `AbstractValue`（`Shaped` 封装 `field_at`/`field_by_name`、`SymbolicAddr`）、`ConstPropOptions`、`FrameStack` + `FlowState` + `break_acc`、三态 `SlotState::mutability`、独立根帧覆盖（含 `#new` 协程体与闭包体）、自递归入口不动点、`Diagnostic` + `TrapPolicy`、Phase 2 CoW 重写与 `expr_summaries` 重映射。
 - `compiler/backend/LlvmBackend.h` / `compiler/backend/LlvmBackend.cpp`：接入 `ConstPropOptions` 与内循环。
 - `compiler/analysis/StaticAnalysis.{h,cpp}` & `static_analysis.dl`（Phase 2 可选增强）：消费可选 `expr_summaries` 注入 EDB 种子。
-- `compiler/tests/test_ast_const_prop.cpp`：覆盖全部 20 个 Builtin、6 类 Intrinsic、动态 `is_mut`（含 fallthrough 闭合退化）、跨帧开放帧指针传播、全部同类与跨类 `join`、实参内 `#break`/trap 短路、`FlowState::Trapped` 穿透 `#block`、有界 `while` 循环不误剪、自递归 `AstProtoVal` 不成环、`#new` 协程体独立剪枝、`#write` 写 `Uninit` 槽翻转 `Live`、`TrapPolicy` 告警与拒绝策略及 `expr_summaries` 指针一致性。
+- `compiler/tests/test_ast_const_prop.cpp`：覆盖全部 20 个 Builtin、6 类 Intrinsic、动态 `is_mut`（含 fallthrough 闭合退化）、跨帧开放帧指针传播、全部同类与跨类 `join`、实参内 `#break`/trap 短路、`FlowState::Trapped` 穿透 `#block`、有界 `while` 循环不误剪、自递归 `AstProtoVal` 不成环、`#new` 协程体独立剪枝（`branch_depth = 1`）、`#write` 写 `Uninit` 槽翻转 `Live`、`TrapPolicy` 告警与拒绝策略及 `expr_summaries` 指针一致性。
 
 ### 8.5 验收标准
 1. `scripts/check_arch.py` 通过（`compiler/opt/` 仅依赖 `ast/` 与 `utility/`，零 `runtime/` 与 `analysis/` 依赖）；
