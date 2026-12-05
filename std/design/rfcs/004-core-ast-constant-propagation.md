@@ -9,20 +9,22 @@
 
 ## 1. 设计目标与严格边界
 
-本 Pass（`Opt::const_prop_ast`）是一个纯 **`Core AST -> Core AST`** 的局部抽象解释与化简 Pass，与 `Opt::inline_small_protos` 组成 Soufflé 静态分析之前的**廉价内循环**：
+本 Pass（`Opt::const_propagation`）是一个纯 **`Core AST -> Core AST`** 的局部抽象解释与化简 Pass，与 `Opt::inline_small_protos` 组成 Soufflé 静态分析之前的**廉价内循环**：
 
 ```text
 Core AST
-  └─▶ [廉价内循环: inline_small_protos ↔ const_prop_ast]   (收敛即停，硬上限 max_opt_rounds = 4)
-        └─▶ Analysis::analyze_ast(ast, expr_summaries)     (Soufflé 0-CFA / static_frame 判定)
-              └─▶ LlvmBackend (PureOps.bc + LLVM -O2)
+  └─▶ [廉价内循环: inline_small_protos ↔ const_propagation]  (收敛即停，可由编译脚本编排)
+        └─▶ LlvmBackend 内部：
+              ├─▶ (可选) 1 遍只读 const_propagation 产出 expr_summaries
+              ├─▶ Analysis::analyze_ast(ast, expr_summaries)  (Soufflé 0-CFA / static_frame 判定)
+              └─▶ LLVM IR Emit + PureOps.bc + LLVM -O2
 ```
 
 ### 三条铁律
 1. **严格只处理 Core 层且严格遵守 `check_arch.py` 分层（`opt -> {"ast", "utility"}`）**：仅依赖 `compiler/ast/Ast.h`、`compiler/utility/ScalarOps.h`（从 `PureOps.cpp` 下沉的无依赖纯标量计算核心）与 `compiler/utility/SymbolHash.h`；**零 Layer 1 语法特判、零魔术符号名、零 `analysis/`/`runtime/`/`AotBridge` 依赖**。
 2. **分工明确，不造第二套指向分析**：
    - `AstConstProp` 只处理局部数据流与直接嵌套 `#block` 帧栈中可直接追踪的常量与已知 Shape；
-   - 跨函数间接 `Prototype` 的全局单态性与逃逸分析完全留给 Soufflé；
+   - 跨函数间接 `Prototype` 的全局单态性与逃逸分析完全留给 Soufflé（并留在 `LlvmBackend` 内部，不暴露为通用 `capabilities`）；
    - 原型展开与调用点骨架克隆完全留给 `inline_small_protos`（`AstConstProp` 只需把常量 `#branch` 重写成 `#evaluate(then_p)`、把非自递归的常量 `#evaluate(p)` 替换成字面 `AstProtoVal`，下一轮 `inline_small_protos` 自动接棒）。
 3. **Soundness-First（绝不破坏可观测语义）**：
    - 任何不确定路径、未知间接调用、跨帧逃逸或可能触发 trap（除零、越界、Shape 不匹配）的操作一律保守退回或按第 6 节策略诊断；
@@ -41,12 +43,13 @@ enum class TrapPolicy : uint8_t {
 
 struct ConstPropOptions {
     bool enabled = true;
+    bool analyze_only = false;         // 仅执行 Phase 1 产出 expr_summaries，跳过 Phase 2 AST 重写
     size_t max_struct_fields = 32;     // Shaped 字段级展开与 join(Const, Const) 的最大字段数
     size_t max_struct_depth = 3;       // Shaped 嵌套展开最大深度
     size_t max_eval_nodes = 64;        // #evaluate 抽象求值原型节点上限
     size_t max_loop_eval_nodes = 128;  // 自递归循环原型节点上限
     size_t max_fixpoint_iters = 8;     // 自递归入口不动点防御性迭代上限
-    size_t max_opt_rounds = 4;         // inline_small_protos ↔ const_prop_ast 内循环上限
+    size_t max_opt_rounds = 4;         // inline_small_protos ↔ const_propagation 内循环上限
     TrapPolicy trap_policy = TrapPolicy::WarnOnGuaranteedTrap;
 };
 ```
@@ -363,16 +366,18 @@ Phase 1 仅在最终收敛态写入重写决策表，Phase 2 做一遍 CoW AST �
 
 ---
 
-## 8. 输出摘要 `expr_summaries`、与 Soufflé 的解耦边界及集成
+## 8. 输出摘要 `expr_summaries`、与 Soufflé 的解耦边界及 `capabilities.opt` 集成
 
 ### 8.1 `ConstPropResult` 与 `expr_summaries` 覆盖范围
 
 ```cpp
 struct ConstPropResult {
     Ast::ExprPtr root;
+    bool changed = false;
     ConstPropStats stats;
     std::vector<Diagnostic> diagnostics;
-    // Key 严格为 Phase 2 重写后 `root` 中的 `const Ast::Expr*`（CoW 重建时同步重映射）。
+    // Key 严格为 Phase 2 重写后 `root` 中的 `const Ast::Expr*`（CoW 重建时同步重映射；
+    // analyze_only == true 时直接对应输入 `ast` 中的 `const Ast::Expr*`）。
     // Value 为该节点在终轮所有可达访问点经统一 join 汇合后的 AbstractValue。
     std::unordered_map<const Ast::Expr*, AbstractValue> expr_summaries;
 };
@@ -381,9 +386,9 @@ struct ConstPropResult {
 - **`expr_summaries` 包含的内容**：所有按 `const Expr*` 归属的值级与形状级最终结论——包括非量表达式的 `Shaped`（含 `#block` 闭合 `Shape` 与 fatptr 字段信息），以及因 `!is_pure` 或防成环守卫未能替换成 `ValueExpr` 的 `Const(SymbolVal / ShapeVal / RawBytes{1B} / AstProtoVal)`。
 - **不包含的内部临时态**：`FrameStack` 帧栈快照、自递归试探轮次中间态、已执行完毕的 `#branch` 重写决策（已直接体现在 `root` 中）。
 
-### 8.2 与 Soufflé 的解耦边界（不直接导出 Soufflé 内部定理）
+### 8.2 与 Soufflé 的解耦边界（Soufflé 留在 `LlvmBackend` 内部）
 
-`compiler/opt/` **严禁**直接构造或导出 Soufflé 的 `ExtractedFacts`（`ExprId`/`ShapeId`/`ValueId` 稠密整数关系），避免 `opt/` 反向耦合 `analysis/` 与 `static_analysis.dl` 内部关系名：
+`compiler/opt/` **严禁**直接构造或导出 Soufflé 的 `ExtractedFacts`（`ExprId`/`ShapeId`/`ValueId` 稠密整数关系），避免 `opt/` 反向耦合 `analysis/` 与 `static_analysis.dl` 内部关系名；Soufflé 继续留在 `LlvmBackend` 内部（维持 `-DLANG_ENABLE_LLVM=OFF` 时零 Soufflé 依赖）：
 
 - **`opt/` 侧**：只产出分析器无关的 `expr_summaries`（纯 `const Ast::Expr* -> AbstractValue`）；
 - **`analysis/` 侧（`StaticAnalysis.cpp`）**：按需接收可选的 `const ExprSummaryMap*` 参数，在 `extract_facts` 时自行转译为 Soufflé EDB 种子：
@@ -391,49 +396,25 @@ struct ConstPropResult {
   - 未替换的非纯 `Const(SymbolVal / ShapeVal / RawBytes{1B} / AstProtoVal)` → 补充对应常量值 EDB 种子。
 - 实施分两步：先验证纯 `Core AST -> Core AST` 重写收益，再对比开启 `expr_summaries` EDB 种子前后的 `static_frame` 率与 Soufflé 耗时。
 
-### 8.3 管线集成与解释器路径按需暴露
+### 8.3 编译期脚本 `capabilities.opt` 与 `LlvmBackend` 内部只读摘要
 
-- **LLVM AOT 管线（`compiler/backend/LlvmBackend.cpp`）**：默认启用内循环：
+1. **向编译期脚本暴露无状态 `Ast -> Ast` 优化原语（`capabilities.opt`）**：
+   - `capabilities.opt.inline_small_protos({ ast, [options] }) -> { ast: Handle, changed: raw1 }`
+   - `capabilities.opt.const_propagation({ ast, [options] }) -> { ast: Handle, changed: raw1 }`
+   - 编译期脚本（`build.lang` / `build_llvm.lang` / 测试脚本）可直接用普通 `while` 编排 `inline_small_protos ↔ const_propagation` 内循环，随时穿插 `capabilities.ast.to_text({ ast })` 调试中间 Core AST；`run.lang` 一次性短脚本默认跳过；同时可做毫秒级 `eval(ast) == eval(opt(ast))` 语义等价性 Oracle 校验（`scripts/check_arch.py` 允许单向 `eval -> opt`）。
+2. **`LlvmBackend` 内部 emit 流程（无需跨 `capabilities` 传递 `expr_summaries`）**：
+   - `LlvmBackend::emit_*` 接收已经由编译脚本优化过的 `ast`（或保留默认内置循环作为兜底）；
+   - 当启用 Soufflé EDB 种子时，在 `LlvmBackend` 内部调用 `Analysis::analyze_ast` 前直接跑 **1 遍只读分析** `Opt::const_propagation(ast, {.analyze_only = true})`（跳过 Phase 2 AST 重写，耗时 < 10 ms），现算 `expr_summaries` 并传给 `Analysis::analyze_ast(ast, &expr_summaries)`，彻底免去跨 `capabilities` 边界新增摘要 `Handle` 类型的复杂度。
 
-```cpp
-Ast::ExprPtr lowered_ast = ast;
-Opt::ExprSummaryMap final_summaries;
-const size_t max_rounds = opts.const_prop_opts.max_opt_rounds;
-for (size_t round = 0; round < max_rounds; ++round) {
-    bool changed = false;
-    if (opts.inline_opts.enabled) {
-        auto inl = Opt::inline_small_protos(lowered_ast, opts.inline_opts);
-        if (inl.root.get() != lowered_ast.get()) {
-            lowered_ast = std::move(inl.root);
-            final_summaries.clear(); // Expr* 已被内联重建，旧摘要失效
-            changed = true;
-        }
-    }
-    if (opts.const_prop_opts.enabled) {
-        auto cp = Opt::const_prop_ast(lowered_ast, opts.const_prop_opts);
-        if (cp.root.get() != lowered_ast.get()) {
-            lowered_ast = std::move(cp.root);
-            changed = true;
-        }
-        final_summaries = std::move(cp.expr_summaries); // 与当前 lowered_ast 的 Expr* 精确对齐
-    }
-    if (!changed) break;
-}
-// Analysis::analyze_ast(lowered_ast, &final_summaries);
-```
-
-- **解释器路径（可选/按需暴露，不在 `run.lang` 默认强开）**：
-  - 后续可向 `capabilities.ast` / `build.lang`（打包 `lang_stub` 解释器可执行文件）按需暴露该纯 AST 优化内循环（`scripts/check_arch.py` 允许 `eval -> opt` 即可，单向无环）；
-  - 双重收益：① 打包版解释器可执行文件白赚 `:=` 死分支消除与热循环提速；② 单元测试可直接做毫秒级 **`eval(ast) == eval(opt(ast))`** 语义等价性 Oracle 校验，同时保留未优化解释器作为绝对语义基准。
-
-### 8.4 预计改动文件（~600–700 LOC）
+### 8.4 预计改动文件（~650–750 LOC）
 - `compiler/utility/ScalarOps.h`：从 `compiler/runtime/PureOps.cpp` 下沉纯标量运算核心（零外部依赖，同时供 `opt/` 与 `runtime/PureOps.cpp` 共用）。
-- `compiler/opt/AstConstProp.h` / `compiler/opt/AstConstProp.cpp`：统一 4 层 `AbstractValue`（`Shaped` 封装 `field_at`/`field_by_name`、`SymbolicAddr`）、`ConstPropOptions`、`FrameStack` + `FlowState` + `break_acc`、三态 `SlotState::mutability`、独立根帧覆盖（含 `#new` 协程体与闭包体）、自递归入口不动点、`Diagnostic` + `TrapPolicy`、Phase 2 CoW 重写与 `expr_summaries` 重映射。
-- `compiler/backend/LlvmBackend.h` / `compiler/backend/LlvmBackend.cpp`：接入 `ConstPropOptions` 与内循环。
+- `compiler/opt/AstConstProp.h` / `compiler/opt/AstConstProp.cpp`：统一 4 层 `AbstractValue`（`Shaped` 封装 `field_at`/`field_by_name`、`SymbolicAddr`）、`ConstPropOptions`（含 `analyze_only`）、`FrameStack` + `FlowState` + `break_acc`、三态 `SlotState::mutability`、独立根帧覆盖（含 `#new` 协程体与闭包体）、自递归入口不动点、`Diagnostic` + `TrapPolicy`、Phase 2 CoW 重写与 `expr_summaries` 重映射。
+- `compiler/eval/CompilerCaps.cpp`：暴露无状态 `capabilities.opt.inline_small_protos` 与 `capabilities.opt.const_propagation`（同步在 `scripts/check_arch.py` 允许 `eval -> opt`）。
+- `compiler/backend/LlvmBackend.h` / `compiler/backend/LlvmBackend.cpp`：在 `emit_*` 内部支持只读 `const_propagation` 产出 `expr_summaries` 喂给 `Analysis::analyze_ast`。
 - `compiler/analysis/StaticAnalysis.{h,cpp}` & `static_analysis.dl`（Phase 2 可选增强）：消费可选 `expr_summaries` 注入 EDB 种子。
-- `compiler/tests/test_ast_const_prop.cpp`：覆盖全部 20 个 Builtin、6 类 Intrinsic、动态 `is_mut`（含 fallthrough 闭合退化）、跨帧开放帧指针传播、全部同类与跨类 `join`、实参内 `#break`/trap 短路、`FlowState::Trapped` 穿透 `#block`、有界 `while` 循环不误剪、自递归 `AstProtoVal` 不成环、`#new` 协程体独立剪枝（`branch_depth = 1`）、`#write` 写 `Uninit` 槽翻转 `Live`、`TrapPolicy` 告警与拒绝策略及 `expr_summaries` 指针一致性。
+- `compiler/tests/test_ast_const_prop.cpp`：覆盖全部 20 个 Builtin、6 类 Intrinsic、动态 `is_mut`（含 fallthrough 闭合退化）、跨帧开放帧指针传播、全部同类与跨类 `join`、实参内 `#break`/trap 短路、`FlowState::Trapped` 穿透 `#block`、有界 `while` 循环不误剪、自递归 `AstProtoVal` 不成环、`#new` 协程体独立剪枝（`branch_depth = 1`）、`#write` 写 `Uninit` 槽翻转 `Live`、`TrapPolicy` 告警与拒绝策略、`analyze_only` 只读模式及 `expr_summaries` 指针一致性。
 
 ### 8.5 验收标准
 1. `scripts/check_arch.py` 通过（`compiler/opt/` 仅依赖 `ast/` 与 `utility/`，零 `runtime/` 与 `analysis/` 依赖）；
-2. 全部 C++ 单测 + Layer 1 解释器 E2E + Layer 1 LLVM AOT E2E 100% 语义等价通过；
+2. 全部 C++ 单测 + `eval(ast) == eval(opt(ast))` 解释器等价性回归 + Layer 1 LLVM AOT E2E 100% 通过；
 3. `bench_loop` / `bench_calls` / `bench_mem_struct` 实测记录 `frame_has_bad_bind` 降幅、`static_frame` 比例与 Soufflé / AOT 耗时变化至 Issue #76。
