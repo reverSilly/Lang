@@ -414,7 +414,7 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
     assert(target_rt.as<PointerLayout>(leaf_slot_ptr).shape_ptr == target_rt.shapes.raw8_shape);
     // Also verify a brand-new dynamic leaf shape (size=3, align=1) via shapes.intern_shape
     {
-        ShapeLayout leaf3{3, 1, FieldMapArena::empty()};
+        ShapeLayout leaf3{3, 1, FieldMapInline{}};
         target_rt.active_coro->drop_in_chain(target_rt.current_frame()->field(target_rt.symbols.intern("shape")));
         trf->bind(target_rt.symbols.intern("shape"),
                   target_rt.allocate_val(target_rt.push(target_rt.shapes.shape_meta, leaf3), false));
@@ -427,7 +427,7 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
 
     // 2. Dynamic struct shape with mutable field (mutability=1) -> intern_shape -> reify/intern preserves mutability!
     {
-        FieldMapInline empty = FieldMapArena::empty();
+        FieldMapInline empty = FieldMapInline{};
         PointerLayout rel_mut{0, target_rt.shapes.raw8_shape, 1};
         FieldMapInline fm1 = target_rt.shapes.field_maps.insert(empty, target_rt.symbols.intern("m"), rel_mut);
         ShapeLayout dyn_sl{8, 8, fm1};
@@ -506,11 +506,11 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
             assert(threw);
         };
 
-        expect_intern_throws(ShapeLayout{8, 0, FieldMapArena::empty()}); // align == 0
-        expect_intern_throws(ShapeLayout{8, 3, FieldMapArena::empty()}); // align not power of 2
+        expect_intern_throws(ShapeLayout{8, 0, FieldMapInline{}}); // align == 0
+        expect_intern_throws(ShapeLayout{8, 3, FieldMapInline{}}); // align not power of 2
 
         FieldMapInline oob_fm = target_rt.shapes.field_maps.insert(
-            FieldMapArena::empty(), target_rt.symbols.intern("bad"),
+            FieldMapInline{}, target_rt.symbols.intern("bad"),
             PointerLayout{4, target_rt.shapes.raw8_shape, 0});
         expect_intern_throws(ShapeLayout{8, 8, oob_fm}); // offset 4 + size 8 > 8
     }

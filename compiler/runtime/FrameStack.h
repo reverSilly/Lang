@@ -35,10 +35,6 @@ struct FrameDesc {
     uint8_t* saved_sp = nullptr;
     std::variant<const ShapeLayout*, std::unique_ptr<DynamicFrame>> meta;
 
-    bool is_static() const noexcept {
-        return std::holds_alternative<const ShapeLayout*>(meta);
-    }
-
     DynamicFrame* dynamic() noexcept {
         auto* p = std::get_if<std::unique_ptr<DynamicFrame>>(&meta);
         return p ? p->get() : nullptr;
@@ -60,21 +56,22 @@ struct FrameDesc {
     bool bind(SymbolId sym, const PointerLayout& ptr);
     PointerLayout field(SymbolId sym) const noexcept;
     FieldEntry* find_direct_slot(uint64_t addr) noexcept;
-    const FieldEntry* find_direct_slot(uint64_t addr) const noexcept;
     void mark_slot_live(uint64_t addr);
     void touch(const PointerLayout& ptr);
     bool drop_direct(const PointerLayout& ptr);
-    PointerLayout close_into(
-        FrameDesc& dst_frame,
-        ShapeArena& shapes,
-        Utility::VirtualStack& scratch,
-        bool is_mut) const;
 
     void push_child_entry(uint64_t child_delta, uint64_t child_shape_addr);
     void pop_child_entry();
 
 private:
     DynamicFrame& require_dynamic(const char* op);
+    PointerLayout append_slot(
+        DynamicFrame& d,
+        uint8_t* mem,
+        uint64_t shape_addr,
+        const ShapeLayout* s,
+        SlotState state,
+        bool is_mut);
     PointerLayout entry_pointer(const FieldEntry& fe) const noexcept {
         return PointerLayout{frame_addr() + fe.offset(), fe.sub_shape_addr(), fe.mutability()};
     }
@@ -112,7 +109,6 @@ struct Coroutine {
     uint64_t self_handle = 0;
     uint64_t caller_handle = 0;
     CoroutineState state = CoroutineState::Suspended;
-    uint64_t proto_addr = 0;
     std::coroutine_handle<> resume_handle{};
     std::coroutine_handle<> root_handle{};
     std::vector<FrameDesc> frames;
@@ -163,6 +159,7 @@ private:
     static uint64_t encode(uint32_t idx, uint32_t gen) noexcept {
         return (static_cast<uint64_t>(gen) << 32) | static_cast<uint32_t>(idx);
     }
+    Slot* resolve_slot(uint64_t handle, uint32_t* out_idx = nullptr) const noexcept;
 
 public:
     Coroutine* create(

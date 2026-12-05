@@ -27,8 +27,6 @@ struct SyntaxNode {
     size_t end = 0;
     std::vector<SyntaxNodePtr> children;
 
-    size_t length() const noexcept { return end - begin; }
-
     std::string_view view(std::string_view input) const noexcept {
         return input.substr(begin, end - begin);
     }
@@ -76,11 +74,6 @@ struct LookaheadExpr {
     PegExprPtr body;
     bool positive = true; // true => &e, false => !e
 };
-struct FilterExpr {
-    PegExprPtr body;
-    std::function<bool(std::string_view, const std::vector<SyntaxNodePtr>&)> pred;
-};
-
 struct PegExpr {
     using Variant = std::variant<
         LitExpr,
@@ -93,8 +86,7 @@ struct PegExpr {
         SeqExpr,
         ChoiceExpr,
         RepeatExpr,
-        LookaheadExpr,
-        FilterExpr>;
+        LookaheadExpr>;
 
     Variant node;
 
@@ -115,11 +107,7 @@ PegExprPtr choice(std::vector<PegExprPtr> alts);
 PegExprPtr opt(PegExprPtr body);
 PegExprPtr zero_or_more(PegExprPtr body);
 PegExprPtr one_or_more(PegExprPtr body);
-PegExprPtr and_pred(PegExprPtr body);
 PegExprPtr not_pred(PegExprPtr body);
-PegExprPtr filter(
-    PegExprPtr body,
-    std::function<bool(std::string_view, const std::vector<SyntaxNodePtr>&)> pred);
 
 // -----------------------------------------------------------------------------
 // Runtime-Extensible Grammar Table
@@ -146,8 +134,9 @@ public:
     PegExprPtr ref(std::string_view name);
     PegExprPtr ref(RuleId id) const;
 
-    void prepend_choice(std::string_view name, PegExprPtr alt);
-    void append_choice(std::string_view name, PegExprPtr alt);
+    void add_choice(std::string_view name, PegExprPtr alt, bool prepend);
+    void prepend_choice(std::string_view name, PegExprPtr alt) { add_choice(name, std::move(alt), true); }
+    void append_choice(std::string_view name, PegExprPtr alt) { add_choice(name, std::move(alt), false); }
 
     template <typename Builder>
     RuleId wrap_rule(std::string_view target_name, std::string_view layer_name, Builder&& builder) {
@@ -174,7 +163,6 @@ public:
 
     const Rule& rule(RuleId id) const { return rules_.at(id); }
     std::optional<RuleId> find_rule(std::string_view name) const;
-    size_t rule_count() const noexcept { return rules_.size(); }
 };
 
 // -----------------------------------------------------------------------------
@@ -224,15 +212,9 @@ public:
 
         size_t size() const noexcept { return node.children.size(); }
         std::string_view view() const noexcept { return node.view(input); }
-        RuleId rule_id() const noexcept { return node.rule_id; }
-        std::string_view rule_name() const { return grammar.rule(node.rule_id).name; }
         SourceLocation location() const noexcept { return compute_location(input, node.begin); }
 
         const SyntaxNode& child_node(size_t idx) const { return *node.children.at(idx); }
-        RuleId child_rule_id(size_t idx) const { return node.children.at(idx)->rule_id; }
-        std::string_view child_rule_name(size_t idx) const {
-            return grammar.rule(node.children.at(idx)->rule_id).name;
-        }
         std::string_view child_view(size_t idx) const {
             return node.children.at(idx)->view(input);
         }
@@ -253,10 +235,6 @@ public:
             handlers_.resize(static_cast<size_t>(id) + 1);
         }
         handlers_[id] = std::move(cb);
-    }
-
-    void on(Grammar& grammar, std::string_view rule_name, Callback cb) {
-        on(grammar.ensure_rule(rule_name), std::move(cb));
     }
 
     R evaluate(const Grammar& grammar, std::string_view input, const SyntaxNode& node, Args... args) const {

@@ -46,42 +46,69 @@ struct FrontendArena {
     }
 };
 
-AstArena* load_ast_arena(Evaluator& ev) {
-    uint64_t raw = ev.rt.as<uint64_t>(read_field(ev, "arena"));
-    if (raw == 0) {
-        throw std::runtime_error("capabilities.ast: null arena handle");
-    }
-    return reinterpret_cast<AstArena*>(raw);
+template <typename T>
+T* load_handle_ptr(uint64_t raw, const char* err_msg) {
+    if (raw == 0) throw std::runtime_error(err_msg);
+    return reinterpret_cast<T*>(raw);
 }
 
-Ast::ExprPtr load_ast_node(uint64_t handle) {
-    if (handle == 0) {
-        throw std::runtime_error("capabilities.ast: null AST handle");
-    }
-    return *reinterpret_cast<const Ast::ExprPtr*>(handle);
+AstArena* load_ast_arena(const StructView& args) {
+    return load_handle_ptr<AstArena>(args.u64("arena"), "capabilities.ast: null arena handle");
+}
+Ast::ExprPtr load_ast_node(uint64_t h) {
+    return *load_handle_ptr<const Ast::ExprPtr>(h, "capabilities.ast: null AST handle");
+}
+FrontendArena* load_frontend_arena(const StructView& args) {
+    return load_handle_ptr<FrontendArena>(args.u64("fe"), "capabilities.syntax: null frontend handle");
+}
+Peg::PegExprPtr load_peg_node(uint64_t h) {
+    return *load_handle_ptr<const Peg::PegExprPtr>(h, "capabilities.syntax: null PEG handle");
+}
+const Peg::Evaluator<Ast::ExprPtr>::Context* load_cst_ctx(const StructView& args) {
+    return load_handle_ptr<const Peg::Evaluator<Ast::ExprPtr>::Context>(
+        args.u64("node"), "capabilities.syntax: null CST node handle");
 }
 
-FrontendArena* load_frontend_arena(Evaluator& ev) {
-    uint64_t raw = ev.rt.as<uint64_t>(read_field(ev, "fe"));
-    if (raw == 0) {
-        throw std::runtime_error("capabilities.syntax: null frontend handle");
-    }
-    return reinterpret_cast<FrontendArena*>(raw);
+template <typename T>
+std::vector<T> read_positional_handles(Evaluator& ev, const char* null_err) {
+    auto pos = read_positional(ev);
+    std::vector<T> out;
+    out.reserve(pos.size());
+    for (const auto& v : pos) out.push_back(*load_handle_ptr<const T>(ev.rt.as<uint64_t>(v), null_err));
+    return out;
 }
 
-Peg::PegExprPtr load_peg_node(uint64_t handle) {
-    if (handle == 0) {
-        throw std::runtime_error("capabilities.syntax: null PEG handle");
-    }
-    return *reinterpret_cast<const Peg::PegExprPtr*>(handle);
+void read_stack_options(const StructView& opts, const char* ctx, uint64_t& frame_bytes, uint64_t& scratch_bytes) {
+    auto read_pos_u64 = [&](std::string_view fname, uint64_t& dst) {
+        if (opts.try_field_ptr(fname)) {
+            dst = opts.u64(fname);
+            if (dst == 0) throw std::runtime_error(std::string(ctx) + ": options." + std::string(fname) + " must be > 0");
+        }
+    };
+    read_pos_u64("frame_bytes", frame_bytes);
+    read_pos_u64("scratch_bytes", scratch_bytes);
 }
 
-const Peg::Evaluator<Ast::ExprPtr>::Context* load_cst_ctx(Evaluator& ev) {
-    uint64_t raw = ev.rt.as<uint64_t>(read_field(ev, "node"));
-    if (raw == 0) {
-        throw std::runtime_error("capabilities.syntax: null CST node handle");
-    }
-    return reinterpret_cast<const Peg::Evaluator<Ast::ExprPtr>::Context*>(raw);
+Runtime::Value build_emit_artifact(
+    Runtime::RuntimeContext& rt, std::string_view kind, std::string_view format,
+    std::string_view arch, std::string_view os, std::string_view abi,
+    std::string_view entry, std::span<const uint8_t> bytes) {
+    uint64_t bytes_sh = rt.shapes.intern_leaf(bytes.size(), 1);
+    Runtime::Value bytes_view{bytes_sh, bytes.empty() ? nullptr : const_cast<uint8_t*>(bytes.data())};
+    return build_struct(rt, {
+        {"kind",   make_sym(rt, kind)},
+        {"format", make_sym(rt, format)},
+        {"target", build_struct(rt, {
+            {"arch", make_sym(rt, arch)},
+            {"os",   make_sym(rt, os)},
+            {"abi",  make_sym(rt, abi)},
+        })},
+        {"meta",   build_struct(rt, {
+            {"entry",     make_sym(rt, entry)},
+            {"link_libs", rt.make_unit()},
+        })},
+        {"bytes",  bytes_view},
+    });
 }
 
 uint64_t static_any_peg_handle() {
@@ -103,72 +130,53 @@ Runtime::Value build_ast_module(Runtime::RuntimeContext& rt) {
             return ev.rt.make_handle(reinterpret_cast<uint64_t>(arena));
         })},
         {"destroy_arena", native_proto(rt, "capabilities.ast.destroy_arena", [](Evaluator& ev) {
-            uint64_t raw = ev.rt.as<uint64_t>(read_field(ev, "arena"));
-            delete reinterpret_cast<AstArena*>(raw);
+            delete reinterpret_cast<AstArena*>(frame_view(ev, "capabilities.ast.destroy_arena").u64("arena"));
             return ev.rt.make_unit();
         })},
         {"word", native_proto(rt, "capabilities.ast.word", [](Evaluator& ev) {
-            AstArena* arena = load_ast_arena(ev);
-            auto sym = ev.rt.as<Runtime::SymbolId>(read_field(ev, "sym"));
-            return ev.rt.make_handle(arena->alloc(Ast::make_symbol_expr(std::string(ev.rt.symbols.name(sym)))));
+            auto a = frame_view(ev, "capabilities.ast.word");
+            return ev.rt.make_handle(load_ast_arena(a)->alloc(Ast::make_symbol_expr(std::string(a.symbol_name("sym")))));
         })},
         {"builtin", native_proto(rt, "capabilities.ast.builtin", [](Evaluator& ev) {
-            AstArena* arena = load_ast_arena(ev);
-            auto kind_sym = ev.rt.as<Runtime::SymbolId>(read_field(ev, "kind"));
-            std::string_view name = ev.rt.symbols.name(kind_sym);
+            auto a = frame_view(ev, "capabilities.ast.builtin");
+            std::string_view name = a.symbol_name("kind");
             const auto& tbl = Parser::builtin_table();
             auto it = tbl.find(name);
-            if (it == tbl.end()) {
-                throw std::runtime_error("capabilities.ast.builtin: unknown builtin '" + std::string(name) + "'");
-            }
-            auto pos_vals = read_positional(ev);
-            if (!it->second.accepts_arity(pos_vals.size())) {
+            if (it == tbl.end()) throw std::runtime_error("capabilities.ast.builtin: unknown builtin '" + std::string(name) + "'");
+            auto args = read_positional_handles<Ast::ExprPtr>(ev, "capabilities.ast: null AST handle");
+            if (!it->second.accepts_arity(args.size())) {
                 throw std::runtime_error("capabilities.ast.builtin: arity mismatch for '" + std::string(name) + "'");
             }
-            std::vector<Ast::ExprPtr> args;
-            args.reserve(pos_vals.size());
-            for (const auto& v : pos_vals) args.push_back(load_ast_node(ev.rt.as<uint64_t>(v)));
-            return ev.rt.make_handle(arena->alloc(Ast::make_expr<Ast::BuiltinExpr>(it->second.kind, std::move(args))));
+            return ev.rt.make_handle(load_ast_arena(a)->alloc(Ast::make_expr<Ast::BuiltinExpr>(it->second.kind, std::move(args))));
         })},
         {"seq", native_proto(rt, "capabilities.ast.seq", [](Evaluator& ev) {
-            AstArena* arena = load_ast_arena(ev);
-            auto pos_vals = read_positional(ev);
-            if (pos_vals.empty()) throw std::runtime_error("capabilities.ast.seq: sequence must be non-empty");
-            std::vector<Ast::ExprPtr> items;
-            items.reserve(pos_vals.size());
-            for (const auto& v : pos_vals) items.push_back(load_ast_node(ev.rt.as<uint64_t>(v)));
-            return ev.rt.make_handle(arena->alloc(Ast::make_expr<Ast::SequenceExpr>(std::move(items))));
+            auto a = frame_view(ev, "capabilities.ast.seq");
+            auto items = read_positional_handles<Ast::ExprPtr>(ev, "capabilities.ast: null AST handle");
+            if (items.empty()) throw std::runtime_error("capabilities.ast.seq: sequence must be non-empty");
+            return ev.rt.make_handle(load_ast_arena(a)->alloc(Ast::make_expr<Ast::SequenceExpr>(std::move(items))));
         })},
         {"value", native_proto(rt, "capabilities.ast.value", [](Evaluator& ev) {
-            AstArena* arena = load_ast_arena(ev);
-            return ev.rt.make_handle(arena->alloc(Ast::make_expr<Ast::ValueExpr>(reify_ast_value(ev.rt, read_field(ev, "val")))));
+            auto a = frame_view(ev, "capabilities.ast.value");
+            return ev.rt.make_handle(load_ast_arena(a)->alloc(Ast::make_expr<Ast::ValueExpr>(reify_ast_value(ev.rt, a.value("val")))));
         })},
         {"proto", native_proto(rt, "capabilities.ast.proto", [](Evaluator& ev) {
-            AstArena* arena = load_ast_arena(ev);
-            Ast::ExprPtr expr = load_ast_node(ev.rt.as<uint64_t>(read_field(ev, "ast")));
-            return ev.rt.make_handle(
-                arena->alloc(Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(expr)}))));
+            auto a = frame_view(ev, "capabilities.ast.proto");
+            Ast::ExprPtr expr = load_ast_node(a.u64("ast"));
+            return ev.rt.make_handle(load_ast_arena(a)->alloc(Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(expr)}))));
         })},
         {"to_proto", native_proto(rt, "capabilities.ast.to_proto", [](Evaluator& ev) {
-            Ast::ExprPtr expr = load_ast_node(ev.rt.as<uint64_t>(read_field(ev, "ast")));
-            return ev.rt.make_proto(ev.rt.prototypes.create_ast(std::move(expr)));
+            return ev.rt.make_proto(ev.rt.prototypes.create_ast(load_ast_node(frame_view(ev, "capabilities.ast.to_proto").u64("ast"))));
         })},
         {"to_text", native_proto(rt, "capabilities.ast.to_text", [](Evaluator& ev) {
-            Ast::ExprPtr expr = load_ast_node(ev.rt.as<uint64_t>(read_field(ev, "ast")));
-            std::string text = Ast::to_text(expr);
-            return ev.rt.make_raw_bytes(text);
+            return ev.rt.make_raw_bytes(Ast::to_text(load_ast_node(frame_view(ev, "capabilities.ast.to_text").u64("ast"))));
         })},
         {"serialize", native_proto(rt, "capabilities.ast.serialize", [](Evaluator& ev) {
-            Ast::ExprPtr expr = load_ast_node(ev.rt.as<uint64_t>(read_field(ev, "ast")));
-            std::vector<uint8_t> bytes = Ast::serialize(expr);
-            return ev.rt.make_raw_bytes(
-                std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+            std::vector<uint8_t> bytes = Ast::serialize(load_ast_node(frame_view(ev, "capabilities.ast.serialize").u64("ast")));
+            return ev.rt.make_raw_bytes(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
         })},
         {"deserialize", native_proto(rt, "capabilities.ast.deserialize", [](Evaluator& ev) {
-            AstArena* arena = load_ast_arena(ev);
-            std::vector<uint8_t> bytes = read_raw_bytes(ev, "bytes");
-            Ast::ExprPtr expr = Ast::deserialize(bytes);
-            return ev.rt.make_handle(arena->alloc(std::move(expr)));
+            auto a = frame_view(ev, "capabilities.ast.deserialize");
+            return ev.rt.make_handle(load_ast_arena(a)->alloc(Ast::deserialize(a.raw_bytes("bytes"))));
         })},
     });
 }
@@ -180,70 +188,55 @@ Runtime::Value build_syntax_module(Runtime::RuntimeContext& rt) {
             return ev.rt.make_handle(reinterpret_cast<uint64_t>(fe));
         })},
         {"destroy_frontend", native_proto(rt, "capabilities.syntax.destroy_frontend", [](Evaluator& ev) {
-            uint64_t raw = ev.rt.as<uint64_t>(read_field(ev, "fe"));
-            delete reinterpret_cast<FrontendArena*>(raw);
+            delete reinterpret_cast<FrontendArena*>(frame_view(ev, "capabilities.syntax.destroy_frontend").u64("fe"));
             return ev.rt.make_unit();
         })},
         {"lit", native_proto(rt, "capabilities.syntax.lit", [](Evaluator& ev) {
-            FrontendArena* fe = load_frontend_arena(ev);
-            auto sym = ev.rt.as<Runtime::SymbolId>(read_field(ev, "sym"));
-            return ev.rt.make_handle(fe->alloc_peg(Peg::lit(std::string(ev.rt.symbols.name(sym)))));
+            auto a = frame_view(ev, "capabilities.syntax.lit");
+            return ev.rt.make_handle(load_frontend_arena(a)->alloc_peg(Peg::lit(std::string(a.symbol_name("sym")))));
         })},
         {"range", native_proto(rt, "capabilities.syntax.range", [](Evaluator& ev) {
-            FrontendArena* fe = load_frontend_arena(ev);
-            return ev.rt.make_handle(
-                fe->alloc_peg(Peg::range(ev.rt.as<uint8_t>(read_field(ev, "lo")), ev.rt.as<uint8_t>(read_field(ev, "hi")))));
+            auto a = frame_view(ev, "capabilities.syntax.range");
+            return ev.rt.make_handle(load_frontend_arena(a)->alloc_peg(Peg::range(a.u8("lo"), a.u8("hi"))));
         })},
         {"ref", native_proto(rt, "capabilities.syntax.ref", [](Evaluator& ev) {
-            FrontendArena* fe = load_frontend_arena(ev);
-            auto sym = ev.rt.as<Runtime::SymbolId>(read_field(ev, "name"));
-            return ev.rt.make_handle(fe->alloc_peg(fe->frontend.grammar.ref(ev.rt.symbols.name(sym))));
+            auto a = frame_view(ev, "capabilities.syntax.ref");
+            FrontendArena* fe = load_frontend_arena(a);
+            return ev.rt.make_handle(fe->alloc_peg(fe->frontend.grammar.ref(a.symbol_name("name"))));
         })},
         {"any", rt.make_handle(static_any_peg_handle())},
         {"eof", rt.make_handle(static_eof_peg_handle())},
         {"seq", native_proto(rt, "capabilities.syntax.seq", [](Evaluator& ev) {
-            FrontendArena* fe = load_frontend_arena(ev);
-            auto pos_vals = read_positional(ev);
-            std::vector<Peg::PegExprPtr> items;
-            items.reserve(pos_vals.size());
-            for (const auto& v : pos_vals) items.push_back(load_peg_node(ev.rt.as<uint64_t>(v)));
-            return ev.rt.make_handle(fe->alloc_peg(Peg::seq(std::move(items))));
+            auto a = frame_view(ev, "capabilities.syntax.seq");
+            auto items = read_positional_handles<Peg::PegExprPtr>(ev, "capabilities.syntax: null PEG handle");
+            return ev.rt.make_handle(load_frontend_arena(a)->alloc_peg(Peg::seq(std::move(items))));
         })},
         {"choice", native_proto(rt, "capabilities.syntax.choice", [](Evaluator& ev) {
-            FrontendArena* fe = load_frontend_arena(ev);
-            auto pos_vals = read_positional(ev);
-            std::vector<Peg::PegExprPtr> alts;
-            alts.reserve(pos_vals.size());
-            for (const auto& v : pos_vals) alts.push_back(load_peg_node(ev.rt.as<uint64_t>(v)));
-            return ev.rt.make_handle(fe->alloc_peg(Peg::choice(std::move(alts))));
+            auto a = frame_view(ev, "capabilities.syntax.choice");
+            auto alts = read_positional_handles<Peg::PegExprPtr>(ev, "capabilities.syntax: null PEG handle");
+            return ev.rt.make_handle(load_frontend_arena(a)->alloc_peg(Peg::choice(std::move(alts))));
         })},
         {"repeat", native_proto(rt, "capabilities.syntax.repeat", [](Evaluator& ev) {
-            FrontendArena* fe = load_frontend_arena(ev);
-            auto body = load_peg_node(ev.rt.as<uint64_t>(read_field(ev, "body")));
-            auto mn = ev.rt.as<uint64_t>(read_field(ev, "min"));
-            auto mx = ev.rt.as<uint64_t>(read_field(ev, "max"));
-            return ev.rt.make_handle(fe->alloc_peg(std::make_shared<Peg::PegExpr>(Peg::RepeatExpr{body, mn, mx})));
+            auto a = frame_view(ev, "capabilities.syntax.repeat");
+            return ev.rt.make_handle(load_frontend_arena(a)->alloc_peg(
+                std::make_shared<Peg::PegExpr>(Peg::RepeatExpr{load_peg_node(a.u64("body")), a.u64("min"), a.u64("max")})));
         })},
         {"lookahead", native_proto(rt, "capabilities.syntax.lookahead", [](Evaluator& ev) {
-            FrontendArena* fe = load_frontend_arena(ev);
-            auto body = load_peg_node(ev.rt.as<uint64_t>(read_field(ev, "body")));
-            bool positive = ev.rt.as<uint8_t>(read_field(ev, "positive")) != 0;
-            return ev.rt.make_handle(fe->alloc_peg(std::make_shared<Peg::PegExpr>(Peg::LookaheadExpr{body, positive})));
+            auto a = frame_view(ev, "capabilities.syntax.lookahead");
+            return ev.rt.make_handle(load_frontend_arena(a)->alloc_peg(
+                std::make_shared<Peg::PegExpr>(Peg::LookaheadExpr{load_peg_node(a.u64("body")), a.flag("positive")})));
         })},
         {"get_rule", native_proto(rt, "capabilities.syntax.get_rule", [](Evaluator& ev) {
-            FrontendArena* fe = load_frontend_arena(ev);
-            auto sym = ev.rt.as<Runtime::SymbolId>(read_field(ev, "name"));
-            Peg::PegExprPtr expr = fe->frontend.grammar.get_expr(ev.rt.symbols.name(sym));
+            auto a = frame_view(ev, "capabilities.syntax.get_rule");
+            FrontendArena* fe = load_frontend_arena(a);
+            Peg::PegExprPtr expr = fe->frontend.grammar.get_expr(a.symbol_name("name"));
             return ev.rt.make_handle(expr ? fe->alloc_peg(std::move(expr)) : 0ULL);
         })},
         {"set_rule", native_proto(rt, "capabilities.syntax.set_rule", [](Evaluator& ev) {
-            FrontendArena* fe = load_frontend_arena(ev);
-            auto sym = ev.rt.as<Runtime::SymbolId>(read_field(ev, "name"));
-            auto expr = load_peg_node(ev.rt.as<uint64_t>(read_field(ev, "expr")));
-            bool hidden = ev.rt.as<uint8_t>(read_field(ev, "hidden")) != 0;
-            uint64_t handler_proto = ev.rt.as<uint64_t>(read_field(ev, "handler"));
-
-            Peg::RuleId id = fe->frontend.grammar.define(ev.rt.symbols.name(sym), std::move(expr), hidden);
+            auto a = frame_view(ev, "capabilities.syntax.set_rule");
+            FrontendArena* fe = load_frontend_arena(a);
+            uint64_t handler_proto = a.u64("handler");
+            Peg::RuleId id = fe->frontend.grammar.define(a.symbol_name("name"), load_peg_node(a.u64("expr")), a.flag("hidden"));
             if (handler_proto != 0) {
                 Evaluator* ev_ptr = &ev;
                 fe->frontend.evaluator.on(id, [fe, ev_ptr, handler_proto](const auto& ctx) -> Ast::ExprPtr {
@@ -283,10 +276,11 @@ Runtime::Value build_syntax_module(Runtime::RuntimeContext& rt) {
             return ev.rt.make_unit();
         })},
         {"parse", native_proto(rt, "capabilities.syntax.parse", [](Evaluator& ev) {
-            FrontendArena* fe = load_frontend_arena(ev);
-            AstArena* arena = load_ast_arena(ev);
-            auto raw = read_raw_bytes(ev, "src");
-            std::string_view source(reinterpret_cast<const char*>(raw.data()), raw.size());
+            auto a = frame_view(ev, "capabilities.syntax.parse");
+            FrontendArena* fe = load_frontend_arena(a);
+            AstArena* arena = load_ast_arena(a);
+            std::string raw = a.string_bytes("src");
+            std::string_view source(raw);
 
             const bool prof = Runtime::Profiler::enabled();
             const auto t0 = prof ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -310,27 +304,21 @@ Runtime::Value build_syntax_module(Runtime::RuntimeContext& rt) {
             return ev.rt.make_handle(arena->alloc(std::move(root)));
         })},
         {"cst_child_count", native_proto(rt, "capabilities.syntax.cst_child_count", [](Evaluator& ev) {
-            const auto* ctx = load_cst_ctx(ev);
-            return ev.rt.push<uint64_t>(ev.rt.shapes.raw8_shape, ctx->size());
+            return ev.rt.push<uint64_t>(ev.rt.shapes.raw8_shape, load_cst_ctx(frame_view(ev, "capabilities.syntax"))->size());
         })},
         {"cst_view_sym", native_proto(rt, "capabilities.syntax.cst_view_sym", [](Evaluator& ev) {
-            const auto* ctx = load_cst_ctx(ev);
-            return ev.rt.make_symbol(ev.rt.symbols.intern(ctx->view()));
+            return ev.rt.make_symbol(ev.rt.symbols.intern(load_cst_ctx(frame_view(ev, "capabilities.syntax"))->view()));
         })},
         {"cst_view_bytes", native_proto(rt, "capabilities.syntax.cst_view_bytes", [](Evaluator& ev) {
-            const auto* ctx = load_cst_ctx(ev);
-            return ev.rt.make_raw_bytes(ctx->view());
+            return ev.rt.make_raw_bytes(load_cst_ctx(frame_view(ev, "capabilities.syntax"))->view());
         })},
         {"cst_child_view_sym", native_proto(rt, "capabilities.syntax.cst_child_view_sym", [](Evaluator& ev) {
-            const auto* ctx = load_cst_ctx(ev);
-            auto idx = ev.rt.as<uint64_t>(read_field(ev, "index"));
-            return ev.rt.make_symbol(ev.rt.symbols.intern(ctx->child_view(idx)));
+            auto a = frame_view(ev, "capabilities.syntax.cst_child_view_sym");
+            return ev.rt.make_symbol(ev.rt.symbols.intern(load_cst_ctx(a)->child_view(a.u64("index"))));
         })},
         {"cst_eval_child", native_proto(rt, "capabilities.syntax.cst_eval_child", [](Evaluator& ev) {
-            const auto* ctx = load_cst_ctx(ev);
-            AstArena* arena = load_ast_arena(ev);
-            auto idx = ev.rt.as<uint64_t>(read_field(ev, "index"));
-            return ev.rt.make_handle(arena->alloc(ctx->evaluate_child(idx)));
+            auto a = frame_view(ev, "capabilities.syntax.cst_eval_child");
+            return ev.rt.make_handle(load_ast_arena(a)->alloc(load_cst_ctx(a)->evaluate_child(a.u64("index"))));
         })},
     });
 }
@@ -386,18 +374,7 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
             uint64_t frame_bytes = Utility::VirtualStack::kDefaultReserveBytes;
             uint64_t scratch_bytes = Utility::VirtualStack::kDefaultReserveBytes;
             if (auto opts = args.try_struct("options")) {
-                if (opts->try_field_ptr("frame_bytes")) {
-                    frame_bytes = opts->u64("frame_bytes");
-                    if (frame_bytes == 0) {
-                        throw std::runtime_error("capabilities.backends.interpreter.run: options.frame_bytes must be > 0");
-                    }
-                }
-                if (opts->try_field_ptr("scratch_bytes")) {
-                    scratch_bytes = opts->u64("scratch_bytes");
-                    if (scratch_bytes == 0) {
-                        throw std::runtime_error("capabilities.backends.interpreter.run: options.scratch_bytes must be > 0");
-                    }
-                }
+                read_stack_options(*opts, "capabilities.backends.interpreter.run", frame_bytes, scratch_bytes);
             }
             Runtime::RuntimeContext target_rt(static_cast<size_t>(frame_bytes), static_cast<size_t>(scratch_bytes));
             Evaluator target_ev(target_rt);
@@ -434,18 +411,7 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
                     check_target("os", host_os_name());
                     check_target("abi", host_abi_name());
                 }
-                if (opts->try_field_ptr("frame_bytes")) {
-                    frame_bytes = opts->u64("frame_bytes");
-                    if (frame_bytes == 0) {
-                        throw std::runtime_error("capabilities.backends.interpreter.emit: options.frame_bytes must be > 0");
-                    }
-                }
-                if (opts->try_field_ptr("scratch_bytes")) {
-                    scratch_bytes = opts->u64("scratch_bytes");
-                    if (scratch_bytes == 0) {
-                        throw std::runtime_error("capabilities.backends.interpreter.emit: options.scratch_bytes must be > 0");
-                    }
-                }
+                read_stack_options(*opts, "capabilities.backends.interpreter.emit", frame_bytes, scratch_bytes);
             }
 
             std::span<const uint8_t> stub = embedded_lang_stub();
@@ -463,22 +429,9 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
             out.insert(out.end(), payload.begin(), payload.end());
             out.insert(out.end(), trailer.begin(), trailer.end());
 
-            uint64_t bytes_sh = ev.rt.shapes.intern_leaf(out.size(), 1);
-            Runtime::Value bytes_view{bytes_sh, out.empty() ? nullptr : out.data()};
-            return build_struct(ev.rt, {
-                {"kind",   make_sym(ev.rt, "executable")},
-                {"format", make_sym(ev.rt, "lang_pack")},
-                {"target", build_struct(ev.rt, {
-                    {"arch", make_sym(ev.rt, host_arch_name())},
-                    {"os",   make_sym(ev.rt, host_os_name())},
-                    {"abi",  make_sym(ev.rt, host_abi_name())},
-                })},
-                {"meta",   build_struct(ev.rt, {
-                    {"entry",     make_sym(ev.rt, "main")},
-                    {"link_libs", ev.rt.make_unit()},
-                })},
-                {"bytes",  bytes_view},
-            });
+            return build_emit_artifact(
+                ev.rt, "executable", "lang_pack",
+                host_arch_name(), host_os_name(), host_abi_name(), "main", out);
         })},
     });
 
@@ -524,38 +477,13 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
                     if (opts->try_field_ptr("inline_max_nodes")) {
                         emit_opts.inline_opts.max_body_nodes = static_cast<size_t>(opts->u64("inline_max_nodes"));
                     }
-                    if (opts->try_field_ptr("frame_bytes")) {
-                        emit_opts.frame_bytes = opts->u64("frame_bytes");
-                        if (emit_opts.frame_bytes == 0) {
-                            throw std::runtime_error("capabilities.backends.llvm.emit: options.frame_bytes must be > 0");
-                        }
-                    }
-                    if (opts->try_field_ptr("scratch_bytes")) {
-                        emit_opts.scratch_bytes = opts->u64("scratch_bytes");
-                        if (emit_opts.scratch_bytes == 0) {
-                            throw std::runtime_error("capabilities.backends.llvm.emit: options.scratch_bytes must be > 0");
-                        }
-                    }
+                    read_stack_options(*opts, "capabilities.backends.llvm.emit", emit_opts.frame_bytes, emit_opts.scratch_bytes);
                 }
 
                 Backend::LlvmEmitResult res = Backend::emit_llvm(expr, emit_opts);
-                std::string_view kind_name = (res.kind == Backend::LlvmEmitKind::Ir) ? "ir" : "object";
-                uint64_t bytes_sh = ev.rt.shapes.intern_leaf(res.bytes.size(), 1);
-                Runtime::Value bytes_view{bytes_sh, res.bytes.empty() ? nullptr : res.bytes.data()};
-                return build_struct(ev.rt, {
-                    {"kind",   make_sym(ev.rt, kind_name)},
-                    {"format", make_sym(ev.rt, res.format)},
-                    {"target", build_struct(ev.rt, {
-                        {"arch", make_sym(ev.rt, res.arch)},
-                        {"os",   make_sym(ev.rt, res.os)},
-                        {"abi",  make_sym(ev.rt, res.abi)},
-                    })},
-                    {"meta",   build_struct(ev.rt, {
-                        {"entry",     make_sym(ev.rt, "lang_user_main")},
-                        {"link_libs", ev.rt.make_unit()},
-                    })},
-                    {"bytes",  bytes_view},
-                });
+                return build_emit_artifact(
+                    ev.rt, (res.kind == Backend::LlvmEmitKind::Ir) ? "ir" : "object", res.format,
+                    res.arch, res.os, res.abi, "lang_user_main", res.bytes);
             })},
         });
         backend_fields.emplace_back("llvm", std::move(llvm_mod));

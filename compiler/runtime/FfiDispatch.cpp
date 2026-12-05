@@ -40,11 +40,16 @@ struct CifKey {
     bool operator==(const CifKey&) const noexcept = default;
 };
 
+template <typename T>
+void hash_combine(size_t& h, const T& v) noexcept {
+    h ^= std::hash<T>{}(v) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+}
+
 struct CifKeyHash {
     size_t operator()(const CifKey& k) const noexcept {
         size_t h = std::hash<uint64_t>{}(k.args_addr);
-        h ^= std::hash<uint64_t>{}(k.ret_addr) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-        h ^= std::hash<uint32_t>{}(k.cc) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        hash_combine(h, k.ret_addr);
+        hash_combine(h, k.cc);
         return h;
     }
 };
@@ -58,7 +63,7 @@ struct SymKey {
 struct SymKeyHash {
     size_t operator()(const SymKey& k) const noexcept {
         size_t h = std::hash<std::string>{}(k.lib_name);
-        h ^= std::hash<std::string>{}(k.sym_name) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        hash_combine(h, k.sym_name);
         return h;
     }
 };
@@ -88,12 +93,10 @@ ffi_type* map_shape_to_ffi_type(
     }
 
     // Float ABI tags (__f32_tag / __f64_tag) disambiguate XMM/VFP vs GPR register classes.
-    if (s->size == 4 && has_zero_byte_tag(s, syms.intern("__f32_tag"))) {
-        return &ffi_type_float;
-    }
-    if (s->size == 8 && has_zero_byte_tag(s, syms.intern("__f64_tag"))) {
-        return &ffi_type_double;
-    }
+    constexpr SymbolId kF32Tag = Utility::hash_symbol("__f32_tag");
+    constexpr SymbolId kF64Tag = Utility::hash_symbol("__f64_tag");
+    if (s->size == 4 && has_zero_byte_tag(s, kF32Tag)) return &ffi_type_float;
+    if (s->size == 8 && has_zero_byte_tag(s, kF64Tag)) return &ffi_type_double;
 
     if (s->is_leaf()) {
         switch (s->size) {

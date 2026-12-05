@@ -5,6 +5,19 @@
 
 namespace reverSilly::Lang::Runtime {
 
+namespace {
+void populate_buckets(const FieldEntry* entries, uint32_t n, uint32_t* buckets, uint32_t mask) noexcept {
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!entries[i].is_bound()) continue;
+        uint32_t slot = hash_symbol_id(entries[i].sym) & mask;
+        while (buckets[slot] != FieldMapInline::kEmptyBucket) {
+            slot = (slot + 1) & mask;
+        }
+        buckets[slot] = i;
+    }
+}
+} // namespace
+
 const FieldEntry& FieldMapInline::at(uint32_t idx) const {
     if (idx >= count) {
         throw std::out_of_range("FieldMapInline::at: index out of range");
@@ -21,45 +34,24 @@ uint32_t FieldMapInline::next_pow2(uint32_t n) noexcept {
 FieldMapInline FieldMapInline::build_view(const std::vector<FieldEntry>& entries, std::vector<uint32_t>& buckets_buf) {
     FieldMapInline out{};
     buckets_buf.clear();
-    if (entries.empty()) {
-        return out;
-    }
-    uint32_t n = static_cast<uint32_t>(entries.size());
+    if (entries.empty()) return out;
+    const uint32_t n = static_cast<uint32_t>(entries.size());
     out.entries_ptr = reinterpret_cast<uint64_t>(entries.data());
     out.count = n;
-
     if (n > kLinearThreshold) {
-        uint32_t cap = next_pow2(n * 2);
-        uint32_t mask = cap - 1;
+        const uint32_t cap = next_pow2(n * 2);
+        const uint32_t mask = cap - 1;
         buckets_buf.assign(cap, kEmptyBucket);
-        for (uint32_t i = 0; i < n; ++i) {
-            if (!entries[i].is_bound()) continue;
-            uint32_t slot = hash_symbol_id(entries[i].sym) & mask;
-            while (buckets_buf[slot] != kEmptyBucket) {
-                slot = (slot + 1) & mask;
-            }
-            buckets_buf[slot] = i;
-        }
+        populate_buckets(entries.data(), n, buckets_buf.data(), mask);
         out.bucket_mask = mask;
         out.buckets_ptr = reinterpret_cast<uint64_t>(buckets_buf.data());
     }
     return out;
 }
 
-PointerLayout FieldMapArena::get(const FieldMapInline& m, SymbolId sym) noexcept {
-    const FieldEntry* fe = m.find(sym);
-    return fe ? fe->rel_ptr : PointerLayout{};
-}
-
-FieldEntry FieldMapArena::at(const FieldMapInline& m, uint32_t idx) {
-    return m.at(idx);
-}
-
 FieldMapInline FieldMapArena::build(const std::vector<FieldEntry>& entries) {
-    if (entries.empty()) {
-        return FieldMapInline{};
-    }
-    uint32_t n = static_cast<uint32_t>(entries.size());
+    if (entries.empty()) return FieldMapInline{};
+    const uint32_t n = static_cast<uint32_t>(entries.size());
     Storage st;
     st.entries = std::make_unique<FieldEntry[]>(n);
     std::copy(entries.begin(), entries.end(), st.entries.get());
@@ -67,25 +59,15 @@ FieldMapInline FieldMapArena::build(const std::vector<FieldEntry>& entries) {
     FieldMapInline out;
     out.entries_ptr = reinterpret_cast<uint64_t>(st.entries.get());
     out.count = n;
-
     if (n > FieldMapInline::kLinearThreshold) {
-        uint32_t cap = FieldMapInline::next_pow2(n * 2);
-        uint32_t mask = cap - 1;
+        const uint32_t cap = FieldMapInline::next_pow2(n * 2);
+        const uint32_t mask = cap - 1;
         st.buckets = std::make_unique<uint32_t[]>(cap);
         std::fill_n(st.buckets.get(), cap, FieldMapInline::kEmptyBucket);
-
-        for (uint32_t i = 0; i < n; ++i) {
-            if (!entries[i].is_bound()) continue;
-            uint32_t slot = hash_symbol_id(entries[i].sym) & mask;
-            while (st.buckets[slot] != FieldMapInline::kEmptyBucket) {
-                slot = (slot + 1) & mask;
-            }
-            st.buckets[slot] = i;
-        }
+        populate_buckets(entries.data(), n, st.buckets.get(), mask);
         out.bucket_mask = mask;
         out.buckets_ptr = reinterpret_cast<uint64_t>(st.buckets.get());
     }
-
     blocks_.push_back(std::move(st));
     return out;
 }

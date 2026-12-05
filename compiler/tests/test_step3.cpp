@@ -221,7 +221,7 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
     assert(rt.symbols.name(rt.as<SymbolId>(rt.deref(p_secret))) == "root_val");
 
     // Descend into active child frame (slot 1: sym == 0, Live, sub_shape->size == 0) -> compute top_frame!
-    FieldEntry child_fe = FieldMapArena::at(root_shape->fields, 1);
+    FieldEntry child_fe = root_shape->fields.at(1);
     assert(child_fe.sym == 0 && child_fe.slot_state() == SlotState::Live);
     PointerLayout child_fp{root_fp.addr + child_fe.offset(), child_fe.sub_shape_addr(), child_fe.mutability()};
     const auto* child_shape = reinterpret_cast<const ShapeLayout*>(child_fp.shape_ptr);

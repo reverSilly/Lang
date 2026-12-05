@@ -45,15 +45,31 @@ std::string float_bin_bc_name(Ast::FloatBinKind k, uint8_t width) {
 } // namespace
 
 LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
+    auto emit_bin_scalar_bc = [&](std::string_view lhs, std::string_view rhs,
+                                  llvm::Type* arg_ty, llvm::Type* ret_ty,
+                                  const std::string& fn_name, int32_t ret_shape) -> LoweredVal {
+        llvm::Value* a = emit_read_slot_scalar(lhs, arg_ty);
+        llvm::Value* b = emit_read_slot_scalar(rhs, arg_ty);
+        llvm::Value* res = builder_.CreateCall(rt_fn(fn_name.c_str(), ret_ty, {arg_ty, arg_ty}), {a, b});
+        return emit_typed_scalar(ret_shape, res);
+    };
+    auto try_static_raw_bytes_slot = [&](std::string_view slot_name)
+        -> std::optional<std::pair<llvm::Value*, uint64_t>> {
+        if (const StaticSlotLayout* slot = find_current_static_slot_by_name(slot_name)) {
+            const Ast::AstShape* sh = analysis_.shape_layout(slot->shape_id);
+            if (sh && sh->fields.empty() && sh->align == 1) {
+                return std::pair{emit_sf_slot_ptr(fn_ctx_.cur_sf_ptr, *slot), sh->size};
+            }
+        }
+        return std::nullopt;
+    };
+
     return std::visit(
         Utility::Overloaded{
             [&](const Ast::AstIntBinOp& op) -> LoweredVal {
-                llvm::IntegerType* ity = int_ty_for_width(op.width);
-                llvm::Value* a = emit_read_slot_scalar(op.lhs, ity);
-                llvm::Value* b = emit_read_slot_scalar(op.rhs, ity);
-                std::string fn = int_bin_bc_name(op.op, op.width);
-                llvm::Value* res = builder_.CreateCall(rt_fn(fn.c_str(), ity, {ity, ity}), {a, b});
-                return emit_typed_scalar(raw_shape_id_for_width(op.width), res);
+                llvm::Type* ity = int_ty_for_width(op.width);
+                return emit_bin_scalar_bc(
+                    op.lhs, op.rhs, ity, ity, int_bin_bc_name(op.op, op.width), raw_shape_id_for_width(op.width));
             },
             [&](const Ast::AstIntUnaryOp& op) -> LoweredVal {
                 llvm::IntegerType* ity = int_ty_for_width(op.width);
@@ -64,97 +80,60 @@ LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
             },
             [&](const Ast::AstFloatBinOp& op) -> LoweredVal {
                 llvm::Type* fty = float_ty_for_width(op.width);
-                llvm::Value* a = emit_read_slot_scalar(op.lhs, fty);
-                llvm::Value* b = emit_read_slot_scalar(op.rhs, fty);
-                std::string fn = float_bin_bc_name(op.op, op.width);
-                llvm::Value* res = builder_.CreateCall(rt_fn(fn.c_str(), fty, {fty, fty}), {a, b});
-                return emit_typed_scalar(raw_shape_id_for_width(op.width), res);
+                return emit_bin_scalar_bc(
+                    op.lhs, op.rhs, fty, fty, float_bin_bc_name(op.op, op.width), raw_shape_id_for_width(op.width));
             },
             [&](const Ast::AstCastOp& op) -> LoweredVal {
                 using K = Ast::CastKind;
-                const std::string fw = std::to_string(op.from_width * 8);
-                const std::string tw = std::to_string(op.to_width * 8);
+                const char* prefix = nullptr;
+                bool src_fp = false, dst_fp = false;
+                uint8_t fw_bytes = op.from_width, tw_bytes = op.to_width;
                 switch (op.op) {
-                    case K::SExt:
-                    case K::ZExt:
-                    case K::Trunc: {
-                        const char* prefix = (op.op == K::SExt) ? "sext" : (op.op == K::ZExt ? "zext" : "trunc");
-                        llvm::Type* src_ty = int_ty_for_width(op.from_width);
-                        llvm::Type* dst_ty = int_ty_for_width(op.to_width);
-                        llvm::Value* v = emit_read_slot_scalar(op.src, src_ty);
-                        std::string fn = std::string("lang_bc_") + prefix + "_i" + fw + "_to_i" + tw;
-                        llvm::Value* res = builder_.CreateCall(rt_fn(fn.c_str(), dst_ty, {src_ty}), {v});
-                        return emit_typed_scalar(raw_shape_id_for_width(op.to_width), res);
-                    }
-                    case K::FPExt: {
-                        llvm::Value* v = emit_read_slot_scalar(op.src, f32_ty_);
-                        llvm::Value* res = builder_.CreateCall(
-                            rt_fn("lang_bc_fpext_f32_to_f64", f64_ty_, {f32_ty_}), {v});
-                        return emit_typed_scalar(Analysis::SH_RAW8, res);
-                    }
-                    case K::FPTrunc: {
-                        llvm::Value* v = emit_read_slot_scalar(op.src, f64_ty_);
-                        llvm::Value* res = builder_.CreateCall(
-                            rt_fn("lang_bc_fptrunc_f64_to_f32", f32_ty_, {f64_ty_}), {v});
-                        return emit_typed_scalar(Analysis::SH_RAW4, res);
-                    }
-                    case K::SIToFP:
-                    case K::UIToFP: {
-                        const char* prefix = (op.op == K::SIToFP) ? "sitofp" : "uitofp";
-                        llvm::Type* src_ty = int_ty_for_width(op.from_width);
-                        llvm::Type* dst_ty = float_ty_for_width(op.to_width);
-                        llvm::Value* v = emit_read_slot_scalar(op.src, src_ty);
-                        std::string fn = std::string("lang_bc_") + prefix + "_i" + fw + "_to_f" + tw;
-                        llvm::Value* res = builder_.CreateCall(rt_fn(fn.c_str(), dst_ty, {src_ty}), {v});
-                        return emit_typed_scalar(raw_shape_id_for_width(op.to_width), res);
-                    }
-                    case K::FPToSI:
-                    case K::FPToUI: {
-                        const char* prefix = (op.op == K::FPToSI) ? "fptosi" : "fptoui";
-                        llvm::Type* src_ty = float_ty_for_width(op.from_width);
-                        llvm::Type* dst_ty = int_ty_for_width(op.to_width);
-                        llvm::Value* v = emit_read_slot_scalar(op.src, src_ty);
-                        std::string fn = std::string("lang_bc_") + prefix + "_f" + fw + "_to_i" + tw;
-                        llvm::Value* res = builder_.CreateCall(rt_fn(fn.c_str(), dst_ty, {src_ty}), {v});
-                        return emit_typed_scalar(raw_shape_id_for_width(op.to_width), res);
-                    }
+                    case K::SExt:    prefix = "sext";    break;
+                    case K::ZExt:    prefix = "zext";    break;
+                    case K::Trunc:   prefix = "trunc";   break;
+                    case K::FPExt:   prefix = "fpext";   src_fp = dst_fp = true; fw_bytes = 4; tw_bytes = 8; break;
+                    case K::FPTrunc: prefix = "fptrunc"; src_fp = dst_fp = true; fw_bytes = 8; tw_bytes = 4; break;
+                    case K::SIToFP:  prefix = "sitofp";  dst_fp = true; break;
+                    case K::UIToFP:  prefix = "uitofp";  dst_fp = true; break;
+                    case K::FPToSI:  prefix = "fptosi";  src_fp = true; break;
+                    case K::FPToUI:  prefix = "fptoui";  src_fp = true; break;
                 }
-                throw std::runtime_error("LlvmBackend: unknown CastKind");
+                if (!prefix) throw std::runtime_error("LlvmBackend: unknown CastKind");
+                llvm::Type* src_ty = src_fp ? float_ty_for_width(fw_bytes) : static_cast<llvm::Type*>(int_ty_for_width(fw_bytes));
+                llvm::Type* dst_ty = dst_fp ? float_ty_for_width(tw_bytes) : static_cast<llvm::Type*>(int_ty_for_width(tw_bytes));
+                std::string fn = std::string("lang_bc_") + prefix + (src_fp ? "_f" : "_i")
+                    + std::to_string(fw_bytes * 8) + (dst_fp ? "_to_f" : "_to_i") + std::to_string(tw_bytes * 8);
+                llvm::Value* v = emit_read_slot_scalar(op.src, src_ty);
+                llvm::Value* res = builder_.CreateCall(rt_fn(fn.c_str(), dst_ty, {src_ty}), {v});
+                return emit_typed_scalar(raw_shape_id_for_width(tw_bytes), res);
             },
             [&](const Ast::AstCmpOp& op) -> LoweredVal {
                 using K = Ast::CmpKind;
-                llvm::Value* res_i8 = nullptr;
                 if (op.op == K::EqBytes &&
                     op.width != 1 && op.width != 2 && op.width != 4 && op.width != 8) {
                     llvm::Value* lp = emit_read_slot_data_ptr(op.lhs);
                     llvm::Value* rp = emit_read_slot_data_ptr(op.rhs);
-                    res_i8 = builder_.CreateCall(
+                    llvm::Value* r = builder_.CreateCall(
                         rt_fn("lang_bc_eq_bytes", i8_ty_, {ptr_ty_, ptr_ty_, i64_ty_}),
                         {lp, rp, llvm::ConstantInt::get(i64_ty_, op.width)});
-                } else if (op.op == K::FEq || op.op == K::FLt || op.op == K::FLe) {
-                    llvm::Type* fty = float_ty_for_width(op.width);
-                    llvm::Value* a = emit_read_slot_scalar(op.lhs, fty);
-                    llvm::Value* b = emit_read_slot_scalar(op.rhs, fty);
-                    const char* nm = (op.op == K::FEq) ? "feq" : (op.op == K::FLt ? "flt" : "fle");
-                    std::string fn = std::string("lang_bc_") + nm + "_f" + std::to_string(op.width * 8);
-                    res_i8 = builder_.CreateCall(rt_fn(fn.c_str(), i8_ty_, {fty, fty}), {a, b});
-                } else {
-                    llvm::IntegerType* ity = int_ty_for_width(op.width);
-                    llvm::Value* a = emit_read_slot_scalar(op.lhs, ity);
-                    llvm::Value* b = emit_read_slot_scalar(op.rhs, ity);
-                    const char* nm = nullptr;
-                    switch (op.op) {
-                        case K::EqBytes: nm = "eq"; break;
-                        case K::SLt:     nm = "slt"; break;
-                        case K::ULt:     nm = "ult"; break;
-                        case K::SLe:     nm = "sle"; break;
-                        case K::ULe:     nm = "ule"; break;
-                        default: break;
-                    }
-                    std::string fn = std::string("lang_bc_") + nm + "_i" + std::to_string(op.width * 8);
-                    res_i8 = builder_.CreateCall(rt_fn(fn.c_str(), i8_ty_, {ity, ity}), {a, b});
+                    return emit_typed_scalar(Analysis::SH_RAW1, r);
                 }
-                return emit_typed_scalar(Analysis::SH_RAW1, res_i8);
+                const bool is_fp = (op.op == K::FEq || op.op == K::FLt || op.op == K::FLe);
+                const char* nm = nullptr;
+                switch (op.op) {
+                    case K::EqBytes: nm = "eq";  break;
+                    case K::SLt:     nm = "slt"; break;
+                    case K::ULt:     nm = "ult"; break;
+                    case K::SLe:     nm = "sle"; break;
+                    case K::ULe:     nm = "ule"; break;
+                    case K::FEq:     nm = "feq"; break;
+                    case K::FLt:     nm = "flt"; break;
+                    case K::FLe:     nm = "fle"; break;
+                }
+                llvm::Type* arg_ty = is_fp ? float_ty_for_width(op.width) : static_cast<llvm::Type*>(int_ty_for_width(op.width));
+                std::string fn = std::string("lang_bc_") + nm + (is_fp ? "_f" : "_i") + std::to_string(op.width * 8);
+                return emit_bin_scalar_bc(op.lhs, op.rhs, arg_ty, i8_ty_, fn, Analysis::SH_RAW1);
             },
             [&](const Ast::AstRuntimeOp& op) -> LoweredVal {
                 using K = Ast::RuntimeIntrinsicKind;
@@ -250,38 +229,28 @@ LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
                             {rt_ctx_arg(), sym})};
                     }
                     case K::SymbolInternBytes: {
-                        if (const StaticSlotLayout* slot = find_current_static_slot_by_name("bytes")) {
-                            const Ast::AstShape* sh = analysis_.shape_layout(slot->shape_id);
-                            if (sh && sh->fields.empty() && sh->align == 1) {
-                                llvm::Value* data_ptr = emit_sf_slot_ptr(fn_ctx_.cur_sf_ptr, *slot);
-                                llvm::Value* sym = builder_.CreateCall(
-                                    rt_fn("lang_rt_intern_sym", i64_ty_, {ptr_ty_, ptr_ty_, i64_ty_}),
-                                    {rt_ctx_arg(), data_ptr, llvm::ConstantInt::get(i64_ty_, sh->size)});
-                                return emit_typed_scalar(Analysis::SH_SYMBOL, sym);
-                            }
+                        if (auto raw = try_static_raw_bytes_slot("bytes")) {
+                            llvm::Value* sym = builder_.CreateCall(
+                                rt_fn("lang_rt_intern_sym", i64_ty_, {ptr_ty_, ptr_ty_, i64_ty_}),
+                                {rt_ctx_arg(), raw->first, llvm::ConstantInt::get(i64_ty_, raw->second)});
+                            return emit_typed_scalar(Analysis::SH_SYMBOL, sym);
                         }
-                        llvm::Value* bv = emit_read_slot_dyn_val("bytes");
                         llvm::Value* sym = builder_.CreateCall(
                             rt_fn("lang_rt_symbol_intern_bytes", i64_ty_, {ptr_ty_, lang_val_ty_}),
-                            {rt_ctx_arg(), bv});
+                            {rt_ctx_arg(), emit_read_slot_dyn_val("bytes")});
                         return emit_typed_scalar(Analysis::SH_SYMBOL, sym);
                     }
                     case K::BytesAt: {
                         llvm::Value* idx = emit_read_slot_scalar("index", i64_ty_);
-                        if (const StaticSlotLayout* slot = find_current_static_slot_by_name("bytes")) {
-                            const Ast::AstShape* sh = analysis_.shape_layout(slot->shape_id);
-                            if (sh && sh->fields.empty() && sh->align == 1) {
-                                llvm::Value* data_ptr = emit_sf_slot_ptr(fn_ctx_.cur_sf_ptr, *slot);
-                                llvm::Value* r = builder_.CreateCall(
-                                    rt_fn("lang_bc_bytes_at", i8_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
-                                    {data_ptr, llvm::ConstantInt::get(i64_ty_, sh->size), idx});
-                                return emit_typed_scalar(Analysis::SH_RAW1, r);
-                            }
+                        if (auto raw = try_static_raw_bytes_slot("bytes")) {
+                            llvm::Value* r = builder_.CreateCall(
+                                rt_fn("lang_bc_bytes_at", i8_ty_, {ptr_ty_, i64_ty_, i64_ty_}),
+                                {raw->first, llvm::ConstantInt::get(i64_ty_, raw->second), idx});
+                            return emit_typed_scalar(Analysis::SH_RAW1, r);
                         }
-                        llvm::Value* bv = emit_read_slot_dyn_val("bytes");
                         llvm::Value* r = builder_.CreateCall(
                             rt_fn("lang_rt_bytes_at", i8_ty_, {ptr_ty_, lang_val_ty_, i64_ty_}),
-                            {rt_ctx_arg(), bv, idx});
+                            {rt_ctx_arg(), emit_read_slot_dyn_val("bytes"), idx});
                         return emit_typed_scalar(Analysis::SH_RAW1, r);
                     }
                     case K::BytesSlice: {

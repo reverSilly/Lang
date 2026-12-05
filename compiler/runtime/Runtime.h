@@ -106,9 +106,12 @@ public:
     Value bytes_concat(Value lhs, Value rhs);
 
     // Unified single-path #field: zero open-frame special cases.
-    PointerLayout field(const PointerLayout& ptr, SymbolId sym) const noexcept;
+    PointerLayout field(const PointerLayout& ptr, SymbolId sym) const noexcept {
+        return shape_field_of(ptr, sym);
+    }
     Value deref(const PointerLayout& ptr);
     void write(const PointerLayout& dst_ptr, Value val);
+    int extract_exit_code(Value val) const noexcept;
     std::string describe_shape(uint64_t shape_addr) const;
 };
 

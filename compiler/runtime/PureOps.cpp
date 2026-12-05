@@ -136,8 +136,7 @@ uint64_t lang_bc_field_map_count(const void* fm) {
 }
 
 void lang_bc_field_map_get(const void* fm, uint64_t sym, void* out_ptr) {
-    const FieldEntry* fe = static_cast<const FieldMapInline*>(fm)->find(sym);
-    *static_cast<PointerLayout*>(out_ptr) = fe ? fe->rel_ptr : PointerLayout{};
+    *static_cast<PointerLayout*>(out_ptr) = static_cast<const FieldMapInline*>(fm)->get(sym);
 }
 
 void lang_bc_field_map_at(const void* fm, uint64_t idx, void* out_entry) {
@@ -148,12 +147,16 @@ void lang_bc_field_map_at(const void* fm, uint64_t idx, void* out_entry) {
     *static_cast<FieldEntry*>(out_entry) = m->entries_begin()[idx];
 }
 
+static void make_shape_ptr_checked(
+    uint64_t shape_addr, uint64_t shape_meta_addr, void* out_ptr, const char* err) {
+    if (shape_addr == 0) pure_trap(err);
+    *static_cast<PointerLayout*>(out_ptr) = PointerLayout{shape_addr, shape_meta_addr, 0};
+}
+
 void lang_bc_field_map_ptr_shape(const void* ptr, uint64_t shape_meta_addr, void* out_ptr) {
-    const auto* p = static_cast<const PointerLayout*>(ptr);
-    if (p->shape_ptr == 0) {
-        pure_trap("field_map.ptr_shape: null shape_ptr");
-    }
-    *static_cast<PointerLayout*>(out_ptr) = PointerLayout{p->shape_ptr, shape_meta_addr, 0};
+    make_shape_ptr_checked(
+        static_cast<const PointerLayout*>(ptr)->shape_ptr,
+        shape_meta_addr, out_ptr, "field_map.ptr_shape: null shape_ptr");
 }
 
 uint8_t lang_bc_bytes_at(const uint8_t* data, uint64_t len, uint64_t idx) {
@@ -169,10 +172,7 @@ void lang_bc_shape_field_of(const void* base_ptr, uint64_t sym, void* out_ptr) {
 }
 
 void lang_bc_make_shape_ptr(uint64_t shape_addr, uint64_t shape_meta_addr, void* out_ptr) {
-    if (shape_addr == 0) {
-        pure_trap("#shape: value has null shape");
-    }
-    *static_cast<PointerLayout*>(out_ptr) = PointerLayout{shape_addr, shape_meta_addr, 0};
+    make_shape_ptr_checked(shape_addr, shape_meta_addr, out_ptr, "#shape: value has null shape");
 }
 
 } // extern "C"

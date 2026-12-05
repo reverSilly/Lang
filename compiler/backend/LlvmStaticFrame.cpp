@@ -13,7 +13,6 @@ const HybridLowerer::StaticFrameLayout& HybridLowerer::get_or_create_static_fram
     }
 
     StaticFrameLayout layout;
-    layout.frame_id = frame_id;
     layout.max_align = 1;
     uint64_t cur_off = 0;
 
@@ -28,7 +27,6 @@ const HybridLowerer::StaticFrameLayout& HybridLowerer::get_or_create_static_fram
         sl.size = sh->size;
         sl.align = sh->align ? sh->align : 1;
         sl.mutability = mut;
-        sl.llvm_ty = llvm_type_for_shape(shape_id);
         sl.scalar_ty = scalar_ty_for_builtin_shape(shape_id);
         if (sl.align > layout.max_align) layout.max_align = sl.align;
 
@@ -76,7 +74,6 @@ const HybridLowerer::StaticFrameLayout& HybridLowerer::get_or_create_static_fram
 
     // Unified flat open-frame layout on frame_stack (real size; static ZST occupies 0B).
     layout.body_size = std::max<uint64_t>(1, align_up(cur_off, layout.max_align));
-    layout.alloc_size = layout.body_size;
 
     auto [ins_it, _] = sf_layout_cache_.emplace(frame_id, std::move(layout));
     return ins_it->second;
@@ -99,6 +96,13 @@ const HybridLowerer::StaticSlotLayout* HybridLowerer::find_current_static_slot_b
     const StaticFrameLayout& layout = get_or_create_static_frame_layout(fn_ctx_.cur_sf_id);
     auto nit = layout.sym_name_to_idx.find(slot_name);
     return (nit != layout.sym_name_to_idx.end()) ? &layout.slots[static_cast<size_t>(nit->second)] : nullptr;
+}
+
+StaticPlace HybridLowerer::make_slot_place(const StaticSlotLayout& sl, uint8_t mut) const {
+    return StaticPlace{
+        fn_ctx_.cur_sf_id, sl.offset, sl.shape_id, mut,
+        /*is_frame=*/false, /*is_subfield=*/false, fn_ctx_.cur_sf_ptr,
+    };
 }
 
 llvm::Value* HybridLowerer::emit_sf_slot_ptr(llvm::Value* frame_ptr, const StaticSlotLayout& sl) {
@@ -125,16 +129,7 @@ TypedVal HybridLowerer::emit_load_static_place(const StaticPlace& place) {
     llvm::AllocaInst* dst = create_entry_alloca(ty, "sf.val");
     if (sh && sh->size > 0) {
         const uint64_t align = sh->align ? sh->align : 1;
-        llvm::Value* src_ptr = emit_static_place_ptr(place);
-        if (llvm::Type* sty = scalar_ty_for_builtin_shape(place.target_shape_id)) {
-            llvm::Value* sv = builder_.CreateLoad(sty, src_ptr);
-            builder_.CreateStore(sv, dst);
-        } else {
-            builder_.CreateMemCpy(
-                dst, llvm::MaybeAlign(static_cast<unsigned>(align)),
-                src_ptr, llvm::MaybeAlign(static_cast<unsigned>(align)),
-                llvm::ConstantInt::get(i64_ty_, sh->size));
-        }
+        emit_copy_typed_value(dst, align, emit_static_place_ptr(place), align, place.target_shape_id, sh->size);
     }
     return TypedVal{place.target_shape_id, dst};
 }
@@ -160,14 +155,8 @@ std::optional<StaticPlace> HybridLowerer::try_step_static_field(
             }
         }
         return StaticPlace{
-            base.frame_id,
-            sl.offset,
-            sl.sym_id,
-            sl.shape_id,
-            mut,
-            /*is_frame=*/false,
-            /*is_subfield=*/false,
-            base.frame_ptr,
+            base.frame_id, sl.offset, sl.shape_id, mut,
+            /*is_frame=*/false, /*is_subfield=*/false, base.frame_ptr,
         };
     }
 
@@ -177,14 +166,9 @@ std::optional<StaticPlace> HybridLowerer::try_step_static_field(
         if (f.name == field_name) {
             const int32_t child_sh_id = analysis_.index->shapes_mut().intern(f.shape);
             return StaticPlace{
-                base.frame_id,
-                base.byte_offset + f.offset,
-                base.sym_id,
-                child_sh_id,
+                base.frame_id, base.byte_offset + f.offset, child_sh_id,
                 static_cast<uint8_t>((base.mutability && f.mutability) ? 1 : 0),
-                /*is_frame=*/false,
-                /*is_subfield=*/true,
-                base.frame_ptr,
+                /*is_frame=*/false, /*is_subfield=*/true, base.frame_ptr,
             };
         }
     }
@@ -195,16 +179,7 @@ llvm::Value* HybridLowerer::emit_read_slot_data_ptr(std::string_view slot_name) 
     if (const StaticSlotLayout* slot = find_current_static_slot_by_name(slot_name)) {
         return emit_sf_slot_ptr(fn_ctx_.cur_sf_ptr, *slot);
     }
-    ++fn_ctx_.scratch_ops_counter;
-    llvm::Value* self_ptr = builder_.CreateCall(rt_fn("lang_rt_this", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg()});
-    llvm::Value* sym_val = emit_make_sym(slot_name);
-    llvm::Value* f_ptr = builder_.CreateCall(
-        rt_fn("lang_rt_field", lang_val_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
-        {rt_ctx_arg(), self_ptr, sym_val});
-    llvm::Value* v = builder_.CreateCall(
-        rt_fn("lang_rt_deref", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
-        {rt_ctx_arg(), f_ptr});
-    return builder_.CreateExtractValue(v, {1});
+    return builder_.CreateExtractValue(emit_read_slot_dyn_val(slot_name), {1});
 }
 
 llvm::Value* HybridLowerer::emit_read_slot_scalar(std::string_view slot_name, llvm::Type* ty) {
@@ -213,17 +188,7 @@ llvm::Value* HybridLowerer::emit_read_slot_scalar(std::string_view slot_name, ll
 
 llvm::Value* HybridLowerer::emit_read_slot_dyn_val(std::string_view slot_name) {
     if (const StaticSlotLayout* slot = find_current_static_slot_by_name(slot_name)) {
-        StaticPlace place{
-            fn_ctx_.cur_sf_id,
-            slot->offset,
-            slot->sym_id,
-            slot->shape_id,
-            slot->mutability,
-            /*is_frame=*/false,
-            /*is_subfield=*/false,
-            fn_ctx_.cur_sf_ptr,
-        };
-        return materialize_dyn(emit_load_static_place(place));
+        return materialize_dyn(emit_load_static_place(make_slot_place(*slot, slot->mutability)));
     }
     ++fn_ctx_.scratch_ops_counter;
     llvm::Value* self_ptr = builder_.CreateCall(rt_fn("lang_rt_this", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg()});
@@ -246,14 +211,8 @@ llvm::Function* HybridLowerer::get_or_emit_sf_proto_fn(
     int32_t sret_shape_id,
     bool is_block_body) {
     const int32_t body_pid = (analysis_.index && body) ? analysis_.index->ast_proto_id(body.get()).value_or(0) : 0;
-    const uint64_t body_sid = static_cast<uint64_t>(body_pid);
-    std::string key = std::to_string(frame_id);
-    key.push_back(':');
-    key.push_back(is_block_body ? 'B' : 'P');
-    key.push_back(':');
-    key += std::to_string(sret_shape_id);
-    key.push_back(':');
-    key += std::to_string(body_sid);
+    std::string key = std::to_string(frame_id) + (is_block_body ? ":B:" : ":P:")
+        + std::to_string(sret_shape_id) + ":" + std::to_string(body_pid);
 
     if (auto it = sf_proto_fn_cache_.find(key); it != sf_proto_fn_cache_.end()) {
         return it->second;
@@ -400,7 +359,7 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
 
     builder_.SetInsertPoint(ft_bb);
     const auto* ft = analysis_.frame_fallthrough_plan(b_id);
-    if (!ft || !ft->valid) {
+    if (!ft) {
         throw std::runtime_error("LlvmBackend: static frame missing valid StaticFallthroughPlan");
     }
     const Ast::AstShape* closed_sh = analysis_.shape_layout(ft->closed_shape_id);
@@ -423,6 +382,9 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
     builder_.CreateBr(merge_bb);
 
     builder_.SetInsertPoint(merge_bb);
+    if (fn_ctx_.cur_sf_id > 0) {
+        return nullptr;
+    }
     llvm::PHINode* phi = builder_.CreatePHI(lang_val_ty_, 2, "sf.placed");
     phi->addIncoming(placed_brk, brk_end);
     phi->addIncoming(placed_ft, ft_end);
@@ -483,42 +445,28 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
 
     if (child_is_static) {
         placed_val = emit_static_block_placed(b, expr, static_body, seed_args, dst_ptr);
-    } else if (llvm::Function* direct_fn = try_monomorphic_target(expr)) {
-        PackedBlockSeeds packed = emit_pack_block_seeds(seed_args);
-        ++fn_ctx_.scratch_ops_counter;
-        placed_val = builder_.CreateCall(
-            rt_fn("lang_rt_block_fn", lang_val_ty_, {ptr_ty_, ptr_ty_, i32_ty_, ptr_ty_, ptr_ty_, ptr_ty_, ptr_ty_}),
-            {rt_ctx_arg(), direct_fn, packed.count, packed.syms, packed.vals, packed.muts, dst_ptr});
     } else {
-        llvm::Value* pv = materialize_dyn(*proto_lv);
+        llvm::Function* direct_fn = try_monomorphic_target(expr);
+        llvm::Value* target = direct_fn ? static_cast<llvm::Value*>(direct_fn) : materialize_dyn(*proto_lv);
         PackedBlockSeeds packed = emit_pack_block_seeds(seed_args);
         ++fn_ctx_.scratch_ops_counter;
         placed_val = builder_.CreateCall(
-            rt_fn("lang_rt_block", lang_val_ty_, {ptr_ty_, lang_val_ty_, i32_ty_, ptr_ty_, ptr_ty_, ptr_ty_, ptr_ty_}),
-            {rt_ctx_arg(), pv, packed.count, packed.syms, packed.vals, packed.muts, dst_ptr});
+            rt_fn(direct_fn ? "lang_rt_block_fn" : "lang_rt_block", lang_val_ty_,
+                  {ptr_ty_, direct_fn ? static_cast<llvm::Type*>(ptr_ty_) : static_cast<llvm::Type*>(lang_val_ty_),
+                   i32_ty_, ptr_ty_, ptr_ty_, ptr_ty_, ptr_ty_}),
+            {rt_ctx_arg(), target, packed.count, packed.syms, packed.vals, packed.muts, dst_ptr});
     }
 
     // 4. Parent side fatptr wrap (orthogonal to child).
     if (fn_ctx_.cur_sf_id > 0) {
         uint8_t mut_u8 = target_slot->mutability;
-        if (const auto* mv = std::get_if<ConstAstVal>(&*mut_lv); mv && mv->val) {
-            if (const auto* rb = std::get_if<Ast::RawBytes>(&mv->val->data); rb && rb->bytes.size() == 1) {
-                mut_u8 = rb->bytes[0] ? 1 : 0;
-                if (target_slot->sym_id != 0) {
-                    fn_ctx_.cur_sf_slot_mut[target_slot->sym_id] = mut_u8;
-                }
+        if (auto mb = try_const_raw1(*mut_lv)) {
+            mut_u8 = *mb ? 1 : 0;
+            if (target_slot->sym_id != 0) {
+                fn_ctx_.cur_sf_slot_mut[target_slot->sym_id] = mut_u8;
             }
         }
-        return StaticPlace{
-            fn_ctx_.cur_sf_id,
-            target_slot->offset,
-            target_slot->sym_id,
-            target_slot->shape_id,
-            mut_u8,
-            /*is_frame=*/false,
-            /*is_subfield=*/false,
-            fn_ctx_.cur_sf_ptr,
-        };
+        return make_slot_place(*target_slot, mut_u8);
     }
 
     llvm::Value* is_mut = emit_read_i8(*mut_lv);

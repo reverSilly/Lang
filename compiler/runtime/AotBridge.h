@@ -12,7 +12,6 @@ typedef struct LangRtCtx LangRtCtx;
 typedef reverSilly::Lang::Runtime::Value (*LangAotProtoFn)(LangRtCtx* ctx, uint8_t* out_is_break);
 
 // --- Runtime Lifecycle & Fatal Trap ---
-LangRtCtx* lang_rt_ctx_create(int argc, const char* const* argv);
 LangRtCtx* lang_rt_ctx_create_with_stacks(
     int argc, const char* const* argv, uint64_t frame_bytes, uint64_t scratch_bytes);
 void lang_rt_ctx_destroy(LangRtCtx* ctx);
@@ -91,8 +90,6 @@ reverSilly::Lang::Runtime::Value lang_rt_caller(LangRtCtx* ctx);
 reverSilly::Lang::Runtime::Value lang_rt_in(LangRtCtx* ctx);
 reverSilly::Lang::Runtime::Value lang_rt_field(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val, reverSilly::Lang::Runtime::Value sym_val);
-reverSilly::Lang::Runtime::Value lang_rt_shape(
-    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value val);
 
 reverSilly::Lang::Runtime::Value lang_rt_alloc(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value shape_ptr_val, uint8_t is_mut);

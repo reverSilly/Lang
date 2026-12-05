@@ -79,13 +79,7 @@ VirtualStack::VirtualStack(VirtualStack&& other) noexcept
 VirtualStack& VirtualStack::operator=(VirtualStack&& other) noexcept {
     if (this != &other) {
         release();
-        base_ = std::exchange(other.base_, nullptr);
-        sp_ = std::exchange(other.sp_, nullptr);
-        committed_ = std::exchange(other.committed_, nullptr);
-        end_ = std::exchange(other.end_, nullptr);
-        capacity_ = std::exchange(other.capacity_, 0);
-        mapped_bytes_ = std::exchange(other.mapped_bytes_, 0);
-        page_size_ = std::exchange(other.page_size_, 4096);
+        new (this) VirtualStack(std::move(other));
     }
     return *this;
 }

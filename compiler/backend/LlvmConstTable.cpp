@@ -64,6 +64,18 @@ std::string hex16(uint64_t v) {
 
 } // namespace
 
+llvm::GlobalVariable* HybridLowerer::create_rodata_global(
+    llvm::Constant* init, const llvm::Twine& name, uint64_t align,
+    llvm::GlobalValue::LinkageTypes linkage, llvm::Comdat* cd) {
+    auto* gv = new llvm::GlobalVariable(mod_, init->getType(), /*isConstant=*/true, linkage, init, name);
+    if (align > 0) gv->setAlignment(llvm::Align(align));
+    if (linkage != llvm::GlobalValue::AvailableExternallyLinkage) {
+        gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    }
+    if (cd) gv->setComdat(cd);
+    return gv;
+}
+
 llvm::Value* HybridLowerer::emit_bytes_global(const uint8_t* data, size_t len, const char* prefix) {
     if (len == 0) {
         return llvm::ConstantPointerNull::get(ptr_ty_);
@@ -72,13 +84,14 @@ llvm::Value* HybridLowerer::emit_bytes_global(const uint8_t* data, size_t len, c
     if (auto it = bytes_global_cache_.find(key); it != bytes_global_cache_.end()) {
         return it->second;
     }
-    llvm::ArrayRef<uint8_t> arr(data, len);
-    auto* init = llvm::ConstantDataArray::get(ctx_, arr);
-    auto* gv = new llvm::GlobalVariable(
-        mod_, init->getType(), true, llvm::GlobalValue::PrivateLinkage, init, prefix);
-    gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    auto* init = llvm::ConstantDataArray::get(ctx_, llvm::ArrayRef<uint8_t>(data, len));
+    auto* gv = create_rodata_global(init, prefix);
     bytes_global_cache_.emplace(std::move(key), gv);
     return gv;
+}
+
+llvm::Value* HybridLowerer::emit_bytes_global(std::string_view text, const char* prefix) {
+    return emit_bytes_global(reinterpret_cast<const uint8_t*>(text.data()), text.size(), prefix);
 }
 
 llvm::Value* HybridLowerer::emit_cstr_global(std::string_view text, const char* prefix) {
@@ -88,9 +101,7 @@ llvm::Value* HybridLowerer::emit_cstr_global(std::string_view text, const char* 
     }
     auto* init = llvm::ConstantDataArray::getString(
         ctx_, llvm::StringRef(text.data(), text.size()), /*AddNull=*/true);
-    auto* gv = new llvm::GlobalVariable(
-        mod_, init->getType(), true, llvm::GlobalValue::PrivateLinkage, init, prefix);
-    gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    auto* gv = create_rodata_global(init, prefix);
     cstr_global_cache_.emplace(std::move(key), gv);
     return gv;
 }
@@ -100,15 +111,20 @@ uint64_t HybridLowerer::align_up(uint64_t off, uint64_t align) {
     return (off + a - 1) & ~(a - 1);
 }
 
+llvm::Constant* HybridLowerer::make_const_ptr_layout(
+    llvm::Constant* addr_i64, llvm::Constant* shape_i64, uint8_t mutability) {
+    auto* pad7 = llvm::ConstantAggregateZero::get(llvm::ArrayType::get(i8_ty_, 7));
+    return llvm::ConstantStruct::get(
+        ptr_layout_ty_, {addr_i64, shape_i64, llvm::ConstantInt::get(i8_ty_, mutability), pad7});
+}
+
 llvm::Constant* HybridLowerer::make_const_field_entry(
     uint64_t sym_id, uint64_t offset, llvm::GlobalVariable* sub_gv, uint8_t mutability) {
     auto* pad7 = llvm::ConstantAggregateZero::get(llvm::ArrayType::get(i8_ty_, 7));
-    llvm::Constant* ptr_val = llvm::ConstantStruct::get(
-        ptr_layout_ty_,
-        {llvm::ConstantInt::get(i64_ty_, offset),
-         llvm::ConstantExpr::getPtrToInt(sub_gv, i64_ty_),
-         llvm::ConstantInt::get(i8_ty_, mutability),
-         pad7});
+    llvm::Constant* ptr_val = make_const_ptr_layout(
+        llvm::ConstantInt::get(i64_ty_, offset),
+        llvm::ConstantExpr::getPtrToInt(sub_gv, i64_ty_),
+        mutability);
     return llvm::ConstantStruct::get(
         field_entry_ty_,
         {llvm::ConstantInt::get(i64_ty_, sym_id),
@@ -117,109 +133,74 @@ llvm::Constant* HybridLowerer::make_const_field_entry(
          ptr_val});
 }
 
+namespace {
+struct BuiltinFieldDesc {
+    std::string_view name;
+    uint64_t offset;
+    uint8_t sub_kind; // cast to HybridLowerer::BuiltinShapeKind
+};
+struct BuiltinShapeDesc {
+    const char* sym_name;
+    uint64_t size;
+    uint64_t align;
+    uint8_t field_count;
+    BuiltinFieldDesc fields[5];
+};
+// Indexed by static_cast<size_t>(HybridLowerer::BuiltinShapeKind): Unit=0..Handle=11.
+constexpr BuiltinShapeDesc kBuiltinShapeDescs[12] = {
+    {"lang_builtin_shape_unit",        0, 1, 0, {}},
+    {"lang_builtin_shape_raw1",        1, 1, 0, {}},
+    {"lang_builtin_shape_raw2",        2, 2, 0, {}},
+    {"lang_builtin_shape_raw4",        4, 4, 0, {}},
+    {"lang_builtin_shape_raw8",        8, 8, 0, {}},
+    {"lang_builtin_shape_field_map",  24, 8, 5, {
+        {"entries_ptr", 0, 4}, {"count", 8, 3}, {"bucket_mask", 12, 3},
+        {"buckets_ptr", 16, 4}, {"__field_map_tag", 24, 0}}},
+    {"lang_builtin_shape_meta",       40, 8, 4, {
+        {"size", 0, 4}, {"align", 8, 4}, {"fields", 16, 5}, {"__shape_tag", 40, 0}}},
+    {"lang_builtin_shape_symbol",      8, 8, 2, {{"__raw", 0, 4}, {"__sym_tag", 8, 0}}},
+    {"lang_builtin_shape_pointer",    24, 8, 4, {
+        {"addr", 0, 4}, {"shape_ptr", 8, 4}, {"mutability", 16, 1}, {"__ptr_tag", 17, 0}}},
+    {"lang_builtin_shape_field_entry", 40, 8, 3, {{"sym", 0, 7}, {"state", 8, 1}, {"ptr", 16, 8}}},
+    {"lang_builtin_shape_prototype",   8, 8, 2, {{"__raw", 0, 4}, {"__proto_tag", 8, 0}}},
+    {"lang_builtin_shape_handle",      8, 8, 2, {{"__raw", 0, 4}, {"__handle_tag", 8, 0}}},
+};
+} // namespace
+
 llvm::GlobalVariable* HybridLowerer::get_builtin_shape_gv(BuiltinShapeKind kind) {
     const size_t idx = static_cast<size_t>(kind);
+    if (idx >= builtin_shape_gvs_.size()) {
+        throw std::runtime_error("LlvmBackend: invalid BuiltinShapeKind");
+    }
     if (builtin_shape_gvs_[idx]) {
         return builtin_shape_gvs_[idx];
     }
-
-    auto emit_builtin = [&](const char* sym_name, uint64_t size, uint64_t align,
-                            std::initializer_list<std::tuple<std::string_view, uint64_t, BuiltinShapeKind>> fields)
-        -> llvm::GlobalVariable* {
-        llvm::Constant* entries_ptr_i64 = llvm::ConstantInt::get(i64_ty_, 0);
-        const uint32_t count = static_cast<uint32_t>(fields.size());
-        if (count > 0) {
-            std::vector<llvm::Constant*> entries;
-            entries.reserve(count);
-            for (const auto& [fname, foff, sub_kind] : fields) {
-                entries.push_back(make_const_field_entry(
-                    Utility::hash_symbol(fname), foff, get_builtin_shape_gv(sub_kind), 0));
-            }
-            auto* arr_ty = llvm::ArrayType::get(field_entry_ty_, count);
-            auto* arr_init = llvm::ConstantArray::get(arr_ty, entries);
-            auto* entries_gv = new llvm::GlobalVariable(
-                mod_, arr_ty, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
-                arr_init, std::string(".") + sym_name + ".entries");
-            entries_gv->setAlignment(llvm::Align(8));
-            entries_gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-            entries_ptr_i64 = llvm::ConstantExpr::getPtrToInt(entries_gv, i64_ty_);
+    const BuiltinShapeDesc& desc = kBuiltinShapeDescs[idx];
+    llvm::Constant* entries_ptr_i64 = llvm::ConstantInt::get(i64_ty_, 0);
+    if (desc.field_count > 0) {
+        std::vector<llvm::Constant*> entries;
+        entries.reserve(desc.field_count);
+        for (uint8_t i = 0; i < desc.field_count; ++i) {
+            const auto& f = desc.fields[i];
+            entries.push_back(make_const_field_entry(
+                Utility::hash_symbol(f.name), f.offset,
+                get_builtin_shape_gv(static_cast<BuiltinShapeKind>(f.sub_kind)), 0));
         }
-        llvm::Constant* fm_init = llvm::ConstantStruct::get(
-            field_map_ty_,
-            {entries_ptr_i64,
-             llvm::ConstantInt::get(i32_ty_, count),
-             llvm::ConstantInt::get(i32_ty_, 0),
-             llvm::ConstantInt::get(i64_ty_, 0)});
-        llvm::Constant* sh_init = llvm::ConstantStruct::get(
-            shape_layout_ty_,
-            {llvm::ConstantInt::get(i64_ty_, size),
-             llvm::ConstantInt::get(i64_ty_, align),
-             fm_init});
-        // available_externally constant: visible to LLVM -O2 for constant folding, resolved to liblang_runtime at link time.
-        auto* gv = new llvm::GlobalVariable(
-            mod_, shape_layout_ty_, /*isConstant=*/true,
-            llvm::GlobalValue::AvailableExternallyLinkage, sh_init, sym_name);
-        gv->setAlignment(llvm::Align(8));
-        builtin_shape_gvs_[idx] = gv;
-        return gv;
-    };
-
-    switch (kind) {
-        case BuiltinShapeKind::Unit:
-            return emit_builtin("lang_builtin_shape_unit", 0, 1, {});
-        case BuiltinShapeKind::Raw1:
-            return emit_builtin("lang_builtin_shape_raw1", 1, 1, {});
-        case BuiltinShapeKind::Raw2:
-            return emit_builtin("lang_builtin_shape_raw2", 2, 2, {});
-        case BuiltinShapeKind::Raw4:
-            return emit_builtin("lang_builtin_shape_raw4", 4, 4, {});
-        case BuiltinShapeKind::Raw8:
-            return emit_builtin("lang_builtin_shape_raw8", 8, 8, {});
-        case BuiltinShapeKind::FieldMap:
-            return emit_builtin("lang_builtin_shape_field_map", 24, 8, {
-                {"entries_ptr", 0, BuiltinShapeKind::Raw8},
-                {"count", 8, BuiltinShapeKind::Raw4},
-                {"bucket_mask", 12, BuiltinShapeKind::Raw4},
-                {"buckets_ptr", 16, BuiltinShapeKind::Raw8},
-                {"__field_map_tag", 24, BuiltinShapeKind::Unit},
-            });
-        case BuiltinShapeKind::Meta:
-            return emit_builtin("lang_builtin_shape_meta", 40, 8, {
-                {"size", 0, BuiltinShapeKind::Raw8},
-                {"align", 8, BuiltinShapeKind::Raw8},
-                {"fields", 16, BuiltinShapeKind::FieldMap},
-                {"__shape_tag", 40, BuiltinShapeKind::Unit},
-            });
-        case BuiltinShapeKind::Symbol:
-            return emit_builtin("lang_builtin_shape_symbol", 8, 8, {
-                {"__raw", 0, BuiltinShapeKind::Raw8},
-                {"__sym_tag", 8, BuiltinShapeKind::Unit},
-            });
-        case BuiltinShapeKind::Pointer:
-            return emit_builtin("lang_builtin_shape_pointer", 24, 8, {
-                {"addr", 0, BuiltinShapeKind::Raw8},
-                {"shape_ptr", 8, BuiltinShapeKind::Raw8},
-                {"mutability", 16, BuiltinShapeKind::Raw1},
-                {"__ptr_tag", 17, BuiltinShapeKind::Unit},
-            });
-        case BuiltinShapeKind::FieldEntry:
-            return emit_builtin("lang_builtin_shape_field_entry", 40, 8, {
-                {"sym", 0, BuiltinShapeKind::Symbol},
-                {"state", 8, BuiltinShapeKind::Raw1},
-                {"ptr", 16, BuiltinShapeKind::Pointer},
-            });
-        case BuiltinShapeKind::Prototype:
-            return emit_builtin("lang_builtin_shape_prototype", 8, 8, {
-                {"__raw", 0, BuiltinShapeKind::Raw8},
-                {"__proto_tag", 8, BuiltinShapeKind::Unit},
-            });
-        case BuiltinShapeKind::Handle:
-            return emit_builtin("lang_builtin_shape_handle", 8, 8, {
-                {"__raw", 0, BuiltinShapeKind::Raw8},
-                {"__handle_tag", 8, BuiltinShapeKind::Unit},
-            });
+        auto* arr_ty = llvm::ArrayType::get(field_entry_ty_, desc.field_count);
+        auto* entries_gv = create_rodata_global(
+            llvm::ConstantArray::get(arr_ty, entries), std::string(".") + desc.sym_name + ".entries", 8);
+        entries_ptr_i64 = llvm::ConstantExpr::getPtrToInt(entries_gv, i64_ty_);
     }
-    throw std::runtime_error("LlvmBackend: invalid BuiltinShapeKind");
+    llvm::Constant* fm_init = llvm::ConstantStruct::get(
+        field_map_ty_,
+        {entries_ptr_i64, llvm::ConstantInt::get(i32_ty_, desc.field_count),
+         llvm::ConstantInt::get(i32_ty_, 0), llvm::ConstantInt::get(i64_ty_, 0)});
+    llvm::Constant* sh_init = llvm::ConstantStruct::get(
+        shape_layout_ty_, {llvm::ConstantInt::get(i64_ty_, desc.size), llvm::ConstantInt::get(i64_ty_, desc.align), fm_init});
+    // available_externally constant: visible to LLVM -O2 for constant folding, resolved to liblang_runtime at link time.
+    auto* gv = create_rodata_global(sh_init, desc.sym_name, 8, llvm::GlobalValue::AvailableExternallyLinkage);
+    builtin_shape_gvs_[idx] = gv;
+    return gv;
 }
 
 llvm::Constant* HybridLowerer::emit_builtin_shape_addr_const(BuiltinShapeKind kind) {
@@ -227,51 +208,20 @@ llvm::Constant* HybridLowerer::emit_builtin_shape_addr_const(BuiltinShapeKind ki
 }
 
 std::optional<HybridLowerer::BuiltinShapeKind> HybridLowerer::match_builtin_shape(const Ast::AstShape& s) const {
-    if (s.fields.empty()) {
-        if (s.size == 0 && s.align == 1) return BuiltinShapeKind::Unit;
-        if (s.size == 1 && s.align == 1) return BuiltinShapeKind::Raw1;
-        if (s.size == 2 && s.align == 2) return BuiltinShapeKind::Raw2;
-        if (s.size == 4 && s.align == 4) return BuiltinShapeKind::Raw4;
-        if (s.size == 8 && s.align == 8) return BuiltinShapeKind::Raw8;
-        return std::nullopt;
-    }
-    auto field_is = [&](size_t i, std::string_view name, uint64_t off, BuiltinShapeKind sub) -> bool {
-        const auto& f = s.fields[i];
-        return f.name == name && f.offset == off && f.mutability == 0 && match_builtin_shape(f.shape) == sub;
-    };
-    if (s.size == 8 && s.align == 8 && s.fields.size() == 2 &&
-        field_is(0, "__raw", 0, BuiltinShapeKind::Raw8)) {
-        if (field_is(1, "__sym_tag", 8, BuiltinShapeKind::Unit)) return BuiltinShapeKind::Symbol;
-        if (field_is(1, "__proto_tag", 8, BuiltinShapeKind::Unit)) return BuiltinShapeKind::Prototype;
-        if (field_is(1, "__handle_tag", 8, BuiltinShapeKind::Unit)) return BuiltinShapeKind::Handle;
-    }
-    if (s.size == 24 && s.align == 8 && s.fields.size() == 4 &&
-        field_is(0, "addr", 0, BuiltinShapeKind::Raw8) &&
-        field_is(1, "shape_ptr", 8, BuiltinShapeKind::Raw8) &&
-        field_is(2, "mutability", 16, BuiltinShapeKind::Raw1) &&
-        field_is(3, "__ptr_tag", 17, BuiltinShapeKind::Unit)) {
-        return BuiltinShapeKind::Pointer;
-    }
-    if (s.size == 24 && s.align == 8 && s.fields.size() == 5 &&
-        field_is(0, "entries_ptr", 0, BuiltinShapeKind::Raw8) &&
-        field_is(1, "count", 8, BuiltinShapeKind::Raw4) &&
-        field_is(2, "bucket_mask", 12, BuiltinShapeKind::Raw4) &&
-        field_is(3, "buckets_ptr", 16, BuiltinShapeKind::Raw8) &&
-        field_is(4, "__field_map_tag", 24, BuiltinShapeKind::Unit)) {
-        return BuiltinShapeKind::FieldMap;
-    }
-    if (s.size == 40 && s.align == 8 && s.fields.size() == 4 &&
-        field_is(0, "size", 0, BuiltinShapeKind::Raw8) &&
-        field_is(1, "align", 8, BuiltinShapeKind::Raw8) &&
-        field_is(2, "fields", 16, BuiltinShapeKind::FieldMap) &&
-        field_is(3, "__shape_tag", 40, BuiltinShapeKind::Unit)) {
-        return BuiltinShapeKind::Meta;
-    }
-    if (s.size == 40 && s.align == 8 && s.fields.size() == 3 &&
-        field_is(0, "sym", 0, BuiltinShapeKind::Symbol) &&
-        field_is(1, "state", 8, BuiltinShapeKind::Raw1) &&
-        field_is(2, "ptr", 16, BuiltinShapeKind::Pointer)) {
-        return BuiltinShapeKind::FieldEntry;
+    for (size_t idx = 0; idx < 12; ++idx) {
+        const BuiltinShapeDesc& desc = kBuiltinShapeDescs[idx];
+        if (s.size != desc.size || s.align != desc.align || s.fields.size() != desc.field_count) continue;
+        bool ok = true;
+        for (uint8_t i = 0; i < desc.field_count; ++i) {
+            const auto& f = s.fields[i];
+            const auto& df = desc.fields[i];
+            if (f.name != df.name || f.offset != df.offset || f.mutability != 0 ||
+                match_builtin_shape(f.shape) != static_cast<BuiltinShapeKind>(df.sub_kind)) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) return static_cast<BuiltinShapeKind>(idx);
     }
     return std::nullopt;
 }
@@ -318,13 +268,9 @@ llvm::GlobalVariable* HybridLowerer::emit_static_shape_gv(const Ast::AstShape& s
                 f.name.empty() ? 0ULL : Utility::hash_symbol(f.name), f.offset, sub_gvs[i], f.mutability));
         }
         auto* arr_ty = llvm::ArrayType::get(field_entry_ty_, n);
-        auto* arr_init = llvm::ConstantArray::get(arr_ty, entries);
-        auto* entries_gv = new llvm::GlobalVariable(
-            mod_, arr_ty, /*isConstant=*/true, llvm::GlobalValue::LinkOnceODRLinkage,
-            arr_init, shape_name + ".entries");
-        entries_gv->setAlignment(llvm::Align(8));
-        entries_gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-        if (cd) entries_gv->setComdat(cd);
+        auto* entries_gv = create_rodata_global(
+            llvm::ConstantArray::get(arr_ty, entries), shape_name + ".entries", 8,
+            llvm::GlobalValue::LinkOnceODRLinkage, cd);
         entries_ptr_i64 = llvm::ConstantExpr::getPtrToInt(entries_gv, i64_ty_);
 
         if (n > kLinearThreshold) {
@@ -335,18 +281,12 @@ llvm::GlobalVariable* HybridLowerer::emit_static_shape_gv(const Ast::AstShape& s
                 if (s.fields[i].name.empty()) continue;
                 const uint64_t sym = Utility::hash_symbol(s.fields[i].name);
                 uint32_t slot = hash_sym_bucket(sym) & bucket_mask;
-                while (buckets[slot] != kEmptyBucket) {
-                    slot = (slot + 1) & bucket_mask;
-                }
+                while (buckets[slot] != kEmptyBucket) slot = (slot + 1) & bucket_mask;
                 buckets[slot] = i;
             }
-            auto* b_init = llvm::ConstantDataArray::get(ctx_, llvm::ArrayRef<uint32_t>(buckets));
-            auto* buckets_gv = new llvm::GlobalVariable(
-                mod_, b_init->getType(), /*isConstant=*/true, llvm::GlobalValue::LinkOnceODRLinkage,
-                b_init, shape_name + ".buckets");
-            buckets_gv->setAlignment(llvm::Align(4));
-            buckets_gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-            if (cd) buckets_gv->setComdat(cd);
+            auto* buckets_gv = create_rodata_global(
+                llvm::ConstantDataArray::get(ctx_, llvm::ArrayRef<uint32_t>(buckets)),
+                shape_name + ".buckets", 4, llvm::GlobalValue::LinkOnceODRLinkage, cd);
             buckets_ptr_i64 = llvm::ConstantExpr::getPtrToInt(buckets_gv, i64_ty_);
         }
     }
@@ -363,12 +303,8 @@ llvm::GlobalVariable* HybridLowerer::emit_static_shape_gv(const Ast::AstShape& s
          llvm::ConstantInt::get(i64_ty_, s.align),
          fm_init});
 
-    auto* shape_gv = new llvm::GlobalVariable(
-        mod_, shape_layout_ty_, /*isConstant=*/true, llvm::GlobalValue::LinkOnceODRLinkage,
-        sh_init, shape_name);
-    shape_gv->setAlignment(llvm::Align(8));
-    shape_gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-    if (cd) shape_gv->setComdat(cd);
+    auto* shape_gv = create_rodata_global(
+        sh_init, shape_name, 8, llvm::GlobalValue::LinkOnceODRLinkage, cd);
 
     static_shape_gv_cache_.emplace(shape_name, shape_gv);
     static_shapes_to_register_.push_back(shape_gv);
@@ -438,11 +374,17 @@ uint32_t HybridLowerer::register_const_entry(
         }
     }
     const_entries_.push_back(
-        ConstEntry{cid, size, eff_align, data_off, is_rodata, rodata_ptr, shape_const, std::move(spec)});
+        ConstEntry{size, data_off, is_rodata, rodata_ptr, shape_const, std::move(spec)});
     if (value_id > 0) {
         const_id_by_value_id_.emplace(value_id, cid);
     }
     return cid;
+}
+
+llvm::Value* HybridLowerer::emit_const_entry_data_ptr(const ConstEntry& e) {
+    return e.is_rodata
+        ? e.rodata_ptr
+        : builder_.CreateInBoundsGEP(i8_ty_, const_data_gv_, llvm::ConstantInt::get(i64_ty_, e.data_off));
 }
 
 llvm::Value* HybridLowerer::emit_load_const(uint32_t cid) {
@@ -450,10 +392,7 @@ llvm::Value* HybridLowerer::emit_load_const(uint32_t cid) {
     if (e.size == 0) {
         return make_lang_val(e.shape_const, llvm::ConstantPointerNull::get(ptr_ty_));
     }
-    llvm::Value* src_ptr = e.is_rodata
-        ? e.rodata_ptr
-        : builder_.CreateInBoundsGEP(i8_ty_, const_data_gv_, llvm::ConstantInt::get(i64_ty_, e.data_off));
-    return make_lang_val(e.shape_const, src_ptr);
+    return make_lang_val(e.shape_const, emit_const_entry_data_ptr(e));
 }
 
 uint32_t HybridLowerer::intern_const_sym(std::string_view text) {
@@ -488,30 +427,16 @@ uint32_t HybridLowerer::intern_const_value(const Ast::AstValue& av) {
             },
             [&](const Ast::SymbolVal& v) -> uint32_t {
                 static_sym_names_to_register_.insert(v.name);
-                const uint64_t sym_id = Utility::hash_symbol(v.name);
-                auto* gv = new llvm::GlobalVariable(
-                    mod_, i64_ty_, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
-                    llvm::ConstantInt::get(i64_ty_, sym_id), ".sym_val");
-                gv->setAlignment(llvm::Align(8));
-                gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+                auto* gv = create_rodata_global(
+                    llvm::ConstantInt::get(i64_ty_, Utility::hash_symbol(v.name)), ".sym_val", 8);
                 return register_const_entry(
                     sid, 8, 8, true, gv, emit_builtin_shape_addr_const(BuiltinShapeKind::Symbol),
                     ConstRodataSpec{});
             },
             [&](const Ast::ShapeVal& v) -> uint32_t {
-                llvm::Constant* target_sh = emit_static_shape_addr(v.shape);
-                auto* pad7 = llvm::ConstantAggregateZero::get(llvm::ArrayType::get(i8_ty_, 7));
-                llvm::Constant* init = llvm::ConstantStruct::get(
-                    ptr_layout_ty_,
-                    {target_sh,
-                     emit_builtin_shape_addr_const(BuiltinShapeKind::Meta),
-                     llvm::ConstantInt::get(i8_ty_, 0),
-                     pad7});
-                auto* gv = new llvm::GlobalVariable(
-                    mod_, ptr_layout_ty_, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
-                    init, ".shape_val");
-                gv->setAlignment(llvm::Align(8));
-                gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+                llvm::Constant* init = make_const_ptr_layout(
+                    emit_static_shape_addr(v.shape), emit_builtin_shape_addr_const(BuiltinShapeKind::Meta), 0);
+                auto* gv = create_rodata_global(init, ".shape_val", 8);
                 return register_const_entry(
                     sid, 24, 8, true, gv, emit_builtin_shape_addr_const(BuiltinShapeKind::Pointer),
                     ConstRodataSpec{});
@@ -580,12 +505,7 @@ llvm::Value* HybridLowerer::emit_u64_array_global(llvm::ArrayRef<uint64_t> vals,
     if (vals.empty()) {
         return llvm::ConstantPointerNull::get(ptr_ty_);
     }
-    auto* init = llvm::ConstantDataArray::get(ctx_, vals);
-    auto* gv = new llvm::GlobalVariable(
-        mod_, init->getType(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, prefix);
-    gv->setAlignment(llvm::Align(8));
-    gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-    return gv;
+    return create_rodata_global(llvm::ConstantDataArray::get(ctx_, vals), prefix, 8);
 }
 
 void HybridLowerer::finalize_const_table_and_emit_init() {
@@ -613,9 +533,8 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
     if (!static_sym_names_to_register_.empty()) {
         auto sym_fn = rt_fn("lang_rt_intern_sym", i64_ty_, {ptr_ty_, ptr_ty_, i64_ty_});
         for (const std::string& name : static_sym_names_to_register_) {
-            llvm::Value* str_ptr = emit_bytes_global(
-                reinterpret_cast<const uint8_t*>(name.data()), name.size(), ".sym");
-            builder_.CreateCall(sym_fn, {rt_ctx_arg(), str_ptr, llvm::ConstantInt::get(i64_ty_, name.size())});
+            builder_.CreateCall(
+                sym_fn, {rt_ctx_arg(), emit_bytes_global(name, ".sym"), llvm::ConstantInt::get(i64_ty_, name.size())});
         }
     }
 
@@ -638,12 +557,9 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                     builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
                 },
                 [&](const ConstFfiExternSpec& sp) {
-                    llvm::Value* lib_ptr = emit_bytes_global(
-                        reinterpret_cast<const uint8_t*>(sp.lib.data()), sp.lib.size(), ".flib");
-                    llvm::Value* sym_ptr = emit_bytes_global(
-                        reinterpret_cast<const uint8_t*>(sp.sym.data()), sp.sym.size(), ".fsym");
-                    llvm::Value* cc_ptr = emit_bytes_global(
-                        reinterpret_cast<const uint8_t*>(sp.cc.data()), sp.cc.size(), ".fcc");
+                    llvm::Value* lib_ptr = emit_bytes_global(sp.lib, ".flib");
+                    llvm::Value* sym_ptr = emit_bytes_global(sp.sym, ".fsym");
+                    llvm::Value* cc_ptr = emit_bytes_global(sp.cc, ".fcc");
                     llvm::Value* paddr = builder_.CreateCall(
                         rt_fn(
                             "lang_rt_make_ffi_extern",
@@ -657,10 +573,8 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                     builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
                 },
                 [&](const ConstFfiBindPtrSpec& sp) {
-                    llvm::Value* slot_ptr = emit_bytes_global(
-                        reinterpret_cast<const uint8_t*>(sp.fn_slot.data()), sp.fn_slot.size(), ".fslot");
-                    llvm::Value* cc_ptr = emit_bytes_global(
-                        reinterpret_cast<const uint8_t*>(sp.cc.data()), sp.cc.size(), ".fcc");
+                    llvm::Value* slot_ptr = emit_bytes_global(sp.fn_slot, ".fslot");
+                    llvm::Value* cc_ptr = emit_bytes_global(sp.cc, ".fcc");
                     llvm::Value* paddr = builder_.CreateCall(
                         rt_fn(
                             "lang_rt_make_ffi_bind_ptr",
@@ -684,9 +598,7 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                         const ConstEntry& child = const_entries_[f.child_id];
                         if (child.size > 0) {
                             llvm::Value* dst_ptr = data_slot_ptr(e.data_off + f.offset);
-                            llvm::Value* src_ptr = child.is_rodata
-                                ? child.rodata_ptr
-                                : data_slot_ptr(child.data_off);
+                            llvm::Value* src_ptr = emit_const_entry_data_ptr(child);
                             builder_.CreateMemCpy(
                                 dst_ptr, llvm::MaybeAlign(1), src_ptr, llvm::MaybeAlign(1),
                                 llvm::ConstantInt::get(i64_ty_, child.size));

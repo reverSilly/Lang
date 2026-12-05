@@ -119,11 +119,7 @@ Value RuntimeContext::bytes_slice(Value v, uint64_t start, uint64_t len) {
     if (start > total_sz || len > total_sz - start) {
         throw std::out_of_range("intrinsics.bytes_slice: out of range");
     }
-    uint64_t leaf = shapes.intern_leaf(len, 1);
-    if (len == 0) return Value{leaf, nullptr};
-    uint8_t* dst = scratch().alloc(len, 1);
-    std::memcpy(dst, v.ptr + start, len);
-    return Value{leaf, dst};
+    return make_raw_bytes(v.ptr + start, len);
 }
 
 Value RuntimeContext::bytes_concat(Value lhs, Value rhs) {
@@ -140,10 +136,6 @@ Value RuntimeContext::bytes_concat(Value lhs, Value rhs) {
     if (lsz > 0) std::memcpy(dst, lhs.ptr, lsz);
     if (rsz > 0) std::memcpy(dst + lsz, rhs.ptr, rsz);
     return Value{leaf, dst};
-}
-
-PointerLayout RuntimeContext::field(const PointerLayout& ptr, SymbolId sym) const noexcept {
-    return shapes.field_of(ptr, sym);
 }
 
 Value RuntimeContext::deref(const PointerLayout& ptr) {
@@ -195,6 +187,26 @@ void RuntimeContext::write(const PointerLayout& dst_ptr, Value val) {
     if (!src.empty()) {
         std::memcpy(reinterpret_cast<void*>(dst_ptr.addr), src.data(), src.size());
     }
+}
+
+int RuntimeContext::extract_exit_code(Value val) const noexcept {
+    const ShapeLayout* sl = val.shape();
+    if (!sl || val.shape_addr == 0) return 0;
+    auto low_byte = [&](uint64_t shape_addr, size_t offset) -> int {
+        size_t need = 0;
+        if (shape_addr == shapes.raw1_shape) need = 1;
+        else if (shape_addr == shapes.raw2_shape) need = 2;
+        else if (shape_addr == shapes.raw4_shape) need = 4;
+        else if (shape_addr == shapes.raw8_shape) need = 8;
+        if (need == 0 || offset + need > sl->size) return -1;
+        return static_cast<int>(val.ptr[offset]);
+    };
+    if (int r = low_byte(val.shape_addr, 0); r >= 0) return r;
+    const PointerLayout rel = sl->fields.get(Utility::hash_symbol("__raw"));
+    if (!rel.is_null()) {
+        if (int r = low_byte(rel.shape_ptr, static_cast<size_t>(rel.addr)); r >= 0) return r;
+    }
+    return 0;
 }
 
 std::string RuntimeContext::describe_shape(uint64_t shape_addr) const {

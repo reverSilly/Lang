@@ -1,6 +1,7 @@
 #include "Evaluator.h"
 #include "../runtime/PureOps.h"
 #include "../runtime/Profiler.h"
+#include "../utility/Overloaded.h"
 
 #include <cstring>
 #include <limits>
@@ -12,11 +13,6 @@
 namespace reverSilly::Lang::Eval {
 
 namespace {
-
-template <class... Ts>
-struct Overloaded : Ts... {
-    using Ts::operator()...;
-};
 
 uint64_t raw_shape_for_width(const Runtime::ShapeArena& shapes, uint8_t width) {
     switch (width) {
@@ -109,7 +105,7 @@ uint64_t intern_ast_shape(Runtime::RuntimeContext& rt, const Ast::AstShape& s) {
 
 Ast::AstIntrinsicSpec reify_intrinsic(
     const Runtime::RuntimeContext& rt, const Runtime::IntrinsicSpec& spec) {
-    return std::visit(Overloaded{
+    return std::visit(Utility::Overloaded{
         [&](const Runtime::IntBinOp& op) -> Ast::AstIntrinsicSpec {
             return Ast::AstIntBinOp{
                 op.op, op.width, std::string(rt.symbols.name(op.lhs)), std::string(rt.symbols.name(op.rhs))};
@@ -136,7 +132,7 @@ Ast::AstIntrinsicSpec reify_intrinsic(
 
 Runtime::IntrinsicSpec intern_intrinsic(
     Runtime::RuntimeContext& rt, const Ast::AstIntrinsicSpec& spec) {
-    return std::visit(Overloaded{
+    return std::visit(Utility::Overloaded{
         [&](const Ast::AstIntBinOp& op) -> Runtime::IntrinsicSpec {
             return Runtime::IntBinOp{op.op, op.width, rt.symbols.intern(op.lhs), rt.symbols.intern(op.rhs)};
         },
@@ -171,7 +167,7 @@ Ast::AstValue reify_ast_value(const Runtime::RuntimeContext& rt, const Runtime::
     }
     if (val.shape_addr == rt.shapes.pointer_shape) {
         auto p = rt.as<Runtime::PointerLayout>(val);
-        if (p.shape_ptr == rt.shapes.shape_meta && p.mutability == 0 && p.addr != 0 && rt.shapes.owns(p.addr)) {
+        if (p.mutability == 0 && rt.shapes.is_valid_shape_ptr(p)) {
             const auto* sl = reinterpret_cast<const Runtime::ShapeLayout*>(p.addr);
             return Ast::AstValue{Ast::ShapeVal{reify_shape(rt, sl)}};
         }
@@ -184,7 +180,7 @@ Ast::AstValue reify_ast_value(const Runtime::RuntimeContext& rt, const Runtime::
     }
     if (val.shape_addr == rt.shapes.prototype_shape) {
         const Runtime::PrototypeObject* obj = rt.prototypes.get(rt.as<uint64_t>(val));
-        return std::visit(Overloaded{
+        return std::visit(Utility::Overloaded{
             [&](const Runtime::AstProto& p) -> Ast::AstValue {
                 return Ast::AstValue{Ast::AstProtoVal{p.ast}};
             },
@@ -252,7 +248,7 @@ Ast::AstValue reify_ast_value(const Runtime::RuntimeContext& rt, const Runtime::
 }
 
 Runtime::Value intern_ast_value(Runtime::RuntimeContext& rt, const Ast::AstValue& av) {
-    return std::visit(Overloaded{
+    return std::visit(Utility::Overloaded{
         [&](const Ast::RawBytes& rb) -> Runtime::Value {
             uint64_t sh = rt.shapes.intern_leaf(rb.bytes.size(), rb.align);
             return rt.push(sh, rb.bytes);
@@ -313,43 +309,30 @@ Runtime::Value intern_ast_value(Runtime::RuntimeContext& rt, const Ast::AstValue
     }, av.data);
 }
 
-Runtime::Value Evaluator::run(const Ast::ExprPtr& expr) {
-    auto entry = run_main_entry(expr);
+Runtime::Value Evaluator::run_entry_sync(CoroEntry&& entry) {
+    std::coroutine_handle<> prev_handle = rt.active_coro->resume_handle;
     rt.active_coro->resume_handle = entry.handle;
     entry.handle.resume();
+    rt.active_coro->resume_handle = prev_handle;
     rt.flush_pending_reclaim();
     if (entry.handle.promise().exception) {
         std::rethrow_exception(entry.handle.promise().exception);
     }
     return std::move(entry.handle.promise().result);
+}
+
+Runtime::Value Evaluator::run(const Ast::ExprPtr& expr) {
+    return run_entry_sync(run_main_entry(expr));
 }
 
 Runtime::Value Evaluator::eval_proto_sync(uint64_t proto_addr, bool* out_is_break) {
     if (out_is_break) *out_is_break = false;
-    auto entry = run_proto_entry(proto_addr, out_is_break);
-    std::coroutine_handle<> prev_handle = rt.active_coro->resume_handle;
-    rt.active_coro->resume_handle = entry.handle;
-    entry.handle.resume();
-    rt.active_coro->resume_handle = prev_handle;
-    rt.flush_pending_reclaim();
-    if (entry.handle.promise().exception) {
-        std::rethrow_exception(entry.handle.promise().exception);
-    }
-    return std::move(entry.handle.promise().result);
+    return run_entry_sync(run_proto_entry(proto_addr, out_is_break));
 }
 
 Runtime::Value Evaluator::eval_block_sync(
     uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr) {
-    auto entry = run_block_entry(proto_addr, seeds, dst_ptr);
-    std::coroutine_handle<> prev_handle = rt.active_coro->resume_handle;
-    rt.active_coro->resume_handle = entry.handle;
-    entry.handle.resume();
-    rt.active_coro->resume_handle = prev_handle;
-    rt.flush_pending_reclaim();
-    if (entry.handle.promise().exception) {
-        std::rethrow_exception(entry.handle.promise().exception);
-    }
-    return std::move(entry.handle.promise().result);
+    return run_entry_sync(run_block_entry(proto_addr, seeds, dst_ptr));
 }
 
 CoroEntry Evaluator::run_main_entry(Ast::ExprPtr expr) {
@@ -363,31 +346,36 @@ CoroEntry Evaluator::run_proto_entry(uint64_t proto_addr, bool* out_is_break) {
     co_return std::move(out.value);
 }
 
-CoroEntry Evaluator::run_block_entry(
+EvalTask Evaluator::eval_block_into(
     uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr) {
     uint8_t* const m = rt.mark();
     Runtime::FrameDesc* child_frame = rt.active_coro->push_frame();
     Runtime::Value placed{};
     try {
         for (const auto& seed : seeds) {
-            Runtime::PointerLayout sp = child_frame->allocate_val(seed.val.shape_addr, rt.bytes(seed.val), seed.is_mut);
+            Runtime::PointerLayout sp = child_frame->allocate_val(
+                seed.val.shape_addr, rt.bytes(seed.val), seed.is_mut);
             if (!child_frame->bind(seed.sym, sp)) {
                 throw std::runtime_error("#block: duplicate seed symbol");
             }
         }
         EvalOutcome out = co_await eval_proto(proto_addr);
-        if (out.is_break) {
-            placed = rt.active_coro->finish_frame_break(out.value, dst_ptr);
-        } else {
-            placed = rt.active_coro->finish_frame_close(rt.shapes, dst_ptr);
-        }
+        placed = out.is_break
+            ? rt.active_coro->finish_frame_break(out.value, dst_ptr)
+            : rt.active_coro->finish_frame_close(rt.shapes, dst_ptr);
     } catch (...) {
         rt.active_coro->pop_frame();
         rt.reset(m);
         throw;
     }
     rt.reset(m);
-    co_return placed;
+    co_return EvalOutcome{placed, false};
+}
+
+CoroEntry Evaluator::run_block_entry(
+    uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr) {
+    EvalOutcome out = co_await eval_block_into(proto_addr, seeds, dst_ptr);
+    co_return out.value;
 }
 
 CoroEntry Evaluator::run_child_coro(Runtime::Coroutine* self, uint64_t proto_addr) {
@@ -465,183 +453,125 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
     auto flag_out = [&](bool b) {
         return rt.push<uint8_t>(rt.shapes.raw1_shape, b ? 1 : 0);
     };
+    auto dispatch_int = [&](uint8_t w, auto&& fn) -> Runtime::Value {
+        switch (w) {
+            case 1: return fn.template operator()<uint8_t>();
+            case 2: return fn.template operator()<uint16_t>();
+            case 4: return fn.template operator()<uint32_t>();
+            case 8: return fn.template operator()<uint64_t>();
+            default: throw std::runtime_error("intrinsic: unsupported byte width " + std::to_string(w));
+        }
+    };
+    auto dispatch_fp = [&](uint8_t w, auto&& fn) -> Runtime::Value {
+        if (w == 4) return fn.template operator()<float>();
+        if (w == 8) return fn.template operator()<double>();
+        throw std::runtime_error("intrinsic: unsupported float width " + std::to_string(w));
+    };
 
-    return std::visit(Overloaded{
+    return std::visit(Utility::Overloaded{
         [&](const Runtime::IntBinOp& op) -> Runtime::Value {
             using K = Runtime::IntBinKind;
             auto a_val = read_slot_bytes(rt, op.lhs, op.width);
             auto b_val = read_slot_bytes(rt, op.rhs, op.width);
-            auto run_w = [&]<typename U>(auto fn) -> Runtime::Value {
-                return raw_out(op.width, fn(rt.as<U>(a_val), rt.as<U>(b_val)));
-            };
-            auto dispatch = [&](auto fn8, auto fn16, auto fn32, auto fn64) -> Runtime::Value {
-                switch (op.width) {
-                    case 1: return run_w.template operator()<uint8_t>(fn8);
-                    case 2: return run_w.template operator()<uint16_t>(fn16);
-                    case 4: return run_w.template operator()<uint32_t>(fn32);
-                    case 8: return run_w.template operator()<uint64_t>(fn64);
-                    default: throw std::runtime_error("intrinsic: unsupported byte width " + std::to_string(op.width));
+            return dispatch_int(op.width, [&]<typename U>() -> Runtime::Value {
+                const U a = rt.as<U>(a_val), b = rt.as<U>(b_val);
+                auto run = [&](auto f8, auto f16, auto f32, auto f64) -> Runtime::Value {
+                    if constexpr (sizeof(U) == 1) return raw_out(1, f8(a, b));
+                    else if constexpr (sizeof(U) == 2) return raw_out(2, f16(a, b));
+                    else if constexpr (sizeof(U) == 4) return raw_out(4, f32(a, b));
+                    else return raw_out(8, f64(a, b));
+                };
+                switch (op.op) {
+                    case K::Add:    return run(lang_bc_add_i8,    lang_bc_add_i16,    lang_bc_add_i32,    lang_bc_add_i64);
+                    case K::Sub:    return run(lang_bc_sub_i8,    lang_bc_sub_i16,    lang_bc_sub_i32,    lang_bc_sub_i64);
+                    case K::Mul:    return run(lang_bc_mul_i8,    lang_bc_mul_i16,    lang_bc_mul_i32,    lang_bc_mul_i64);
+                    case K::SDiv:   return run(lang_bc_sdiv_i8,   lang_bc_sdiv_i16,   lang_bc_sdiv_i32,   lang_bc_sdiv_i64);
+                    case K::UDiv:   return run(lang_bc_udiv_i8,   lang_bc_udiv_i16,   lang_bc_udiv_i32,   lang_bc_udiv_i64);
+                    case K::SRem:   return run(lang_bc_srem_i8,   lang_bc_srem_i16,   lang_bc_srem_i32,   lang_bc_srem_i64);
+                    case K::URem:   return run(lang_bc_urem_i8,   lang_bc_urem_i16,   lang_bc_urem_i32,   lang_bc_urem_i64);
+                    case K::BitAnd: return run(lang_bc_bitand_i8, lang_bc_bitand_i16, lang_bc_bitand_i32, lang_bc_bitand_i64);
+                    case K::BitOr:  return run(lang_bc_bitor_i8,  lang_bc_bitor_i16,  lang_bc_bitor_i32,  lang_bc_bitor_i64);
+                    case K::BitXor: return run(lang_bc_bitxor_i8, lang_bc_bitxor_i16, lang_bc_bitxor_i32, lang_bc_bitxor_i64);
+                    case K::Shl:    return run(lang_bc_shl_i8,    lang_bc_shl_i16,    lang_bc_shl_i32,    lang_bc_shl_i64);
+                    case K::AShr:   return run(lang_bc_ashr_i8,   lang_bc_ashr_i16,   lang_bc_ashr_i32,   lang_bc_ashr_i64);
+                    case K::LShr:   return run(lang_bc_lshr_i8,   lang_bc_lshr_i16,   lang_bc_lshr_i32,   lang_bc_lshr_i64);
                 }
-            };
-            switch (op.op) {
-                case K::Add:    return dispatch(lang_bc_add_i8,    lang_bc_add_i16,    lang_bc_add_i32,    lang_bc_add_i64);
-                case K::Sub:    return dispatch(lang_bc_sub_i8,    lang_bc_sub_i16,    lang_bc_sub_i32,    lang_bc_sub_i64);
-                case K::Mul:    return dispatch(lang_bc_mul_i8,    lang_bc_mul_i16,    lang_bc_mul_i32,    lang_bc_mul_i64);
-                case K::SDiv:   return dispatch(lang_bc_sdiv_i8,   lang_bc_sdiv_i16,   lang_bc_sdiv_i32,   lang_bc_sdiv_i64);
-                case K::UDiv:   return dispatch(lang_bc_udiv_i8,   lang_bc_udiv_i16,   lang_bc_udiv_i32,   lang_bc_udiv_i64);
-                case K::SRem:   return dispatch(lang_bc_srem_i8,   lang_bc_srem_i16,   lang_bc_srem_i32,   lang_bc_srem_i64);
-                case K::URem:   return dispatch(lang_bc_urem_i8,   lang_bc_urem_i16,   lang_bc_urem_i32,   lang_bc_urem_i64);
-                case K::BitAnd: return dispatch(lang_bc_bitand_i8, lang_bc_bitand_i16, lang_bc_bitand_i32, lang_bc_bitand_i64);
-                case K::BitOr:  return dispatch(lang_bc_bitor_i8,  lang_bc_bitor_i16,  lang_bc_bitor_i32,  lang_bc_bitor_i64);
-                case K::BitXor: return dispatch(lang_bc_bitxor_i8, lang_bc_bitxor_i16, lang_bc_bitxor_i32, lang_bc_bitxor_i64);
-                case K::Shl:    return dispatch(lang_bc_shl_i8,    lang_bc_shl_i16,    lang_bc_shl_i32,    lang_bc_shl_i64);
-                case K::AShr:   return dispatch(lang_bc_ashr_i8,   lang_bc_ashr_i16,   lang_bc_ashr_i32,   lang_bc_ashr_i64);
-                case K::LShr:   return dispatch(lang_bc_lshr_i8,   lang_bc_lshr_i16,   lang_bc_lshr_i32,   lang_bc_lshr_i64);
-            }
-            throw std::runtime_error("Evaluator::eval_intrinsic: unknown IntBinKind");
+                throw std::runtime_error("Evaluator::eval_intrinsic: unknown IntBinKind");
+            });
         },
 
         [&](const Runtime::IntUnaryOp& op) -> Runtime::Value {
-            auto src_val = read_slot_bytes(rt, op.src, op.width);
-            if (op.op == Runtime::IntUnaryKind::BitNot) {
-                switch (op.width) {
-                    case 1: return raw_out(1, lang_bc_bitnot_i8(rt.as<uint8_t>(src_val)));
-                    case 2: return raw_out(2, lang_bc_bitnot_i16(rt.as<uint16_t>(src_val)));
-                    case 4: return raw_out(4, lang_bc_bitnot_i32(rt.as<uint32_t>(src_val)));
-                    case 8: return raw_out(8, lang_bc_bitnot_i64(rt.as<uint64_t>(src_val)));
-                }
+            if (op.op != Runtime::IntUnaryKind::BitNot) {
+                throw std::runtime_error("Evaluator::eval_intrinsic: unknown IntUnaryOp");
             }
-            throw std::runtime_error("Evaluator::eval_intrinsic: unknown IntUnaryOp");
+            auto src_val = read_slot_bytes(rt, op.src, op.width);
+            return dispatch_int(op.width, [&]<typename U>() -> Runtime::Value {
+                const U v = rt.as<U>(src_val);
+                if constexpr (sizeof(U) == 1) return raw_out(1, lang_bc_bitnot_i8(v));
+                else if constexpr (sizeof(U) == 2) return raw_out(2, lang_bc_bitnot_i16(v));
+                else if constexpr (sizeof(U) == 4) return raw_out(4, lang_bc_bitnot_i32(v));
+                else return raw_out(8, lang_bc_bitnot_i64(v));
+            });
         },
 
         [&](const Runtime::FloatBinOp& op) -> Runtime::Value {
             using K = Runtime::FloatBinKind;
             auto a_val = read_slot_bytes(rt, op.lhs, op.width);
             auto b_val = read_slot_bytes(rt, op.rhs, op.width);
-            if (op.width == 4) {
-                float a = rt.as<float>(a_val), b = rt.as<float>(b_val);
+            return dispatch_fp(op.width, [&]<typename F>() -> Runtime::Value {
+                const F a = rt.as<F>(a_val), b = rt.as<F>(b_val);
+                auto run = [&](auto f32, auto f64) -> Runtime::Value {
+                    if constexpr (sizeof(F) == 4) return raw_out(4, f32(a, b));
+                    else return raw_out(8, f64(a, b));
+                };
                 switch (op.op) {
-                    case K::Add: return raw_out(4, lang_bc_fadd_f32(a, b));
-                    case K::Sub: return raw_out(4, lang_bc_fsub_f32(a, b));
-                    case K::Mul: return raw_out(4, lang_bc_fmul_f32(a, b));
-                    case K::Div: return raw_out(4, lang_bc_fdiv_f32(a, b));
+                    case K::Add: return run(lang_bc_fadd_f32, lang_bc_fadd_f64);
+                    case K::Sub: return run(lang_bc_fsub_f32, lang_bc_fsub_f64);
+                    case K::Mul: return run(lang_bc_fmul_f32, lang_bc_fmul_f64);
+                    case K::Div: return run(lang_bc_fdiv_f32, lang_bc_fdiv_f64);
                 }
-            } else if (op.width == 8) {
-                double a = rt.as<double>(a_val), b = rt.as<double>(b_val);
-                switch (op.op) {
-                    case K::Add: return raw_out(8, lang_bc_fadd_f64(a, b));
-                    case K::Sub: return raw_out(8, lang_bc_fsub_f64(a, b));
-                    case K::Mul: return raw_out(8, lang_bc_fmul_f64(a, b));
-                    case K::Div: return raw_out(8, lang_bc_fdiv_f64(a, b));
-                }
-            }
-            throw std::runtime_error("Evaluator::eval_intrinsic: unknown FloatBinOp");
+                throw std::runtime_error("Evaluator::eval_intrinsic: unknown FloatBinOp");
+            });
         },
 
         [&](const Runtime::CastOp& op) -> Runtime::Value {
             using K = Runtime::CastKind;
             auto src_val = read_slot_bytes(rt, op.src, op.from_width);
-            auto read_u64 = [&]() -> uint64_t {
-                switch (op.from_width) {
-                    case 1: return rt.as<uint8_t>(src_val);
-                    case 2: return rt.as<uint16_t>(src_val);
-                    case 4: return rt.as<uint32_t>(src_val);
-                    case 8: return rt.as<uint64_t>(src_val);
-                    default: throw std::runtime_error("intrinsic: unsupported int width");
-                }
-            };
             switch (op.op) {
                 case K::SExt:
                 case K::ZExt:
-                case K::Trunc: {
-                    uint64_t u = read_u64();
-                    auto sel_from = [&](auto f8, auto f16, auto f32, auto f64) -> uint64_t {
-                        switch (op.from_width) {
-                            case 1: return f8(static_cast<uint8_t>(u));
-                            case 2: return f16(static_cast<uint16_t>(u));
-                            case 4: return f32(static_cast<uint32_t>(u));
-                            case 8: return f64(u);
-                            default: throw std::runtime_error("intrinsic: unsupported int width");
-                        }
-                    };
-                    auto to_w = [&](uint64_t res) -> Runtime::Value {
-                        switch (op.to_width) {
-                            case 1: return raw_out(1, static_cast<uint8_t>(res));
-                            case 2: return raw_out(2, static_cast<uint16_t>(res));
-                            case 4: return raw_out(4, static_cast<uint32_t>(res));
-                            case 8: return raw_out(8, res);
-                            default: throw std::runtime_error("intrinsic: unsupported int width");
-                        }
-                    };
-                    if (op.op == K::SExt) {
-                        switch (op.to_width) {
-                            case 1: return to_w(sel_from(lang_bc_sext_i8_to_i8, lang_bc_sext_i16_to_i8, lang_bc_sext_i32_to_i8, lang_bc_sext_i64_to_i8));
-                            case 2: return to_w(sel_from(lang_bc_sext_i8_to_i16, lang_bc_sext_i16_to_i16, lang_bc_sext_i32_to_i16, lang_bc_sext_i64_to_i16));
-                            case 4: return to_w(sel_from(lang_bc_sext_i8_to_i32, lang_bc_sext_i16_to_i32, lang_bc_sext_i32_to_i32, lang_bc_sext_i64_to_i32));
-                            case 8: return to_w(sel_from(lang_bc_sext_i8_to_i64, lang_bc_sext_i16_to_i64, lang_bc_sext_i32_to_i64, lang_bc_sext_i64_to_i64));
-                        }
-                    } else if (op.op == K::ZExt) {
-                        switch (op.to_width) {
-                            case 1: return to_w(sel_from(lang_bc_zext_i8_to_i8, lang_bc_zext_i16_to_i8, lang_bc_zext_i32_to_i8, lang_bc_zext_i64_to_i8));
-                            case 2: return to_w(sel_from(lang_bc_zext_i8_to_i16, lang_bc_zext_i16_to_i16, lang_bc_zext_i32_to_i16, lang_bc_zext_i64_to_i16));
-                            case 4: return to_w(sel_from(lang_bc_zext_i8_to_i32, lang_bc_zext_i16_to_i32, lang_bc_zext_i32_to_i32, lang_bc_zext_i64_to_i32));
-                            case 8: return to_w(sel_from(lang_bc_zext_i8_to_i64, lang_bc_zext_i16_to_i64, lang_bc_zext_i32_to_i64, lang_bc_zext_i64_to_i64));
-                        }
-                    } else {
-                        switch (op.to_width) {
-                            case 1: return to_w(sel_from(lang_bc_trunc_i8_to_i8, lang_bc_trunc_i16_to_i8, lang_bc_trunc_i32_to_i8, lang_bc_trunc_i64_to_i8));
-                            case 2: return to_w(sel_from(lang_bc_trunc_i8_to_i16, lang_bc_trunc_i16_to_i16, lang_bc_trunc_i32_to_i16, lang_bc_trunc_i64_to_i16));
-                            case 4: return to_w(sel_from(lang_bc_trunc_i8_to_i32, lang_bc_trunc_i16_to_i32, lang_bc_trunc_i32_to_i32, lang_bc_trunc_i64_to_i32));
-                            case 8: return to_w(sel_from(lang_bc_trunc_i8_to_i64, lang_bc_trunc_i16_to_i64, lang_bc_trunc_i32_to_i64, lang_bc_trunc_i64_to_i64));
-                        }
-                    }
-                    break;
-                }
+                case K::Trunc:
+                    return dispatch_int(op.from_width, [&]<typename SrcU>() -> Runtime::Value {
+                        const SrcU v = rt.as<SrcU>(src_val);
+                        return dispatch_int(op.to_width, [&]<typename DstU>() -> Runtime::Value {
+                            if (op.op == K::SExt) {
+                                return raw_out(op.to_width, static_cast<DstU>(static_cast<std::make_signed_t<DstU>>(static_cast<std::make_signed_t<SrcU>>(v))));
+                            }
+                            return raw_out(op.to_width, static_cast<DstU>(v));
+                        });
+                    });
                 case K::FPExt:   return raw_out(8, lang_bc_fpext_f32_to_f64(rt.as<float>(src_val)));
                 case K::FPTrunc: return raw_out(4, lang_bc_fptrunc_f64_to_f32(rt.as<double>(src_val)));
                 case K::SIToFP:
-                case K::UIToFP: {
-                    uint64_t u = read_u64();
-                    bool si = (op.op == K::SIToFP);
-                    if (op.to_width == 4) {
-                        switch (op.from_width) {
-                            case 1: return raw_out(4, (si ? lang_bc_sitofp_i8_to_f32 : lang_bc_uitofp_i8_to_f32)(static_cast<uint8_t>(u)));
-                            case 2: return raw_out(4, (si ? lang_bc_sitofp_i16_to_f32 : lang_bc_uitofp_i16_to_f32)(static_cast<uint16_t>(u)));
-                            case 4: return raw_out(4, (si ? lang_bc_sitofp_i32_to_f32 : lang_bc_uitofp_i32_to_f32)(static_cast<uint32_t>(u)));
-                            case 8: return raw_out(4, (si ? lang_bc_sitofp_i64_to_f32 : lang_bc_uitofp_i64_to_f32)(u));
-                        }
-                    } else if (op.to_width == 8) {
-                        switch (op.from_width) {
-                            case 1: return raw_out(8, (si ? lang_bc_sitofp_i8_to_f64 : lang_bc_uitofp_i8_to_f64)(static_cast<uint8_t>(u)));
-                            case 2: return raw_out(8, (si ? lang_bc_sitofp_i16_to_f64 : lang_bc_uitofp_i16_to_f64)(static_cast<uint16_t>(u)));
-                            case 4: return raw_out(8, (si ? lang_bc_sitofp_i32_to_f64 : lang_bc_uitofp_i32_to_f64)(static_cast<uint32_t>(u)));
-                            case 8: return raw_out(8, (si ? lang_bc_sitofp_i64_to_f64 : lang_bc_uitofp_i64_to_f64)(u));
-                        }
-                    }
-                    break;
-                }
+                case K::UIToFP:
+                    return dispatch_int(op.from_width, [&]<typename SrcU>() -> Runtime::Value {
+                        const SrcU v = rt.as<SrcU>(src_val);
+                        return dispatch_fp(op.to_width, [&]<typename DstF>() -> Runtime::Value {
+                            return raw_out(op.to_width, op.op == K::SIToFP
+                                ? static_cast<DstF>(static_cast<std::make_signed_t<SrcU>>(v))
+                                : static_cast<DstF>(v));
+                        });
+                    });
                 case K::FPToSI:
-                case K::FPToUI: {
-                    bool si = (op.op == K::FPToSI);
-                    if (op.from_width == 4) {
-                        float v = rt.as<float>(src_val);
-                        switch (op.to_width) {
-                            case 1: return raw_out(1, (si ? lang_bc_fptosi_f32_to_i8 : lang_bc_fptoui_f32_to_i8)(v));
-                            case 2: return raw_out(2, (si ? lang_bc_fptosi_f32_to_i16 : lang_bc_fptoui_f32_to_i16)(v));
-                            case 4: return raw_out(4, (si ? lang_bc_fptosi_f32_to_i32 : lang_bc_fptoui_f32_to_i32)(v));
-                            case 8: return raw_out(8, (si ? lang_bc_fptosi_f32_to_i64 : lang_bc_fptoui_f32_to_i64)(v));
-                        }
-                    } else if (op.from_width == 8) {
-                        double v = rt.as<double>(src_val);
-                        switch (op.to_width) {
-                            case 1: return raw_out(1, (si ? lang_bc_fptosi_f64_to_i8 : lang_bc_fptoui_f64_to_i8)(v));
-                            case 2: return raw_out(2, (si ? lang_bc_fptosi_f64_to_i16 : lang_bc_fptoui_f64_to_i16)(v));
-                            case 4: return raw_out(4, (si ? lang_bc_fptosi_f64_to_i32 : lang_bc_fptoui_f64_to_i32)(v));
-                            case 8: return raw_out(8, (si ? lang_bc_fptosi_f64_to_i64 : lang_bc_fptoui_f64_to_i64)(v));
-                        }
-                    }
-                    break;
-                }
+                case K::FPToUI:
+                    return dispatch_fp(op.from_width, [&]<typename SrcF>() -> Runtime::Value {
+                        const SrcF v = rt.as<SrcF>(src_val);
+                        return dispatch_int(op.to_width, [&]<typename DstU>() -> Runtime::Value {
+                            return raw_out(op.to_width, op.op == K::FPToSI
+                                ? static_cast<DstU>(static_cast<std::make_signed_t<DstU>>(v))
+                                : static_cast<DstU>(v));
+                        });
+                    });
             }
             throw std::runtime_error("Evaluator::eval_intrinsic: unknown CastKind");
         },
@@ -654,32 +584,31 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                 return flag_out(lang_bc_eq_bytes(rt.bytes(a_val).data(), rt.bytes(b_val).data(), op.width) != 0);
             }
             if (op.op == K::FEq || op.op == K::FLt || op.op == K::FLe) {
-                if (op.width == 4) {
-                    float a = rt.as<float>(a_val), b = rt.as<float>(b_val);
-                    return flag_out((op.op == K::FEq ? lang_bc_feq_f32 : (op.op == K::FLt ? lang_bc_flt_f32 : lang_bc_fle_f32))(a, b) != 0);
-                } else if (op.width == 8) {
-                    double a = rt.as<double>(a_val), b = rt.as<double>(b_val);
-                    return flag_out((op.op == K::FEq ? lang_bc_feq_f64 : (op.op == K::FLt ? lang_bc_flt_f64 : lang_bc_fle_f64))(a, b) != 0);
-                }
-            } else {
-                auto cmp_i = [&](auto fn8, auto fn16, auto fn32, auto fn64) -> Runtime::Value {
-                    switch (op.width) {
-                        case 1: return flag_out(fn8(rt.as<uint8_t>(a_val), rt.as<uint8_t>(b_val)) != 0);
-                        case 2: return flag_out(fn16(rt.as<uint16_t>(a_val), rt.as<uint16_t>(b_val)) != 0);
-                        case 4: return flag_out(fn32(rt.as<uint32_t>(a_val), rt.as<uint32_t>(b_val)) != 0);
-                        case 8: return flag_out(fn64(rt.as<uint64_t>(a_val), rt.as<uint64_t>(b_val)) != 0);
-                        default: throw std::runtime_error("intrinsic: unsupported int width");
+                return dispatch_fp(op.width, [&]<typename F>() -> Runtime::Value {
+                    const F a = rt.as<F>(a_val), b = rt.as<F>(b_val);
+                    if constexpr (sizeof(F) == 4) {
+                        return flag_out((op.op == K::FEq ? lang_bc_feq_f32 : (op.op == K::FLt ? lang_bc_flt_f32 : lang_bc_fle_f32))(a, b) != 0);
+                    } else {
+                        return flag_out((op.op == K::FEq ? lang_bc_feq_f64 : (op.op == K::FLt ? lang_bc_flt_f64 : lang_bc_fle_f64))(a, b) != 0);
                     }
+                });
+            }
+            return dispatch_int(op.width, [&]<typename U>() -> Runtime::Value {
+                const U a = rt.as<U>(a_val), b = rt.as<U>(b_val);
+                auto run = [&](auto f8, auto f16, auto f32, auto f64) -> Runtime::Value {
+                    if constexpr (sizeof(U) == 1) return flag_out(f8(a, b) != 0);
+                    else if constexpr (sizeof(U) == 2) return flag_out(f16(a, b) != 0);
+                    else if constexpr (sizeof(U) == 4) return flag_out(f32(a, b) != 0);
+                    else return flag_out(f64(a, b) != 0);
                 };
                 switch (op.op) {
-                    case K::SLt: return cmp_i(lang_bc_slt_i8, lang_bc_slt_i16, lang_bc_slt_i32, lang_bc_slt_i64);
-                    case K::ULt: return cmp_i(lang_bc_ult_i8, lang_bc_ult_i16, lang_bc_ult_i32, lang_bc_ult_i64);
-                    case K::SLe: return cmp_i(lang_bc_sle_i8, lang_bc_sle_i16, lang_bc_sle_i32, lang_bc_sle_i64);
-                    case K::ULe: return cmp_i(lang_bc_ule_i8, lang_bc_ule_i16, lang_bc_ule_i32, lang_bc_ule_i64);
-                    default: break;
+                    case K::SLt: return run(lang_bc_slt_i8, lang_bc_slt_i16, lang_bc_slt_i32, lang_bc_slt_i64);
+                    case K::ULt: return run(lang_bc_ult_i8, lang_bc_ult_i16, lang_bc_ult_i32, lang_bc_ult_i64);
+                    case K::SLe: return run(lang_bc_sle_i8, lang_bc_sle_i16, lang_bc_sle_i32, lang_bc_sle_i64);
+                    case K::ULe: return run(lang_bc_ule_i8, lang_bc_ule_i16, lang_bc_ule_i32, lang_bc_ule_i64);
+                    default: throw std::runtime_error("Evaluator::eval_intrinsic: unknown CmpKind");
                 }
-            }
-            throw std::runtime_error("Evaluator::eval_intrinsic: unknown CmpKind");
+            });
         },
 
         [&](const Runtime::RuntimeOp& op) -> Runtime::Value {
@@ -781,32 +710,21 @@ EvalTask Evaluator::eval_proto(uint64_t proto_addr) {
         bool brk = std::exchange(pending_break_, false);
         co_return EvalOutcome{rt.commit(m, out), brk};
     }
-    Runtime::Value val = std::visit(Overloaded{
-        [](const Runtime::AstProto&) -> Runtime::Value {
-            throw std::logic_error("Evaluator::eval_proto: AstProto handled above");
-        },
-        [](const Runtime::NativeProto&) -> Runtime::Value {
-            throw std::logic_error("Evaluator::eval_proto: NativeProto handled above");
-        },
-        [&](const Runtime::FfiProto& p) -> Runtime::Value {
-            return rt.ffi_cache.call_extern(rt, p.binding);
-        },
-        [&](const Runtime::FfiBindPtrProto& p) -> Runtime::Value {
-            Runtime::Value fn_val = read_slot_bytes(rt, p.spec.fn_slot, 8);
-            void* fn_ptr = reinterpret_cast<void*>(rt.as<uint64_t>(fn_val));
-            if (!fn_ptr) {
-                throw std::runtime_error("#evaluate: ffi.bind_ptr received null function pointer");
-            }
-            return rt.make_proto(rt.prototypes.create_bound_ffi(Runtime::BoundFfiSpec{
-                fn_ptr, p.spec.args_shape_addr, p.spec.ret_shape_addr, p.spec.cc}));
-        },
-        [&](const Runtime::BoundFfiProto& p) -> Runtime::Value {
-            return rt.ffi_cache.call_bound(rt, p.spec);
-        },
-        [&](const Runtime::IntrinsicProto& p) -> Runtime::Value {
-            return eval_intrinsic(p.spec);
-        },
-    }, obj->payload);
+    Runtime::Value val{};
+    if (const auto* p = std::get_if<Runtime::FfiProto>(&obj->payload)) {
+        val = rt.ffi_cache.call_extern(rt, p->binding);
+    } else if (const auto* p = std::get_if<Runtime::FfiBindPtrProto>(&obj->payload)) {
+        void* fn_ptr = reinterpret_cast<void*>(rt.as<uint64_t>(read_slot_bytes(rt, p->spec.fn_slot, 8)));
+        if (!fn_ptr) {
+            throw std::runtime_error("#evaluate: ffi.bind_ptr received null function pointer");
+        }
+        val = rt.make_proto(rt.prototypes.create_bound_ffi(Runtime::BoundFfiSpec{
+            fn_ptr, p->spec.args_shape_addr, p->spec.ret_shape_addr, p->spec.cc}));
+    } else if (const auto* p = std::get_if<Runtime::BoundFfiProto>(&obj->payload)) {
+        val = rt.ffi_cache.call_bound(rt, p->spec);
+    } else if (const auto* p = std::get_if<Runtime::IntrinsicProto>(&obj->payload)) {
+        val = eval_intrinsic(p->spec);
+    }
     co_return EvalOutcome{rt.commit(m, val), false};
 }
 
@@ -898,30 +816,10 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
                 });
             }
             uint8_t* dst_ptr = rt.active_coro->frame_stack.mark();
-            Runtime::FrameDesc* child_frame = rt.active_coro->push_frame();
-            Runtime::Value placed{};
-            try {
-                for (const auto& seed : seeds) {
-                    Runtime::PointerLayout sp = child_frame->allocate_val(
-                        seed.val.shape_addr, rt.bytes(seed.val), seed.is_mut);
-                    if (!child_frame->bind(seed.sym, sp)) {
-                        throw std::runtime_error("#block: duplicate seed symbol");
-                    }
-                }
-                EvalOutcome out = co_await eval_proto(proto_addr);
-                if (out.is_break) {
-                    placed = rt.active_coro->finish_frame_break(out.value, dst_ptr);
-                } else {
-                    placed = rt.active_coro->finish_frame_close(rt.shapes, dst_ptr);
-                }
-            } catch (...) {
-                rt.active_coro->pop_frame();
-                rt.reset(m);
-                throw;
-            }
+            EvalOutcome block_out = co_await eval_block_into(proto_addr, seeds, dst_ptr);
             rt.reset(m);
             Runtime::PointerLayout slot_ptr = rt.current_frame()->register_live_slot(
-                placed.ptr, placed.shape_addr, is_mut);
+                block_out.value.ptr, block_out.value.shape_addr, is_mut);
             co_return EvalOutcome{rt.make_pointer(slot_ptr), false};
         }
         case K::New: {
@@ -937,7 +835,6 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
             Runtime::Coroutine* child = rt.coroutines.create(
                 static_cast<size_t>(frame_bytes), static_cast<size_t>(scratch_bytes));
             child->state = Runtime::CoroutineState::Suspended;
-            child->proto_addr = proto_addr;
             child->push_frame();
 
             CoroEntry entry = run_child_coro(child, proto_addr);
@@ -966,7 +863,7 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
             expect_shape(args[0], rt.shapes.pointer_shape, "#allocate: arg 0 must be Pointer(Shape)");
             expect_shape(args[1], rt.shapes.raw1_shape, "#allocate: arg 1 must be bytes(1, 1)");
             auto sp = rt.as<Runtime::PointerLayout>(args[0]);
-            if (sp.shape_ptr != rt.shapes.shape_meta || sp.addr == 0 || !rt.shapes.owns(sp.addr)) {
+            if (!rt.shapes.is_valid_shape_ptr(sp)) {
                 throw std::runtime_error("#allocate: arg 0 must be a valid Pointer(Shape) in ShapeArena");
             }
             bool is_mut = rt.as<uint8_t>(args[1]) != 0;

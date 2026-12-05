@@ -30,57 +30,30 @@ Runtime::Value runtime_intrinsic(Runtime::RuntimeContext& rt, Runtime::RuntimeIn
     return rt.make_proto(rt.prototypes.create_intrinsic(Runtime::RuntimeOp{kind}));
 }
 
-template <Runtime::IntBinKind Kind>
-Runtime::Value make_int_binop_factory(Runtime::RuntimeContext& rt, std::string name) {
+template <typename OpT, auto WidthFn, auto Kind>
+Runtime::Value make_binop_factory(Runtime::RuntimeContext& rt, std::string name) {
     return native_proto(rt, "capabilities.intrinsics." + name, [name](Evaluator& ev) {
         auto args = frame_view(ev, "capabilities.intrinsics");
-        Runtime::IntBinOp op{Kind, read_int_width(args, "width", name), args.symbol("lhs"), args.symbol("rhs")};
+        OpT op{Kind, WidthFn(args, "width", name), args.symbol("lhs"), args.symbol("rhs")};
         return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
     });
 }
 
-template <Runtime::IntBinKind SignedKind, Runtime::IntBinKind UnsignedKind>
-Runtime::Value make_signed_int_binop_factory(Runtime::RuntimeContext& rt, std::string name) {
+template <typename OpT, auto SignedKind, auto UnsignedKind>
+Runtime::Value make_signed_binop_factory(Runtime::RuntimeContext& rt, std::string name) {
     return native_proto(rt, "capabilities.intrinsics." + name, [name](Evaluator& ev) {
         auto args = frame_view(ev, "capabilities.intrinsics");
-        Runtime::IntBinOp op{
-            args.flag("signed") ? SignedKind : UnsignedKind,
-            read_int_width(args, "width", name),
-            args.symbol("lhs"),
-            args.symbol("rhs"),
-        };
+        OpT op{args.flag("signed") ? SignedKind : UnsignedKind,
+               read_int_width(args, "width", name), args.symbol("lhs"), args.symbol("rhs")};
         return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
     });
 }
 
-template <Runtime::FloatBinKind Kind>
-Runtime::Value make_float_binop_factory(Runtime::RuntimeContext& rt, std::string name) {
-    return native_proto(rt, "capabilities.intrinsics." + name, [name](Evaluator& ev) {
-        auto args = frame_view(ev, "capabilities.intrinsics");
-        Runtime::FloatBinOp op{Kind, read_float_width(args, "width", name), args.symbol("lhs"), args.symbol("rhs")};
-        return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
-    });
-}
-
-template <Runtime::CmpKind SignedKind, Runtime::CmpKind UnsignedKind>
-Runtime::Value make_int_cmp_factory(Runtime::RuntimeContext& rt, std::string name) {
-    return native_proto(rt, "capabilities.intrinsics." + name, [name](Evaluator& ev) {
-        auto args = frame_view(ev, "capabilities.intrinsics");
-        Runtime::CmpOp op{
-            args.flag("signed") ? SignedKind : UnsignedKind,
-            read_int_width(args, "width", name),
-            args.symbol("lhs"),
-            args.symbol("rhs"),
-        };
-        return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
-    });
-}
-
-template <Runtime::CmpKind Kind>
-Runtime::Value make_float_cmp_factory(Runtime::RuntimeContext& rt, std::string name) {
-    return native_proto(rt, "capabilities.intrinsics." + name, [name](Evaluator& ev) {
-        auto args = frame_view(ev, "capabilities.intrinsics");
-        Runtime::CmpOp op{Kind, read_float_width(args, "width", name), args.symbol("lhs"), args.symbol("rhs")};
+template <Runtime::CastKind Kind, uint8_t FromW, uint8_t ToW>
+Runtime::Value make_fixed_cast_factory(Runtime::RuntimeContext& rt, const char* name) {
+    std::string full = std::string("capabilities.intrinsics.") + name;
+    return native_proto(rt, full, [full](Evaluator& ev) {
+        Runtime::CastOp op{Kind, FromW, ToW, frame_view(ev, full).symbol("src")};
         return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
     });
 }
@@ -153,23 +126,23 @@ Runtime::Value build_intrinsics_module(Runtime::RuntimeContext& rt) {
 
     return build_struct(rt, {
         // Integer binary arithmetic -> bytes(width)
-        {"add_int", make_int_binop_factory<IB::Add>(rt, "add_int")},
-        {"sub_int", make_int_binop_factory<IB::Sub>(rt, "sub_int")},
-        {"mul_int", make_int_binop_factory<IB::Mul>(rt, "mul_int")},
-        {"div_int", make_signed_int_binop_factory<IB::SDiv, IB::UDiv>(rt, "div_int")},
-        {"rem_int", make_signed_int_binop_factory<IB::SRem, IB::URem>(rt, "rem_int")},
+        {"add_int", make_binop_factory<Runtime::IntBinOp, read_int_width, IB::Add>(rt, "add_int")},
+        {"sub_int", make_binop_factory<Runtime::IntBinOp, read_int_width, IB::Sub>(rt, "sub_int")},
+        {"mul_int", make_binop_factory<Runtime::IntBinOp, read_int_width, IB::Mul>(rt, "mul_int")},
+        {"div_int", make_signed_binop_factory<Runtime::IntBinOp, IB::SDiv, IB::UDiv>(rt, "div_int")},
+        {"rem_int", make_signed_binop_factory<Runtime::IntBinOp, IB::SRem, IB::URem>(rt, "rem_int")},
 
         // Bitwise & shift -> bytes(width)
-        {"bit_and", make_int_binop_factory<IB::BitAnd>(rt, "bit_and")},
-        {"bit_or", make_int_binop_factory<IB::BitOr>(rt, "bit_or")},
-        {"bit_xor", make_int_binop_factory<IB::BitXor>(rt, "bit_xor")},
+        {"bit_and", make_binop_factory<Runtime::IntBinOp, read_int_width, IB::BitAnd>(rt, "bit_and")},
+        {"bit_or",  make_binop_factory<Runtime::IntBinOp, read_int_width, IB::BitOr>(rt, "bit_or")},
+        {"bit_xor", make_binop_factory<Runtime::IntBinOp, read_int_width, IB::BitXor>(rt, "bit_xor")},
         {"bit_not", native_proto(rt, "capabilities.intrinsics.bit_not", [](Evaluator& ev) {
             auto args = frame_view(ev, "capabilities.intrinsics.bit_not");
             Runtime::IntUnaryOp op{IU::BitNot, read_int_width(args, "width", "bit_not"), args.symbol("src")};
             return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
         })},
-        {"shl", make_int_binop_factory<IB::Shl>(rt, "shl")},
-        {"shr", make_signed_int_binop_factory<IB::AShr, IB::LShr>(rt, "shr")},
+        {"shl", make_binop_factory<Runtime::IntBinOp, read_int_width, IB::Shl>(rt, "shl")},
+        {"shr", make_signed_binop_factory<Runtime::IntBinOp, IB::AShr, IB::LShr>(rt, "shr")},
 
         // Integer width conversions -> bytes(to_width)
         {"ext_int", native_proto(rt, "capabilities.intrinsics.ext_int", [](Evaluator& ev) {
@@ -190,20 +163,14 @@ Runtime::Value build_intrinsics_module(Runtime::RuntimeContext& rt) {
         })},
 
         // Float binary arithmetic -> bytes(width)
-        {"add_float", make_float_binop_factory<FB::Add>(rt, "add_float")},
-        {"sub_float", make_float_binop_factory<FB::Sub>(rt, "sub_float")},
-        {"mul_float", make_float_binop_factory<FB::Mul>(rt, "mul_float")},
-        {"div_float", make_float_binop_factory<FB::Div>(rt, "div_float")},
+        {"add_float", make_binop_factory<Runtime::FloatBinOp, read_float_width, FB::Add>(rt, "add_float")},
+        {"sub_float", make_binop_factory<Runtime::FloatBinOp, read_float_width, FB::Sub>(rt, "sub_float")},
+        {"mul_float", make_binop_factory<Runtime::FloatBinOp, read_float_width, FB::Mul>(rt, "mul_float")},
+        {"div_float", make_binop_factory<Runtime::FloatBinOp, read_float_width, FB::Div>(rt, "div_float")},
 
         // Float / integer conversions -> bytes(to_width)
-        {"ext_float", native_proto(rt, "capabilities.intrinsics.ext_float", [](Evaluator& ev) {
-            Runtime::CastOp op{CK::FPExt, 4, 8, frame_view(ev, "capabilities.intrinsics.ext_float").symbol("src")};
-            return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
-        })},
-        {"trunc_float", native_proto(rt, "capabilities.intrinsics.trunc_float", [](Evaluator& ev) {
-            Runtime::CastOp op{CK::FPTrunc, 8, 4, frame_view(ev, "capabilities.intrinsics.trunc_float").symbol("src")};
-            return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
-        })},
+        {"ext_float",   make_fixed_cast_factory<CK::FPExt, 4, 8>(rt, "ext_float")},
+        {"trunc_float", make_fixed_cast_factory<CK::FPTrunc, 8, 4>(rt, "trunc_float")},
         {"int_to_float", native_proto(rt, "capabilities.intrinsics.int_to_float", [](Evaluator& ev) {
             auto args = frame_view(ev, "capabilities.intrinsics.int_to_float");
             uint8_t from_w = read_int_width(args, "from", "int_to_float");
@@ -229,11 +196,11 @@ Runtime::Value build_intrinsics_module(Runtime::RuntimeContext& rt) {
             Runtime::CmpOp op{CM::EqBytes, static_cast<uint8_t>(w), args.symbol("lhs"), args.symbol("rhs")};
             return ev.rt.make_proto(ev.rt.prototypes.create_intrinsic(op));
         })},
-        {"lt_int", make_int_cmp_factory<CM::SLt, CM::ULt>(rt, "lt_int")},
-        {"le_int", make_int_cmp_factory<CM::SLe, CM::ULe>(rt, "le_int")},
-        {"eq_float", make_float_cmp_factory<CM::FEq>(rt, "eq_float")},
-        {"lt_float", make_float_cmp_factory<CM::FLt>(rt, "lt_float")},
-        {"le_float", make_float_cmp_factory<CM::FLe>(rt, "le_float")},
+        {"lt_int",   make_signed_binop_factory<Runtime::CmpOp, CM::SLt, CM::ULt>(rt, "lt_int")},
+        {"le_int",   make_signed_binop_factory<Runtime::CmpOp, CM::SLe, CM::ULe>(rt, "le_int")},
+        {"eq_float", make_binop_factory<Runtime::CmpOp, read_float_width, CM::FEq>(rt, "eq_float")},
+        {"lt_float", make_binop_factory<Runtime::CmpOp, read_float_width, CM::FLt>(rt, "lt_float")},
+        {"le_float", make_binop_factory<Runtime::CmpOp, read_float_width, CM::FLe>(rt, "le_float")},
 
         // RawBytes indexing, slicing & concatenation (stageable IntrinsicProto)
         {"bytes_at", runtime_intrinsic(rt, Runtime::RuntimeIntrinsicKind::BytesAt)},

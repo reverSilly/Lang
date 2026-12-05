@@ -30,12 +30,6 @@ int main(int argc, char** argv) {
     oss << ifs.rdbuf();
     const std::string source = oss.str();
 
-    std::vector<std::string_view> cli_args;
-    cli_args.reserve(static_cast<size_t>(argc - 2));
-    for (int i = 2; i < argc; ++i) {
-        cli_args.emplace_back(argv[i]);
-    }
-
     auto parse_env_stack = [](const char* name, size_t fallback) -> size_t {
         const char* val = std::getenv(name);
         if (!val || *val == '\0') return fallback;
@@ -54,7 +48,7 @@ int main(int argc, char** argv) {
             "LANG_SCRATCH_STACK_BYTES", reverSilly::Lang::Utility::VirtualStack::kDefaultReserveBytes);
         reverSilly::Lang::Runtime::RuntimeContext rt(frame_bytes, scratch_bytes);
         reverSilly::Lang::Eval::install_all_capabilities(rt);
-        reverSilly::Lang::Eval::install_cli_args(rt, cli_args);
+        reverSilly::Lang::Eval::install_cli_args(rt, argc, argv, 2);
         reverSilly::Lang::Eval::Evaluator ev(rt);
         reverSilly::Lang::Parser::Frontend fe;
 
