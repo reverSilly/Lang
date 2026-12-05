@@ -133,10 +133,10 @@ struct ProtoMeta {
     std::string snippet;
 };
 
-std::string make_snippet(const Ast::ExprPtr& ast, const Ast::AstIndex* idx = nullptr, size_t max_len = 110) {
+std::string make_snippet(const Ast::ExprPtr& ast, const Analysis::AstIndex* idx = nullptr, size_t max_len = 110) {
     if (!ast) return "<null>";
     Ast::AstPrintOptions po;
-    po.index = idx;
+    if (idx) po.value_id_fn = [idx](const Ast::AstValue& av) { return idx->value_id(av); };
     std::string s = Ast::to_text(ast, po);
     const std::string marker = "! --- Root ---";
     if (auto pos = s.find(marker); pos != std::string::npos) {
@@ -392,7 +392,7 @@ int main(int argc, char** argv) {
             if (pid == 0) {
                 Ast::AstPrintOptions po;
                 po.annotate_expr = [&](const Ast::Expr* e) { return res.describe_expr(e); };
-                po.index = facts.index.get();
+                po.value_id_fn = [&](const Ast::AstValue& av) { return facts.index->value_id(av); };
                 std::cout << Ast::to_text(root_ast, po) << "\n";
             } else if (const Ast::AstValue* av = facts.index->value(pid)) {
                 if (auto* pv = std::get_if<Ast::AstProtoVal>(&av->data)) {
@@ -403,7 +403,7 @@ int main(int argc, char** argv) {
                     }
                     Ast::AstPrintOptions po;
                     po.annotate_expr = [&](const Ast::Expr* e) { return res.describe_expr(e); };
-                po.index = facts.index.get();
+                    po.value_id_fn = [&](const Ast::AstValue& av) { return facts.index->value_id(av); };
                     std::cout << Ast::to_text(pv->ast, po) << "\n";
                 } else {
                     std::cout << "(non-AST prototype)\n";

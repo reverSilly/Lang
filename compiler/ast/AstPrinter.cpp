@@ -1,4 +1,5 @@
 #include "AstPrinter.h"
+#include "AstKey.h"
 #include "../utility/Overloaded.h"
 
 #include <cctype>
@@ -149,19 +150,12 @@ public:
 
     std::string run(const ExprPtr& root) {
         if (!root) return "! Core AST (null)\n<null>\n";
-        std::shared_ptr<AstIndex> owned_index;
-        idx_ = opts_.index;
-        if (!idx_) {
-            owned_index = AstIndex::build(root);
-            idx_ = owned_index.get();
-        }
-        val_refs_.assign(idx_->value_count() + 1, 0);
         count_expr(root);
 
         for (int32_t vid : val_order_) {
-            const AstValue* av = idx_->value(vid);
-            if (av && !is_atomic_value(*av) && val_refs_[static_cast<size_t>(vid)] >= 2) {
-                uint32_t label = opts_.index ? static_cast<uint32_t>(vid) : static_cast<uint32_t>(pooled_.size());
+            const AstValue* av = val_ptr_.at(vid);
+            if (av && !is_atomic_value(*av) && val_refs_[vid] >= 2) {
+                uint32_t label = opts_.value_id_fn ? static_cast<uint32_t>(vid) : static_cast<uint32_t>(pooled_.size());
                 pool_id_.emplace(vid, label);
                 pooled_.push_back(vid);
             }
@@ -177,9 +171,9 @@ public:
             for (int32_t vid : pooled_) {
                 const uint32_t label = pool_id_.at(vid);
                 std::ostringstream body;
-                write_value_body(body, *idx_->value(vid), 0);
+                write_value_body(body, *val_ptr_.at(vid), 0);
                 std::string s = body.str();
-                out << "@v" << label << " = ! ref=" << val_refs_[static_cast<size_t>(vid)] << " ! " << s;
+                out << "@v" << label << " = ! ref=" << val_refs_[vid] << " ! " << s;
                 if (s.find('\n') != std::string::npos) out << " ! end @v" << label << " !";
                 out << '\n';
             }
@@ -191,10 +185,28 @@ public:
     }
 
 private:
+    std::optional<int32_t> lookup_val_id(const AstValue& av, bool create) {
+        if (opts_.value_id_fn) return opts_.value_id_fn(av);
+        std::string key = ast_value_key(
+            av, fmt_shape,
+            [](const ExprPtr& p) -> uintptr_t { return reinterpret_cast<uintptr_t>(p.get()); },
+            [&](const AstValue& child) -> uint64_t {
+                return static_cast<uint64_t>(lookup_val_id(child, create).value_or(0));
+            });
+        if (create) {
+            auto [it, ins] = local_val_ids_.emplace(std::move(key), next_local_id_);
+            if (ins) ++next_local_id_;
+            return it->second;
+        }
+        auto it = local_val_ids_.find(key);
+        return it != local_val_ids_.end() ? std::optional(it->second) : std::nullopt;
+    }
+
     void count_value(const AstValue& av) {
-        const int32_t vid = idx_->value_id(av).value_or(0);
-        if (vid <= 0 || static_cast<size_t>(vid) >= val_refs_.size()) return;
-        if (++val_refs_[static_cast<size_t>(vid)] > 1) return;
+        const int32_t vid = lookup_val_id(av, true).value_or(0);
+        if (vid <= 0) return;
+        if (++val_refs_[vid] > 1) return;
+        val_ptr_.emplace(vid, &av);
         if (const auto* pv = std::get_if<AstProtoVal>(&av.data)) count_expr(pv->ast);
         else if (const auto* sv = std::get_if<StructVal>(&av.data)) {
             for (const auto& f : sv->fields) count_value(f.value);
@@ -204,7 +216,7 @@ private:
 
     void count_expr(const ExprPtr& e) {
         if (!e) return;
-        if (auto eid = idx_->expr_id(e.get())) unique_exprs_.insert(*eid);
+        unique_exprs_.insert(e.get());
         std::visit(Utility::Overloaded{
             [&](const ValueExpr& n) { count_value(n.value); },
             [&](const BuiltinExpr& n) { for (const auto& a : n.args) count_expr(a); },
@@ -215,7 +227,7 @@ private:
     static void pad(std::ostringstream& out, int n) { for (int i = 0; i < n; ++i) out.put(' '); }
 
     void write_value_ref(std::ostringstream& out, const AstValue& av, int indent) {
-        if (auto vid = idx_->value_id(av)) {
+        if (auto vid = lookup_val_id(av, false)) {
             if (auto it = pool_id_.find(*vid); it != pool_id_.end()) {
                 out << "@v" << it->second;
                 return;
@@ -325,9 +337,11 @@ private:
     }
 
     const AstPrintOptions& opts_;
-    const AstIndex* idx_ = nullptr;
-    std::unordered_set<int32_t> unique_exprs_;
-    std::vector<uint32_t> val_refs_;
+    std::unordered_set<const Expr*> unique_exprs_;
+    std::unordered_map<std::string, int32_t> local_val_ids_;
+    int32_t next_local_id_ = 1;
+    std::unordered_map<int32_t, const AstValue*> val_ptr_;
+    std::unordered_map<int32_t, uint32_t> val_refs_;
     std::vector<int32_t> val_order_;
     std::unordered_map<int32_t, uint32_t> pool_id_;
     std::vector<int32_t> pooled_;

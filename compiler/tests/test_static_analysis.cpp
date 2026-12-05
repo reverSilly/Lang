@@ -223,14 +223,14 @@ void test_shape_interner_unification_and_layout() {
         }
     };
 
-    Ast::ShapeInterner interner;
-    assert(interner.intern(ptr_permuted) == Ast::SH_POINTER);
-    const Ast::AstShape* ptr_lay = interner.layout(Ast::SH_POINTER);
+    Analysis::AstIndex idx;
+    assert(idx.intern_shape(ptr_permuted) == Analysis::SH_POINTER);
+    const Ast::AstShape* ptr_lay = idx.shape_layout(Analysis::SH_POINTER);
     assert(ptr_lay != nullptr && ptr_lay->size == 24 && ptr_lay->align == 8 && ptr_lay->fields.size() == 4);
 
-    int32_t vec2_id = interner.intern(vec2_shape);
-    assert(vec2_id == 10); // 1..9 built-ins, first custom = 10
-    const Ast::AstShape* vec2_lay = interner.layout(vec2_id);
+    int32_t vec2_id = idx.intern_shape(vec2_shape);
+    assert(vec2_id == 13); // 1..12 built-ins, first custom = 13
+    const Ast::AstShape* vec2_lay = idx.shape_layout(vec2_id);
     assert(vec2_lay != nullptr && vec2_lay->size == 16 && vec2_lay->align == 8 && vec2_lay->fields.size() == 2);
 
     // Root-level #block directly (tests 1-based ExprId: root #block must NOT collide with root FrameId=0!)
@@ -272,7 +272,7 @@ void test_shape_interner_unification_and_layout() {
 
     assert(res.is_static_frame(root_block.get()));
     auto blk_sh = res.expr_static_shape(root_block.get());
-    assert(blk_sh.has_value() && *blk_sh == Ast::SH_POINTER);
+    assert(blk_sh.has_value() && *blk_sh == Analysis::SH_POINTER);
     auto v_sh = res.expr_static_shape(deref_v.get());
     assert(v_sh.has_value());
     const Ast::AstShape* v_layout = res.shape_layout(*v_sh);

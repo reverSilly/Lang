@@ -1,4 +1,5 @@
 #include "../ast/Ast.h"
+#include "../analysis/AstIndex.h"
 #include "../ast/AstPrinter.h"
 #include "../caps/Capabilities.h"
 #include "../eval/Evaluator.h"
@@ -113,9 +114,9 @@ void test_symmetric_value_pooling_and_inlining() {
     assert(text.find("proto { sym(inline_only) }") != std::string::npos);
 
     // Canonical AstIndex alignment: pooled @vN labels match AstIndex::value_id() 1:1.
-    auto idx = Ast::AstIndex::build(root);
+    auto idx = Analysis::AstIndex::build(root);
     Ast::AstPrintOptions idx_opts;
-    idx_opts.index = idx.get();
+    idx_opts.value_id_fn = [&](const Ast::AstValue& av) { return idx->value_id(av); };
     std::string canonical = Ast::to_text(root, idx_opts);
     auto shared_pid = idx->ast_proto_id(shared_body.get());
     assert(shared_pid.has_value() && *shared_pid > 0);
