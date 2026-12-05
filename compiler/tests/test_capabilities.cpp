@@ -535,91 +535,9 @@ static void test_backends_interpreter_run_isolation() {
     assert(res.shape_addr == rt.shapes.symbol_shape);
     assert(rt.symbols.name(rt.as<SymbolId>(res)) == "isolated_ok");
 
-    // 2. Verify capabilities is absent (addr == 0) inside fresh target RuntimeContext + Evaluator
+    // 2. Stageability negative tests (capabilities isolation in backends.interpreter.run is covered in tests/test_ast_build.lang)
     auto* rf = rt.current_frame();
-    const std::string src_caps_str =
-        "#bind(p, #allocate_val(#field(#this, capabilities), #deref(#field(#field(#this, dummy), x))))";
-    // Use pure Layer 0: #field(#this, capabilities) returns Pointer; extract its .addr via #block + #break
-    const std::string src_caps_ok =
-        "#bind(p, #allocate_val(#field(#this, capabilities), #deref(#field(#field(#this, p0), mutability))))";
-    (void)src_caps_str;
-    (void)src_caps_ok;
-    const std::string src_caps_l0 =
-        "#bind(p0, #allocate_val(#field(#this, capabilities), #deref(#field(#field(#this, dummy), m))))";
-    (void)src_caps_l0;
-
-    // Build pure Layer 0 ASTs using #allocate_val(#field(#this, ...), z) via ast.value(false)
-    Value caps_addr = ev.run(fe.parse(R"(
-        #bind(arena2, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), new_arena))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, arena)) ;
-        #bind(arena, #allocate_val(#deref(#field(#this, arena2)), #deref(#field(#this, F)))) ;
-
-        ! Build `#bind(p, #allocate_val(#field(#this, capabilities), false)) ; #deref(#field(#field(#this, p), addr))` !
-        #bind(val, #allocate_val(#deref(#field(#this, F)), #deref(#field(#this, F)))) ;
-        #bind(af, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), value))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, val)) ;
-        #bind(kind, #allocate_val(this, #deref(#field(#this, F)))) ;
-        #bind(ath, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ;
-        #bind(sym, #allocate_val(capabilities, #deref(#field(#this, F)))) ;
-        #bind(wcaps, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), word))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, sym)) ;
-        #bind(sym, #allocate_val(p, #deref(#field(#this, F)))) ;
-        #bind(wp, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), word))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, sym)) ;
-        #bind(sym, #allocate_val(addr, #deref(#field(#this, F)))) ;
-        #bind(waddr, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), word))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, sym)) ;
-
-        #bind(kind, #allocate_val(field, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, ath)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, wcaps)), #deref(#field(#this, F)))) ;
-        #bind(fcaps, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(kind, #allocate_val(allocate_val, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, fcaps)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, af)), #deref(#field(#this, F)))) ;
-        #bind(alp, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(kind, #allocate_val(bind, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, wp)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, alp)), #deref(#field(#this, F)))) ;
-        #bind(bp, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(kind, #allocate_val(field, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, ath)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, wp)), #deref(#field(#this, F)))) ;
-        #bind(fp, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(kind, #allocate_val(field, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, fp)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, waddr)), #deref(#field(#this, F)))) ;
-        #bind(faddr, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(kind, #allocate_val(deref, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, faddr)), #deref(#field(#this, F)))) ;
-        #bind(daddr, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ;
-
-        #drop(#field(#this, ast)) ;
-        #bind(0, #allocate_val(#deref(#field(#this, bp)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, daddr)), #deref(#field(#this, F)))) ;
-        #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), seq))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(out_addr, #allocate_val(#evaluate(#deref(#field(#field(#field(#field(#this, capabilities), backends), interpreter), run))), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#field(#field(#this, capabilities), ast), destroy_arena))) ;
-        #deref(#field(#this, out_addr))
-    )"));
-    assert(caps_addr.shape_addr == rt.shapes.raw8_shape);
-    assert(rt.as<uint64_t>(caps_addr) == 0);
-
-    // 3. Stageability negative tests: reify_ast_value strictly rejects Pointer, Handle, and NativeProto (capabilities)
+    // Stageability negative tests: reify_ast_value strictly rejects Pointer, Handle, and NativeProto (capabilities)
     {
         bool ptr_rejected = false;
         try {
@@ -655,7 +573,7 @@ static void test_backends_interpreter_emit() {
     Frontend fe;
 
     // 1. Default emit({ ast }) returns pure Artifact with kind/format/target/meta/bytes (ending in LANGPK02)
-    Value res = ev.run(fe.parse(R"(
+    (void)ev.run(fe.parse(R"(
         #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
         #bind(arena, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), new_arena))), #deref(#field(#this, F)))) ;
         #bind(sym, #allocate_val(hello, #deref(#field(#this, F)))) ;
@@ -710,7 +628,6 @@ static void test_backends_interpreter_emit() {
         bad_kind_rejected = true;
     }
     assert(bad_kind_rejected);
-    (void)res;
 }
 
 int main() {
