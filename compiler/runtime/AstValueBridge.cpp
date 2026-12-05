@@ -1,6 +1,7 @@
 #include "AstValueBridge.h"
 #include "../utility/Overloaded.h"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -10,29 +11,6 @@
 namespace reverSilly::Lang::Runtime {
 
 namespace {
-
-Ast::AstShape reify_shape(const RuntimeContext& rt, const ShapeLayout* sl) {
-    if (!sl) {
-        throw std::runtime_error("reify_shape: null ShapeLayout");
-    }
-    Ast::AstShape out;
-    out.size = sl->size;
-    out.align = sl->align;
-    if (!sl->is_leaf()) {
-        const FieldEntry* arr = sl->fields.entries_begin();
-        out.fields.reserve(sl->fields.count);
-        for (uint32_t i = 0; i < sl->fields.count; ++i) {
-            const auto* sub = reinterpret_cast<const ShapeLayout*>(arr[i].sub_shape_addr());
-            out.fields.push_back(Ast::AstField{
-                std::string(rt.symbols.name(arr[i].sym)),
-                arr[i].offset(),
-                reify_shape(rt, sub),
-                arr[i].mutability(),
-            });
-        }
-    }
-    return out;
-}
 
 Ast::AstIntrinsicSpec reify_intrinsic(const RuntimeContext& rt, const IntrinsicSpec& spec) {
     return std::visit(Utility::Overloaded{
@@ -85,20 +63,52 @@ IntrinsicSpec intern_intrinsic(RuntimeContext& rt, const Ast::AstIntrinsicSpec& 
 
 } // namespace
 
-uint64_t intern_ast_shape(RuntimeContext& rt, const Ast::AstShape& s) {
-    if (s.fields.empty()) {
-        return rt.shapes.intern_leaf(s.size, s.align);
+Ast::AstShape reify_shape(const Utility::SymbolPool& symbols, const ShapeLayout* sl) {
+    if (!sl) {
+        throw std::runtime_error("reify_shape: null ShapeLayout");
     }
+    Ast::AstShape out;
+    out.size = sl->size;
+    out.align = sl->align;
+    if (!sl->is_leaf()) {
+        const FieldEntry* arr = sl->fields.entries_begin();
+        out.fields.reserve(sl->fields.count);
+        for (uint32_t i = 0; i < sl->fields.count; ++i) {
+            const auto* sub = reinterpret_cast<const ShapeLayout*>(arr[i].sub_shape_addr());
+            out.fields.push_back(Ast::AstField{
+                std::string(symbols.name(arr[i].sym)),
+                arr[i].offset(),
+                reify_shape(symbols, sub),
+                arr[i].mutability(),
+            });
+        }
+    }
+    return out;
+}
+
+uint64_t intern_ast_shape(Utility::SymbolPool& symbols, ShapeArena& shapes, const Ast::AstShape& s) {
+    const uint64_t align = s.align ? s.align : 1;
+    if (s.fields.empty()) {
+        return shapes.intern_leaf(s.size, align);
+    }
+    std::vector<const Ast::AstField*> ordered;
+    ordered.reserve(s.fields.size());
+    for (const auto& f : s.fields) ordered.push_back(&f);
+    std::sort(ordered.begin(), ordered.end(), [](const Ast::AstField* a, const Ast::AstField* b) {
+        if (a->offset != b->offset) return a->offset < b->offset;
+        return a->name < b->name;
+    });
+
     std::vector<FieldEntry> entries;
-    entries.reserve(s.fields.size());
-    for (const auto& f : s.fields) {
+    entries.reserve(ordered.size());
+    for (const Ast::AstField* f : ordered) {
         FieldEntry fe{};
-        fe.sym = rt.symbols.intern(f.name);
+        fe.sym = symbols.intern(f->name);
         fe.state = static_cast<uint8_t>(SlotState::Live);
-        fe.rel_ptr = PointerLayout{f.offset, intern_ast_shape(rt, f.shape), f.mutability};
+        fe.rel_ptr = PointerLayout{f->offset, intern_ast_shape(symbols, shapes, f->shape), f->mutability};
         entries.push_back(fe);
     }
-    return rt.shapes.intern_struct(entries, s.size, s.align);
+    return shapes.intern_struct(entries, s.size, align);
 }
 
 Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val) {
@@ -114,7 +124,7 @@ Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val) {
         auto p = rt.as<PointerLayout>(val);
         if (p.mutability == 0 && rt.shapes.is_valid_shape_ptr(p)) {
             const auto* sl = reinterpret_cast<const ShapeLayout*>(p.addr);
-            return Ast::AstValue{Ast::ShapeVal{reify_shape(rt, sl)}};
+            return Ast::AstValue{Ast::ShapeVal{reify_shape(rt.symbols, sl)}};
         }
         throw std::runtime_error(
             "ast.value: Pointer is runtime-bound and cannot be embedded in standalone Ast");
@@ -138,8 +148,8 @@ Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val) {
                 return Ast::AstValue{Ast::FfiExternVal{
                     p.binding.lib_name,
                     p.binding.symbol_name,
-                    reify_shape(rt, args_s),
-                    reify_shape(rt, ret_s),
+                    reify_shape(rt.symbols, args_s),
+                    reify_shape(rt.symbols, ret_s),
                     std::string(rt.symbols.name(p.binding.cc)),
                 }};
             },
@@ -148,8 +158,8 @@ Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val) {
                 const auto* ret_s = reinterpret_cast<const ShapeLayout*>(p.spec.ret_shape_addr);
                 return Ast::AstValue{Ast::FfiBindPtrVal{
                     std::string(rt.symbols.name(p.spec.fn_slot)),
-                    reify_shape(rt, args_s),
-                    reify_shape(rt, ret_s),
+                    reify_shape(rt.symbols, args_s),
+                    reify_shape(rt.symbols, ret_s),
                     std::string(rt.symbols.name(p.spec.cc)),
                 }};
             },

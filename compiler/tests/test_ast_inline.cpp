@@ -1,5 +1,5 @@
 #include "../ast/Ast.h"
-#include "../ast/AstIndex.h"
+#include "../analysis/AstIndex.h"
 #include "../eval/Evaluator.h"
 #include "../opt/AstInline.h"
 #include "../runtime/Runtime.h"
@@ -55,7 +55,7 @@ void test_inline_shared_eval_and_distinct_ids() {
     // Both inlined sites are distinct Expr* (and their inner #block protos have distinct ProtoIds).
     assert(seq->items[1].get() != seq->items[2].get());
 
-    auto idx = AstIndex::build(res.root);
+    auto idx = Analysis::AstIndex::build(res.root);
     auto id1 = idx->expr_id(seq->items[1].get());
     auto id2 = idx->expr_id(seq->items[2].get());
     assert(id1 && id2 && *id1 != *id2);

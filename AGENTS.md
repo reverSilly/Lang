@@ -14,12 +14,12 @@ Lang is a self-hosted minimal language built on a standalone Core AST, a Souffl�
 ```
 compiler/
   utility/    Shared primitives (SymbolPool, VirtualStack, Overloaded) — leaf module
-  ast/        Core AST nodes, AstIndex (canonical ExprId/ValueId/ShapeId), AstCodec, AstPrinter
+  ast/        Core AST nodes, AstKey, AstCodec, AstPrinter
   runtime/    Unified evaluation substrate (CoreAbi, PureOps, FieldMap, Shape, FrameStack, Prototype, FfiDispatch, Runtime, CliArgs, AstValueBridge)
   parser/     PEG parser & Layer 0 frontend
   eval/       Pure Core tree-walking Evaluator
   opt/        Core AST partial-evaluation / optimization passes (e.g. AstInline)
-  analysis/   Soufflé 0-CFA rules (static_analysis.dl) & StaticAnalysis C++ bridge
+  analysis/   AstIndex (canonical ExprId/ValueId/ShapeId via ShapeArena), Soufflé 0-CFA rules (static_analysis.dl) & StaticAnalysis C++ bridge
   aot/        AOT runtime bridge & entry (AotBridge, aot_entry — zero Evaluator / cereal)
   backend/    LLVM AOT lowering (LlvmBackend, LlvmConstTable, LlvmIntrinsics, LlvmStaticFrame)
   caps/       Compile-time host capabilities (Capabilities, CoreCaps, FfiCaps, CompilerCaps, EmbeddedStub)
@@ -36,7 +36,7 @@ scripts/      Repository guardrails & CI verification scripts
    When changing an internal struct, signature, or IR convention, update every consumer in the same PR. Do not leave dead fields, compatibility shims, unused fallbacks, or commented-out legacy code.
 
 2. **Single Source of Truth (SSOT).**
-   - Canonical AST value/expr/shape IDs and deduplication belong exclusively in [compiler/ast/AstIndex.h](compiler/ast/AstIndex.h).
+   - Canonical AST value/expr/shape IDs and deduplication belong exclusively in [compiler/analysis/AstIndex.h](compiler/analysis/AstIndex.h).
    - Static dataflow, monomorphic call targets, static-frame eligibility, and `sret` return-shape inference belong exclusively in [compiler/analysis/static_analysis.dl](compiler/analysis/static_analysis.dl).
    - Do **not** write duplicate AST traversals or ad-hoc value hashing inside `compiler/backend/`.
 

@@ -139,7 +139,7 @@ target_compile_options(lang_rt_core PRIVATE -Wall -Wextra)
 # Module 2: lang_interpreter — Core AST codec + tree-walking Evaluator (zero AotBridge)
 # ----------------------------------------------------------------------------
 add_library(lang_interpreter STATIC
-    ast/AstCodec.cpp ast/AstIndex.cpp ast/AstPrinter.cpp
+    ast/AstCodec.cpp
     eval/Evaluator.cpp
 )
 target_link_libraries(lang_interpreter PUBLIC lang_rt_core)
@@ -207,7 +207,7 @@ endif()
 add_library(lang_compiler STATIC
     parser/Peg.cpp parser/Layer0.cpp
     caps/Capabilities.cpp caps/CoreCaps.cpp caps/FfiCaps.cpp caps/CompilerCaps.cpp
-    opt/AstInline.cpp analysis/StaticAnalysis.cpp
+    ast/AstPrinter.cpp opt/AstInline.cpp analysis/AstIndex.cpp analysis/StaticAnalysis.cpp
     backend/LlvmBackend.cpp backend/LlvmConstTable.cpp
     backend/LlvmIntrinsics.cpp backend/LlvmStaticFrame.cpp
     "${EMBEDDED_STUB_CPP}" ${EMBEDDED_PURE_OPS_SOURCES}

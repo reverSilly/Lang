@@ -1,8 +1,7 @@
 #pragma once
 
 #include "../ast/Ast.h"
-#include "../ast/AstIndex.h"
-#include "../ast/AstInterner.h"
+#include "AstIndex.h"
 
 #include <cstdint>
 #include <memory>
@@ -17,17 +16,6 @@
 #include <vector>
 
 namespace reverSilly::Lang::Analysis {
-
-using Ast::BuiltinShapeId;
-using Ast::SH_HANDLE;
-using Ast::SH_POINTER;
-using Ast::SH_PROTOTYPE;
-using Ast::SH_RAW1;
-using Ast::SH_RAW2;
-using Ast::SH_RAW4;
-using Ast::SH_RAW8;
-using Ast::SH_SYMBOL;
-using Ast::SH_UNIT;
 
 // Raw EDB tuples extracted from a deduplicated Core AST DAG (also testable when Souffle is OFF).
 struct ExtractedFacts {
@@ -55,7 +43,7 @@ struct ExtractedFacts {
     std::vector<std::pair<int32_t, int32_t>> intrinsic_reads_slot;
 
     // Single source of truth for ExprId, ValueId (== ProtoId), ShapeId, and SymIdx.
-    std::shared_ptr<Ast::AstIndex> index;
+    std::shared_ptr<AstIndex> index;
 
     size_t total_block_sites = 0;
     size_t total_eval_sites = 0;
@@ -77,7 +65,7 @@ struct AnalysisResult {
     AnalysisStats stats;
 
     // Single source of truth for ExprId, ValueId (== ProtoId), ShapeId, and SymIdx.
-    std::shared_ptr<Ast::AstIndex> index;
+    std::shared_ptr<AstIndex> index;
 
     struct StaticFallthroughField {
         int32_t sym_id = 0;
