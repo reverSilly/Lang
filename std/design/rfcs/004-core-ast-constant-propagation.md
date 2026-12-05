@@ -65,7 +65,7 @@ Top                                                    (连 ShapeLayout* 都未�
  ▲
 Shaped(const Runtime::ShapeLayout*, optional fields)   (已知布局，内容未知或部分字段已知)
  ▲
-Concrete(Runtime::Value) | SymbolicFrame | SymbolicSlot (编译期精确值 / 开放帧或槽符号地址)
+Runtime::Value | SymbolicFrame | SymbolicSlot (编译期精确值 / 开放帧或槽符号地址)
  ▲
 Bottom                                                 (不可达 / #break 或发散后)
 ```
@@ -100,23 +100,23 @@ struct AbstractValue {
 
     std::variant<
         Bottom,
-        Runtime::Value,   // Concrete：RawBytes / Symbol / Prototype / Pointer(Shape) / FieldMap / 闭合 Struct
+        Runtime::Value,   // 编译期常量值：RawBytes / Symbol / Prototype / Pointer(Shape) / FieldMap / 闭合 Struct
         SymbolicFrame,    // 开放帧 Pointer(#this)
         SymbolicSlot,     // 开放帧槽/子字段 Pointer
         ShapedValue,      // 仅知 ShapeLayout* 或部分字段已知
         Top
     > data;
 
-    bool is_concrete() const noexcept;                          // 能否直接经 Runtime::reify_ast_value 落盘
+    bool is_const() const noexcept;                          // 能否直接经 Runtime::reify_ast_value 落盘
     const Runtime::ShapeLayout* shape_layout(const Runtime::ShapeArena& shapes) const noexcept;
 };
 ```
 
-**`is_concrete()` 判定（O(1)）**：
+**`is_const()` 判定（O(1)）**：
 - `std::holds_alternative<Runtime::Value>(data)` 时为真（包括 `unit`、任意宽度 `RawBytes`、`Symbol`、`Prototype`、`.rodata` `Pointer(Shape)`、`FieldMap`、全常量闭合 `Struct`；其中 `SH_UNIT` 等 0B ZST 统一表示成 `Runtime::Value{shapes.unit_shape, nullptr}`）；
 - `SymbolicFrame`、`SymbolicSlot`、`ShapedValue`、`Top`、`Bottom` 一律为假（天然防止栈/帧地址或 `Handle` 被误落盘为 `AstValue`）。
 
-**注**：`Concrete(Runtime::Value)` 的字节存储须确保跨表达式不悬空——所有提升/计算产出的 `Concrete` 值写入 `ConstPropContext` 的单调 arena（或仅在 `eval_intrinsic` 临时边界使用 `rt.scratch()` 后拷贝至稳定字节池），保证 `Runtime::Value::ptr` 在整个 Pass 与 `ConstPropResult` 存活期间恒定有效。
+**注**：`Runtime::Value` 常量值的字节存储须确保跨表达式不悬空——所有提升/计算产出的 `Runtime::Value` 常量写入 `ConstPropContext` 的单调 arena（或仅在 `eval_intrinsic` 临时边界使用 `rt.scratch()` 后拷贝至稳定字节池），保证 `Runtime::Value::ptr` 在整个 Pass 与 `ConstPropResult` 存活期间恒定有效。
 
 ### 2.2 极简汇合规则 `join(left, right)`
 
@@ -124,11 +124,11 @@ struct AbstractValue {
 1. **边界元素**：`Bottom ⊔ x = x`、`Top ⊔ x = Top`。
 2. **异布局升 `Top`**：比较 `left.shape_layout(shapes)` 与 `right.shape_layout(shapes)`（指针相等 O(1)）；不等或任一为空 → `Top`。
 3. **同 `ShapeLayout*` 汇合**：
-   - 同为 `Concrete(v1)` / `Concrete(v2)`：字节完全相等（`memcmp == 0`）→ 保持 `Concrete(v1)`；否则若为非叶子结构体且未超深度/字段上限，可按字段展开做逐字段 `join` 为 `ShapedValue`，否则塌缩为 `ShapedValue{layout, std::nullopt}`；
+   - 同为 `Runtime::Value`（`v1`、`v2`）：字节完全相等（`memcmp == 0`）→ 保持 `v1`；否则若为非叶子结构体且未超深度/字段上限，可按字段展开做逐字段 `join` 为 `ShapedValue`，否则塌缩为 `ShapedValue{layout, std::nullopt}`；
    - 同为 `SymbolicFrame` 且 `frame_id` 相同 → 保持；
    - 同为 `SymbolicSlot` 且 `(frame_id, slot_id, field_path, target_shape, mutability)` 全等 → 保持；
    - 涉及 `ShapedValue`：任一方 `fields == std::nullopt` → `ShapedValue{layout, std::nullopt}`（O(1) 零分配快路径）；双方均有字段 → 逐索引 `join`（全退化时自动塌缩为 `std::nullopt`）；
-   - 其余同布局不同变体（如 `Concrete(null_ptr)` ⊔ `SymbolicSlot`）→ `ShapedValue{layout, std::nullopt}`。
+   - 其余同布局不同变体（如 `Runtime::Value(null_ptr)` ⊔ `SymbolicSlot`）→ `ShapedValue{layout, std::nullopt}`。
 
 ### 2.3 镜像 `Runtime::FrameDesc` 的帧模型（`Static` vs `Dynamic`）与 `FlowState`
 
@@ -168,7 +168,7 @@ struct FrameStack {
 ```
 
 **`Static` 与 `Dynamic` 帧的行为边界**：
-- **`Static`**：`slots` 与 `field_map` 完备——`#field(#this, sym)` 未命中返回确定空指针 `Concrete(PointerLayout{})`，`#deref`/`#write` 查不到 `slot_id` 判必然 trap，`#block` fallthrough 按 `slot_id` 递增顺序通过 `rt.shapes.intern_struct(...)` 静态闭合出 `Concrete` 或 `ShapedValue`。
+- **`Static`**：`slots` 与 `field_map` 完备——`#field(#this, sym)` 未命中返回确定空指针 `Runtime::Value(PointerLayout{})`，`#deref`/`#write` 查不到 `slot_id` 判必然 trap，`#block` fallthrough 按 `slot_id` 递增顺序通过 `rt.shapes.intern_struct(...)` 静态闭合出 `Runtime::Value` 或 `ShapedValue`。
 - **`Dynamic`**：出现动态 `#allocate`（动态 `Shape` 或动态 `is_mut`）、动态 `#bind`、动态 `#drop`、或 `#branch` 两侧某槽状态不一致时切入 `Mode::Dynamic`：
   - 局部单槽不一致仅移除该槽，**同帧内其他静态槽继续保留**；
   - 未知 `#drop` 或未知 `#evaluate` 清空当前帧 `slots` 与 `field_map`（`clobber_frame_all`）；
@@ -184,14 +184,14 @@ struct FrameStack {
 | `(Diverged, 非 Bottom)` | 未 `#break` 路径必然发散，但此前有路径 `#break` | `break_acc`，父帧 `Normal` |
 | `(Diverged, Bottom)` | 所有路径必然发散 | 父帧置 `Diverged`，返回 `Bottom` |
 
-**`weaken_mut_slots_keep_shape(frame)`**：Core 规定 `#write` 绝不能改变槽位 `Shape`，因此未知 `#write`、外部 FFI、`#resume` 或自递归预退化时，仅将 `slot.is_mut == true` 且布局已知的槽降级为 `ShapedValue{layout, std::nullopt}`（`unit` 保持 `Concrete(unit)`），保留全部不可变常量、`ShapeLayout*` 与 `field_map`。
+**`weaken_mut_slots_keep_shape(frame)`**：Core 规定 `#write` 绝不能改变槽位 `Shape`，因此未知 `#write`、外部 FFI、`#resume` 或自递归预退化时，仅将 `slot.is_mut == true` 且布局已知的槽降级为 `ShapedValue{layout, std::nullopt}`（`unit` 保持 `Runtime::Value(unit)`），保留全部不可变常量、`ShapeLayout*` 与 `field_map`。
 
 ---
 
 ## 3. Core AST 节点传输函数（3 种 `Expr`）与根帧 / 独立原型覆盖
 
 1. **`ValueExpr(v)`（唯一入口提升）**：
-   - 直接调用 `Runtime::intern_ast_value(rt, v)`，将字节持久化后返回 **`Concrete(val)`**。
+   - 直接调用 `Runtime::intern_ast_value(rt, v)`，将字节持久化后返回 **`Runtime::Value(val)`**。
    - **协程根帧与独立原型覆盖**：
      - 顶层主根帧以全新 `FrameStack{ { FrameEnv{frame_id=0} } }`、初始 **`branch_depth = 0`** 启动；
      - 整份 AST 中所有未在调用点直接求值的 `AstProtoVal(body)`（`#new` 协程体、闭包体、未内联大原型）额外以独立根帧、初始 **`branch_depth = 1`** 各跑一遍抽象解释（避免 `RejectUnconditional` 误杀未调用代码）。
@@ -221,40 +221,40 @@ struct FrameStack {
 
 | Builtin | 分析规则 |
 | :--- | :--- |
-| `#allocate(shape_expr, mut_expr)` | 若 `shape_expr` 为 `Concrete(Pointer(Shape))`（`rt.shapes.is_valid_shape_ptr(p)`）且 `mut_expr` 为 `Concrete(raw1(b))`：分配 `slot_id = cur_frame.next_slot_id++`，写入 `slots[slot_id] = SlotEntry{sym=0, is_live=false, is_mut=(b!=0), ShapedValue{target_sl}}`，返回 `SymbolicSlot{cur_frame_id, slot_id, {}, target_sl, b!=0}`；否则置 `cur_frame.mode = Mode::Dynamic`，返回 `ShapedValue{pointer_shape}`。 |
-| `#allocate_val(val_expr, mut_expr)` | 若 `val_expr` 有已知 `ShapeLayout* sl` 且 `mut_expr` 为 `Concrete(raw1(b))`：分配 `slot_id`，写入 `slots[slot_id] = SlotEntry{sym=0, is_live=true, is_mut=(b!=0), val_expr}`，返回 `SymbolicSlot{cur_frame_id, slot_id, {}, sl, b!=0}`；否则置 `cur_frame.mode = Mode::Dynamic`，返回 `ShapedValue{pointer_shape}`。 |
-| `#touch(ptr_expr)` | 若 `ptr_expr` 为 `SymbolicSlot{frame_id, slot_id, field_path, ...}`：<br>1. `frame_id != cur_frame_id` 或 `!field_path.empty()` → 触发第 6 节必然 trap；<br>2. 查 `cur_frame.slots.find(slot_id)`：找到且 `!is_live` → 置 `is_live = true`；找到且 `is_live` → 触发必然 trap；未找到且 `Static` → 触发必然 trap，`Dynamic` 则保守跳过；<br>其他未知 `ptr_expr` → 保守跳过。返回 `Concrete(unit)`。 |
-| `#bind(sym_expr, ptr_expr)` | 若 `sym_expr` 为 `Concrete(Symbol(sym_id))` 且 `ptr_expr` 为 `SymbolicSlot{target_fid, slot_id, {}, ...}`：<br>1. `target_fid != cur_frame_id` 或槽不存在/已绑定，或 `sym_id` 已在 `field_map` → `Static` 下返回 `Concrete(raw1(0))`，`Dynamic` 下返回 `ShapedValue{raw1_shape}`；<br>2. 否则写入 `field_map[sym_id] = slot_id`、`slots[slot_id].sym = sym_id`，返回 `Concrete(raw1(1))`；<br>若动态未知 → 置 `cur_frame.mode = Mode::Dynamic`（`sym_expr` 非常量时清空 `field_map`），返回 `ShapedValue{raw1_shape}`。 |
-| `#drop(ptr_expr)` | 若 `ptr_expr` 为 `SymbolicSlot{frame_id, slot_id, field_path, ...}`：<br>1. `!field_path.empty()`（子字段指针）→ 触发第 6 节必然 trap；<br>2. 查目标帧 `slots.find(slot_id)`：找到则移除 `field_map` 项并 `slots.erase(slot_id)`；未找到且 `Static` → 触发必然 trap，`Dynamic` 保守跳过；<br>若地址未知：对当前协程活跃链中所有可达帧置 `Mode::Dynamic` 并清空 `slots`/`field_map`。返回 `Concrete(unit)`。 |
+| `#allocate(shape_expr, mut_expr)` | 若 `shape_expr` 为 `Runtime::Value(Pointer(Shape))`（`rt.shapes.is_valid_shape_ptr(p)`）且 `mut_expr` 为 `Runtime::Value(raw1(b))`：分配 `slot_id = cur_frame.next_slot_id++`，写入 `slots[slot_id] = SlotEntry{sym=0, is_live=false, is_mut=(b!=0), ShapedValue{target_sl}}`，返回 `SymbolicSlot{cur_frame_id, slot_id, {}, target_sl, b!=0}`；否则置 `cur_frame.mode = Mode::Dynamic`，返回 `ShapedValue{pointer_shape}`。 |
+| `#allocate_val(val_expr, mut_expr)` | 若 `val_expr` 有已知 `ShapeLayout* sl` 且 `mut_expr` 为 `Runtime::Value(raw1(b))`：分配 `slot_id`，写入 `slots[slot_id] = SlotEntry{sym=0, is_live=true, is_mut=(b!=0), val_expr}`，返回 `SymbolicSlot{cur_frame_id, slot_id, {}, sl, b!=0}`；否则置 `cur_frame.mode = Mode::Dynamic`，返回 `ShapedValue{pointer_shape}`。 |
+| `#touch(ptr_expr)` | 若 `ptr_expr` 为 `SymbolicSlot{frame_id, slot_id, field_path, ...}`：<br>1. `frame_id != cur_frame_id` 或 `!field_path.empty()` → 触发第 6 节必然 trap；<br>2. 查 `cur_frame.slots.find(slot_id)`：找到且 `!is_live` → 置 `is_live = true`；找到且 `is_live` → 触发必然 trap；未找到且 `Static` → 触发必然 trap，`Dynamic` 则保守跳过；<br>其他未知 `ptr_expr` → 保守跳过。返回 `Runtime::Value(unit)`。 |
+| `#bind(sym_expr, ptr_expr)` | 若 `sym_expr` 为 `Runtime::Value(Symbol(sym_id))` 且 `ptr_expr` 为 `SymbolicSlot{target_fid, slot_id, {}, ...}`：<br>1. `target_fid != cur_frame_id` 或槽不存在/已绑定，或 `sym_id` 已在 `field_map` → `Static` 下返回 `Runtime::Value(raw1(0))`，`Dynamic` 下返回 `ShapedValue{raw1_shape}`；<br>2. 否则写入 `field_map[sym_id] = slot_id`、`slots[slot_id].sym = sym_id`，返回 `Runtime::Value(raw1(1))`；<br>若动态未知 → 置 `cur_frame.mode = Mode::Dynamic`（`sym_expr` 非常量时清空 `field_map`），返回 `ShapedValue{raw1_shape}`。 |
+| `#drop(ptr_expr)` | 若 `ptr_expr` 为 `SymbolicSlot{frame_id, slot_id, field_path, ...}`：<br>1. `!field_path.empty()`（子字段指针）→ 触发第 6 节必然 trap；<br>2. 查目标帧 `slots.find(slot_id)`：找到则移除 `field_map` 项并 `slots.erase(slot_id)`；未找到且 `Static` → 触发必然 trap，`Dynamic` 保守跳过；<br>若地址未知：对当前协程活跃链中所有可达帧置 `Mode::Dynamic` 并清空 `slots`/`field_map`。返回 `Runtime::Value(unit)`。 |
 
 ### 4.3 原始内存读写（2 个）
 
 | Builtin | 分析规则 |
 | :--- | :--- |
-| `#deref(ptr_expr)` | 1. **`Concrete(PointerLayout p)`**：若 `p.is_null()` → 触发第 6 节 `DerefNullPtr`；否则直接调 `rt.deref(p)`（自动原生支持 `.rodata` `ShapeLayout` 与 `ShapeField` 读取！）返回 `Concrete(val)`；<br>2. **`SymbolicSlot{frame_id, slot_id, field_path, target_shape, ...}`**：查目标帧 `slots.find(slot_id)`：<br>　- 找到且 `is_live` → 从 `slot.value` 沿 `field_path` 实时读取（若 `slot.value` 为 `Concrete`，直接按字段偏移切出 `Runtime::Value` 返回 `Concrete`）；<br>　- 找到且 `!is_live`，或未找到且 `Static` → 触发 `DerefUninitOrDropped`；<br>　- 未找到且 `Dynamic` → 返回 `ShapedValue{target_shape}`；<br>3. 其他 `ShapedValue{pointer_shape}` → `Top`。 |
-| `#write(ptr_expr, val_expr)` | 1. 若确定 `ptr_expr` 目标 `ShapeLayout*` 与 `val_expr` 已知 `ShapeLayout*` 不等 → 触发 `WriteShapeMismatch`；<br>2. **`SymbolicSlot{frame_id, slot_id, field_path, target_shape, mut}`**：查目标帧 `slots.find(slot_id)`：<br>　- 未找到：`Static` 触发必然 trap，`Dynamic` 落入规则 3；<br>　- **`field_path.empty()`**：`!is_live` 允许写入并置 `is_live = true`（即使 `!is_mut`）；`is_live && !is_mut` → 触发 `WriteToImmutable`；`is_live && is_mut` 更新 `slot.value = val_expr`（`val_expr == Top` 时保留 `ShapedValue{target_shape}`）；<br>　- **`!field_path.empty()`**：`!is_live` 触发必然 trap；`mut == 0` 触发 `WriteToImmutable`；否则沿 `field_path` 更新子字段（全 `Concrete` 时原地写新字节块保持 `Concrete`）；<br>3. 否则（未知目标指针或 `Dynamic` 缺失槽）：对当前帧及暴露祖先帧调用 `weaken_mut_slots_keep_shape`；<br>返回 `Concrete(unit)`。 |
+| `#deref(ptr_expr)` | 1. **`Runtime::Value(PointerLayout p)`**：若 `p.is_null()` → 触发第 6 节 `DerefNullPtr`；否则直接调 `rt.deref(p)`（自动原生支持 `.rodata` `ShapeLayout` 与 `ShapeField` 读取！）返回 `Runtime::Value(val)`；<br>2. **`SymbolicSlot{frame_id, slot_id, field_path, target_shape, ...}`**：查目标帧 `slots.find(slot_id)`：<br>　- 找到且 `is_live` → 从 `slot.value` 沿 `field_path` 实时读取（若 `slot.value` 为 `Runtime::Value`，直接按字段偏移切出子字段 `Runtime::Value`）；<br>　- 找到且 `!is_live`，或未找到且 `Static` → 触发 `DerefUninitOrDropped`；<br>　- 未找到且 `Dynamic` → 返回 `ShapedValue{target_shape}`；<br>3. 其他 `ShapedValue{pointer_shape}` → `Top`。 |
+| `#write(ptr_expr, val_expr)` | 1. 若确定 `ptr_expr` 目标 `ShapeLayout*` 与 `val_expr` 已知 `ShapeLayout*` 不等 → 触发 `WriteShapeMismatch`；<br>2. **`SymbolicSlot{frame_id, slot_id, field_path, target_shape, mut}`**：查目标帧 `slots.find(slot_id)`：<br>　- 未找到：`Static` 触发必然 trap，`Dynamic` 落入规则 3；<br>　- **`field_path.empty()`**：`!is_live` 允许写入并置 `is_live = true`（即使 `!is_mut`）；`is_live && !is_mut` → 触发 `WriteToImmutable`；`is_live && is_mut` 更新 `slot.value = val_expr`（`val_expr == Top` 时保留 `ShapedValue{target_shape}`）；<br>　- **`!field_path.empty()`**：`!is_live` 触发必然 trap；`mut == 0` 触发 `WriteToImmutable`；否则沿 `field_path` 更新子字段（全为 `Runtime::Value` 时原地写新字节块保持 `Runtime::Value`）；<br>3. 否则（未知目标指针或 `Dynamic` 缺失槽）：对当前帧及暴露祖先帧调用 `weaken_mut_slots_keep_shape`；<br>返回 `Runtime::Value(unit)`。 |
 
 ### 4.4 导航与反射（2 个）
 
 | Builtin | 分析规则 |
 | :--- | :--- |
-| `#field(ptr_expr, sym_expr)` | 当 `sym_expr` 为 `Concrete(Symbol(sym_id))`：<br>1. **`Concrete(PointerLayout p)`**：直接调 `Runtime::shape_field_of(p, sym_id)` 返回 `Concrete(PointerLayout)`（原生覆盖 `.rodata` `ShapeLayout` 的 `size`/`align`/`fields` 与闭合结构体字段！）；<br>2. **`SymbolicFrame{frame_id}`**：查 `frame->field_map[sym_id]`：命中返回 `SymbolicSlot{frame_id, slot_id, {}, slot_shape, slot.is_mut}`；未命中且 `Static` 返回 `Concrete(PointerLayout{})`（空指针）；未命中且 `Dynamic` 返回 `ShapedValue{pointer_shape}`；<br>3. **`SymbolicSlot{frame_id, slot_id, field_path, target_shape, mut}`**：在 `target_shape->fields` 查 `sym_id` 索引 `idx`；命中返回 `SymbolicSlot{frame_id, slot_id, field_path + [idx], sub_sl, mut && fe.mutability()}`，未命中返回 `Concrete(PointerLayout{})`；<br>4. 其他 → `ShapedValue{pointer_shape}`。 |
-| `#shape(val_expr)` | 若 `val_expr` 有已知 `ShapeLayout* sl` → 返回 **`Concrete(PointerLayout{addr(sl), shapes.shape_meta, 0})`**；否则返回 `ShapedValue{pointer_shape}`。 |
+| `#field(ptr_expr, sym_expr)` | 当 `sym_expr` 为 `Runtime::Value(Symbol(sym_id))`：<br>1. **`Runtime::Value(PointerLayout p)`**：直接调 `Runtime::shape_field_of(p, sym_id)` 返回 `Runtime::Value(PointerLayout)`（原生覆盖 `.rodata` `ShapeLayout` 的 `size`/`align`/`fields` 与闭合结构体字段！）；<br>2. **`SymbolicFrame{frame_id}`**：查 `frame->field_map[sym_id]`：命中返回 `SymbolicSlot{frame_id, slot_id, {}, slot_shape, slot.is_mut}`；未命中且 `Static` 返回 `Runtime::Value(PointerLayout{})`（空指针）；未命中且 `Dynamic` 返回 `ShapedValue{pointer_shape}`；<br>3. **`SymbolicSlot{frame_id, slot_id, field_path, target_shape, mut}`**：在 `target_shape->fields` 查 `sym_id` 索引 `idx`；命中返回 `SymbolicSlot{frame_id, slot_id, field_path + [idx], sub_sl, mut && fe.mutability()}`，未命中返回 `Runtime::Value(PointerLayout{})`；<br>4. 其他 → `ShapedValue{pointer_shape}`。 |
+| `#shape(val_expr)` | 若 `val_expr` 有已知 `ShapeLayout* sl` → 返回 **`Runtime::Value(PointerLayout{addr(sl), shapes.shape_meta, 0})`**；否则返回 `ShapedValue{pointer_shape}`。 |
 
 ### 4.5 控制流与协程切换（3 个）
 
 | Builtin | 分析与重写规则 |
 | :--- | :--- |
-| `#branch(cond_expr, then_expr, else_expr)` | 1. `cond_expr` 为 `Concrete(raw1(b != 0))`：仅分析 `then_expr`，记录 `FoldToThen`；<br>2. `cond_expr` 为 `Concrete(raw1(0))`：仅分析 `else_expr`，记录 `FoldToElse`；<br>3. 否则：`branch_depth + 1`，克隆 `FrameStack` 分别分析 `then_expr` 与 `else_expr`：<br>　- 始终合并 `break_acc = join(then_frame.break_acc, else_frame.break_acc)`；<br>　- 仅一侧 `Normal`：采用该侧 `FrameStack`（保留合并后 `break_acc`），返回该侧结果；<br>　- 两侧均 `Normal`：分支前既有槽仅当两帧存活且 `(is_live, is_mut, sym)` 全等时保留并 `join` 值，否则切 `Dynamic` 移除该槽；分支内新槽仅当两侧集合/顺序/状态全等时合并，否则切 `Dynamic` 并退化指向新槽的 `SymbolicSlot` 为 `ShapedValue{pointer_shape}`；<br>　- 两侧均非 `Normal`：任一侧 `Broke` → `flow = Broke`，两侧均 `Diverged` → `flow = Diverged`，返回 `Bottom`。 |
+| `#branch(cond_expr, then_expr, else_expr)` | 1. `cond_expr` 为 `Runtime::Value(raw1(b != 0))`：仅分析 `then_expr`，记录 `FoldToThen`；<br>2. `cond_expr` 为 `Runtime::Value(raw1(0))`：仅分析 `else_expr`，记录 `FoldToElse`；<br>3. 否则：`branch_depth + 1`，克隆 `FrameStack` 分别分析 `then_expr` 与 `else_expr`：<br>　- 始终合并 `break_acc = join(then_frame.break_acc, else_frame.break_acc)`；<br>　- 仅一侧 `Normal`：采用该侧 `FrameStack`（保留合并后 `break_acc`），返回该侧结果；<br>　- 两侧均 `Normal`：分支前既有槽仅当两帧存活且 `(is_live, is_mut, sym)` 全等时保留并 `join` 值，否则切 `Dynamic` 移除该槽；分支内新槽仅当两侧集合/顺序/状态全等时合并，否则切 `Dynamic` 并退化指向新槽的 `SymbolicSlot` 为 `ShapedValue{pointer_shape}`；<br>　- 两侧均非 `Normal`：任一侧 `Broke` → `flow = Broke`，两侧均 `Diverged` → `flow = Diverged`，返回 `Bottom`。 |
 | `#break(val_expr)` | `cur_frame.break_acc = join(cur_frame.break_acc, val_expr)`，置 `cur_frame.flow = FlowState::Broke`，返回 `Bottom`。 |
-| `#resume(coro_expr, val_expr)` | 仅对活跃帧调 `weaken_mut_slots_keep_shape`，返回 `Concrete(unit)`。 |
+| `#resume(coro_expr, val_expr)` | 仅对活跃帧调 `weaken_mut_slots_keep_shape`，返回 `Runtime::Value(unit)`。 |
 
 ### 4.6 求值、单遍自递归预退化与协程生命周期（5 个）
 
 | Builtin | 分析与重写规则 |
 | :--- | :--- |
-| `#evaluate(proto_expr)` | 若 `proto_expr` 为 `Concrete(Prototype(pid))`（查 `rt.prototypes.get(pid)`）：<br>1. `IntrinsicProto{spec}` → 转第 5 节直接复用 `Runtime::eval_intrinsic`；<br>2. `AstProto{body}`：<br>　- **命中 `active_stack`（自递归回边）**：置 `cur_frame.flow = FlowState::Diverged`，返回 `Bottom`；<br>　- **首次进入 `body`** 且节点数 `<= opts.max_eval_nodes`：非自递归直接单遍求值；**含自递归（单遍预退化）**则在入口对 `active_frames` 调 `weaken_mut_slots_keep_shape`，若 `body`（不含子 `#block`）含 `#bind` 则置 `cur_frame.mode = Mode::Dynamic`，再单遍求值；<br>　- 超预算：置 `cur_frame.mode = Mode::Dynamic` 并 `clobber_frame_all`，返回 `Top`；<br>3. `FfiProto{b}` / `FfiBindPtrProto{s}` → `weaken_mut_slots_keep_shape`，返回 `ShapedValue{ret_sl}`；<br>4. 未知 `proto_expr` → `clobber_frame_all(cur_frame)`，返回 `Top`。 |
-| `#block(proto_expr, is_mut_expr, [sym_i, val_i, mut_i]...)` | 1. 先在父帧按序求值全部参数（任意参数非 `Normal` 即短路返回 `Bottom`）；<br>2. 若 `proto_expr` 为 `Concrete(AstProto{body})` 且未递归超限：压入新子帧，按序播种 `(sym_i, val_i, mut_i)`，在子帧运行抽象求值：<br>　- **穿透发散**：`child.flow == Diverged && child.break_acc == Bottom` → 弹出子帧，父帧置 `Diverged`，返回 `Bottom`；<br>　- **静态 fallthrough 闭合**（`child.flow == Normal && child.mode == Static`）：若全部 `is_live && sym != 0` 槽均有已知 `ShapeLayout*`，调用 `rt.shapes.intern_struct(...)` 构造闭合布局（全 `Concrete` 时拼装字节返回 `Concrete`，否则返回 `ShapedValue`）；<br>　- **拦截 `Broke`**：`res = join(child.break_acc, fallthrough_val)`，弹出子帧，父帧保持 `Normal`；<br>　- 若 `res` 有已知 `ShapeLayout*` 且 `is_mut_expr` 为 `Concrete(raw1(b))`：在父帧建匿名槽并返回 `SymbolicSlot`；否则父帧置 `Mode::Dynamic`，返回 `ShapedValue{pointer_shape}`；<br>3. 未知 `proto_expr` → 父帧置 `Mode::Dynamic` 并降级，返回 `ShapedValue{pointer_shape}`。 |
+| `#evaluate(proto_expr)` | 若 `proto_expr` 为 `Runtime::Value(Prototype(pid))`（查 `rt.prototypes.get(pid)`）：<br>1. `IntrinsicProto{spec}` → 转第 5 节直接复用 `Runtime::eval_intrinsic`；<br>2. `AstProto{body}`：<br>　- **命中 `active_stack`（自递归回边）**：置 `cur_frame.flow = FlowState::Diverged`，返回 `Bottom`；<br>　- **首次进入 `body`** 且节点数 `<= opts.max_eval_nodes`：非自递归直接单遍求值；**含自递归（单遍预退化）**则在入口对 `active_frames` 调 `weaken_mut_slots_keep_shape`，若 `body`（不含子 `#block`）含 `#bind` 则置 `cur_frame.mode = Mode::Dynamic`，再单遍求值；<br>　- 超预算：置 `cur_frame.mode = Mode::Dynamic` 并 `clobber_frame_all`，返回 `Top`；<br>3. `FfiProto{b}` / `FfiBindPtrProto{s}` → `weaken_mut_slots_keep_shape`，返回 `ShapedValue{ret_sl}`；<br>4. 未知 `proto_expr` → `clobber_frame_all(cur_frame)`，返回 `Top`。 |
+| `#block(proto_expr, is_mut_expr, [sym_i, val_i, mut_i]...)` | 1. 先在父帧按序求值全部参数（任意参数非 `Normal` 即短路返回 `Bottom`）；<br>2. 若 `proto_expr` 为 `Runtime::Value(AstProto{body})` 且未递归超限：压入新子帧，按序播种 `(sym_i, val_i, mut_i)`，在子帧运行抽象求值：<br>　- **穿透发散**：`child.flow == Diverged && child.break_acc == Bottom` → 弹出子帧，父帧置 `Diverged`，返回 `Bottom`；<br>　- **静态 fallthrough 闭合**（`child.flow == Normal && child.mode == Static`）：若全部 `is_live && sym != 0` 槽均有已知 `ShapeLayout*`，调用 `rt.shapes.intern_struct(...)` 构造闭合布局（全为 `Runtime::Value` 时拼装字节返回 `Runtime::Value`，否则返回 `ShapedValue`）；<br>　- **拦截 `Broke`**：`res = join(child.break_acc, fallthrough_val)`，弹出子帧，父帧保持 `Normal`；<br>　- 若 `res` 有已知 `ShapeLayout*` 且 `is_mut_expr` 为 `Runtime::Value(raw1(b))`：在父帧建匿名槽并返回 `SymbolicSlot`；否则父帧置 `Mode::Dynamic`，返回 `ShapedValue{pointer_shape}`；<br>3. 未知 `proto_expr` → 父帧置 `Mode::Dynamic` 并降级，返回 `ShapedValue{pointer_shape}`。 |
 | `#new(proto_expr, frame_bytes, scratch_bytes)` | 零副作用，返回 `ShapedValue{handle_shape}`；`body` 由第 3 节独立根帧（`branch_depth = 1`）处理。 |
 | `#destroy(coro_expr)` | 零副作用，返回 `ShapedValue{raw1_shape}`。 |
 | `#coro_root_frame(coro_expr)` | 零副作用，返回 `ShapedValue{pointer_shape}`。 |
@@ -266,12 +266,12 @@ struct FrameStack {
 依托 RFC-005 落地后的 `Runtime::eval_intrinsic(RuntimeContext&, const IntrinsicSpec&)` 与 `Utility::ScalarOps` 独立 `*_ok` 谓词，**不再手写任何平行 Intrinsic 模拟器**：
 
 1. **检查输入槽**：按 `spec` 需要的槽名（如 `lhs`/`rhs`/`src`/`map`/`sym`/`bytes`/`shape` 等）读取当前帧 `FrameEnv` 中对应的 `AbstractValue`；
-2. **全 `Concrete` 快路径**：
-   - 将各 `Concrete(Runtime::Value)` 临时播种进 `rt` 的隔离临时帧（`Runtime::BlockScope`）；
+2. **全常量（`is_const()`）快路径**：
+   - 将各 `Runtime::Value` 临时播种进 `rt` 的隔离临时帧（`Runtime::BlockScope`）；
    - 调用 `Runtime::eval_intrinsic(rt, spec)`（内部已含 `Utility::ScalarOps::*_ok` 除零/移位 UB 门禁与越界异常）；
-   - 若执行成功：将返回的 `Runtime::Value` 拷贝入稳定字节池，返回 **`Concrete(result)`**；
+   - 若执行成功：将返回的 `Runtime::Value` 拷贝入稳定字节池，返回 **`Runtime::Value(result)`**；
    - 若抛出异常（除零、移位越界、索引越界、槽宽度不匹配等）：按第 6 节触发对应 `Diagnostic`，置 `cur_frame.flow = FlowState::Diverged` 返回 `Bottom`（或保守退化为 `ShapedValue{ret_sl}`）；
-3. **非全 `Concrete` 退化路径**：
+3. **非全常量退化路径**：
    - **原生覆盖全部 15 种 `AstRuntimeOp`**（含 `FieldMapInsert` 与 `InternShape`！只要输入全常量即可直接编译期求值，无需特殊跳过）；
    - 输入不完全已知时，根据 `spec` 静态返回固定的 `ShapedValue{ret_sl}`（例如 `IntBinOp/FloatBinOp/CastOp` 返回对应宽度 `rawN`，`CmpOp` 返回 `raw1_shape`，`FieldMapCount`/`SymbolByteLen` 返回 `raw8_shape`，`FieldMapPtrShape`/`InternShape` 返回 `pointer_shape`；变长 `BytesSlice`/`BytesConcat`/`SymbolToBytes` 返回 `Top`）。
 
@@ -323,10 +323,10 @@ struct Diagnostic {
      - `else_expr` 非纯但 `is_pure(then_expr)`（或仅 `cond` 非纯）→ 按原顺序将非纯的 `cond` / `else_expr` 留在 `SequenceExpr` 前置项，末尾接 `BuiltinExpr{Evaluate, {rewritten_then_expr}}`；
      - `then_expr` 与 `else_expr` 均非纯 → 无法保序，保留 `#branch`。
 2. **纯表达式常量落盘（直接调用 `Runtime::reify_ast_value`）**：
-   - 仅当 `expr_summaries[expr].is_concrete()`（O(1)）且该节点满足总原则（所有前置校验静态必过 + 全部实参 `is_pure`；排除原本就是 `ValueExpr` 的节点）时，直接调用 **`Runtime::reify_ast_value(*rt, val)`** 还原为 `ValueExpr(v)`（若 `reify_ast_value` 拒绝，如 `FieldMap` 含不可序列化内部指针，则跳过落盘保留原节点）。
+   - 仅当 `expr_summaries[expr].is_const()`（O(1)）且该节点满足总原则（所有前置校验静态必过 + 全部实参 `is_pure`；排除原本就是 `ValueExpr` 的节点）时，直接调用 **`Runtime::reify_ast_value(*rt, val)`** 还原为 `ValueExpr(v)`（若 `reify_ast_value` 拒绝，如 `FieldMap` 含不可序列化内部指针，则跳过落盘保留原节点）。
    - 各内置原语静态校验前提：`#this`/`#caller`/`#in`/`#shape` 无额外校验；`#field(ptr, sym)` 需确认 `pointer_shape` 与 `symbol_shape`；`#deref(ptr)` 需确认 `pointer_shape`、非空且目标槽 `is_live`；`#evaluate(IntrinsicProto)` 需确认操作数槽存在、宽度匹配且无 UB/OOB；其余原语均为非纯。
 3. **`#evaluate` / `#block` 目标常量化（防成环守卫）**：
-   - 若 `#evaluate(target)` 或 `#block(target, ...)` 的 `target` 非字面 `ValueExpr`、满足 `is_pure(target)` 且终轮 `expr_summaries[target]` 为 `Concrete(AstProto{body})`，**且 `body` 不在当前重写祖先栈上（严禁自递归替换造出 `shared_ptr` 环）**，则将 `target` 替换为 `ValueExpr(AstProtoVal{body})`。
+   - 若 `#evaluate(target)` 或 `#block(target, ...)` 的 `target` 非字面 `ValueExpr`、满足 `is_pure(target)` 且终轮 `expr_summaries[target]` 为 `Runtime::Value(AstProto{body})`，**且 `body` 不在当前重写祖先栈上（严禁自递归替换造出 `shared_ptr` 环）**，则将 `target` 替换为 `ValueExpr(AstProtoVal{body})`。
 
 ---
 
@@ -361,7 +361,7 @@ struct ConstPropResult {
 - `compiler/opt/AstConstProp.h` / `compiler/opt/AstConstProp.cpp`：基于 `Runtime::RuntimeContext` + `Runtime::Value` 的部分求值器、`Static`/`Dynamic` 帧模型、单遍自递归预退化、全 6 类 Intrinsic 直接复用 `Runtime::eval_intrinsic`、`Diagnostic` + `TrapPolicy`、Phase 2 求值/校验分离零克隆 CoW 重写（`Runtime::reify_ast_value`）与 `expr_summaries` 重映射。
 - `compiler/caps/CompilerCaps.cpp`：暴露 `capabilities.opt.inline_small_protos` 与 `capabilities.opt.const_propagation`。
 - `compiler/backend/LlvmBackend.{h,cpp}` & `compiler/analysis/StaticAnalysis.{h,cpp}`（可选增强）：内部只读 `const_propagation` 产出 `expr_summaries` 喂给 Soufflé。
-- `compiler/tests/test_ast_const_prop.cpp`：覆盖全部 20 个 Builtin、6 类 Intrinsic（含 `FieldMapInsert` / `InternShape`）、`Concrete` / `SymbolicFrame` / `SymbolicSlot` / `ShapedValue` 汇合、`Static`/`Dynamic` 帧切换、求值与校验分离重写守卫、单遍自递归预退化、`#new` 独立根帧、`TrapPolicy`、`analyze_only` 与 `expr_summaries` 指针一致性。
+- `compiler/tests/test_ast_const_prop.cpp`：覆盖全部 20 个 Builtin、6 类 Intrinsic（含 `FieldMapInsert` / `InternShape`）、`Runtime::Value` / `SymbolicFrame` / `SymbolicSlot` / `ShapedValue` 汇合、`Static`/`Dynamic` 帧切换、求值与校验分离重写守卫、单遍自递归预退化、`#new` 独立根帧、`TrapPolicy`、`analyze_only` 与 `expr_summaries` 指针一致性。
 
 ### 8.5 验收标准
 1. `scripts/check_arch.py` 通过（`compiler/opt/` 仅依赖 `{ast, runtime, utility}`）；
