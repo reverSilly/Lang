@@ -176,7 +176,7 @@ static void test_cpp_api() {
     std::string dup_str(reinterpret_cast<const char*>(dup_ir.bytes.data()), dup_ir.bytes.size());
     // shared_body (referenced 4x via shared_ptr) deduplicates to 1 fn; explicit clone_body (distinct Expr*) gets its own canonical AstIndex ValueId.
     assert(count_substr(dup_str, "define internal %LangVal @lang_proto_") == 2);
-    auto dup_idx = Ast::AstIndex::build(dup_ast);
+    auto dup_idx = Analysis::AstIndex::build(dup_ast);
     auto shared_pid = dup_idx->ast_proto_id(shared_body.get());
     auto clone_pid = dup_idx->ast_proto_id(clone_body.get());
     assert(shared_pid && clone_pid && *shared_pid != *clone_pid);
