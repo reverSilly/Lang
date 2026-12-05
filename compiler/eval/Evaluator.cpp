@@ -485,16 +485,32 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
                     case K::Add:    return run(lang_bc_add_i8,    lang_bc_add_i16,    lang_bc_add_i32,    lang_bc_add_i64);
                     case K::Sub:    return run(lang_bc_sub_i8,    lang_bc_sub_i16,    lang_bc_sub_i32,    lang_bc_sub_i64);
                     case K::Mul:    return run(lang_bc_mul_i8,    lang_bc_mul_i16,    lang_bc_mul_i32,    lang_bc_mul_i64);
-                    case K::SDiv:   return run(lang_bc_sdiv_i8,   lang_bc_sdiv_i16,   lang_bc_sdiv_i32,   lang_bc_sdiv_i64);
-                    case K::UDiv:   return run(lang_bc_udiv_i8,   lang_bc_udiv_i16,   lang_bc_udiv_i32,   lang_bc_udiv_i64);
-                    case K::SRem:   return run(lang_bc_srem_i8,   lang_bc_srem_i16,   lang_bc_srem_i32,   lang_bc_srem_i64);
-                    case K::URem:   return run(lang_bc_urem_i8,   lang_bc_urem_i16,   lang_bc_urem_i32,   lang_bc_urem_i64);
+                    case K::SDiv:
+                        if (!Runtime::scalar_div_nonzero(b)) throw std::runtime_error("intrinsic sdiv: division by zero");
+                        if (!Runtime::scalar_sdiv_no_overflow(a, b)) throw std::runtime_error("intrinsic sdiv: signed overflow");
+                        return run(lang_bc_sdiv_i8, lang_bc_sdiv_i16, lang_bc_sdiv_i32, lang_bc_sdiv_i64);
+                    case K::UDiv:
+                        if (!Runtime::scalar_div_nonzero(b)) throw std::runtime_error("intrinsic udiv: division by zero");
+                        return run(lang_bc_udiv_i8, lang_bc_udiv_i16, lang_bc_udiv_i32, lang_bc_udiv_i64);
+                    case K::SRem:
+                        if (!Runtime::scalar_div_nonzero(b)) throw std::runtime_error("intrinsic srem: division by zero");
+                        if (!Runtime::scalar_sdiv_no_overflow(a, b)) return raw_out(op.width, static_cast<U>(0));
+                        return run(lang_bc_srem_i8, lang_bc_srem_i16, lang_bc_srem_i32, lang_bc_srem_i64);
+                    case K::URem:
+                        if (!Runtime::scalar_div_nonzero(b)) throw std::runtime_error("intrinsic urem: division by zero");
+                        return run(lang_bc_urem_i8, lang_bc_urem_i16, lang_bc_urem_i32, lang_bc_urem_i64);
                     case K::BitAnd: return run(lang_bc_bitand_i8, lang_bc_bitand_i16, lang_bc_bitand_i32, lang_bc_bitand_i64);
                     case K::BitOr:  return run(lang_bc_bitor_i8,  lang_bc_bitor_i16,  lang_bc_bitor_i32,  lang_bc_bitor_i64);
                     case K::BitXor: return run(lang_bc_bitxor_i8, lang_bc_bitxor_i16, lang_bc_bitxor_i32, lang_bc_bitxor_i64);
-                    case K::Shl:    return run(lang_bc_shl_i8,    lang_bc_shl_i16,    lang_bc_shl_i32,    lang_bc_shl_i64);
-                    case K::AShr:   return run(lang_bc_ashr_i8,   lang_bc_ashr_i16,   lang_bc_ashr_i32,   lang_bc_ashr_i64);
-                    case K::LShr:   return run(lang_bc_lshr_i8,   lang_bc_lshr_i16,   lang_bc_lshr_i32,   lang_bc_lshr_i64);
+                    case K::Shl:
+                        if (!Runtime::scalar_shift_ok(b)) throw std::runtime_error("intrinsic shl: shift amount out of range");
+                        return run(lang_bc_shl_i8, lang_bc_shl_i16, lang_bc_shl_i32, lang_bc_shl_i64);
+                    case K::AShr:
+                        if (!Runtime::scalar_shift_ok(b)) throw std::runtime_error("intrinsic ashr: shift amount out of range");
+                        return run(lang_bc_ashr_i8, lang_bc_ashr_i16, lang_bc_ashr_i32, lang_bc_ashr_i64);
+                    case K::LShr:
+                        if (!Runtime::scalar_shift_ok(b)) throw std::runtime_error("intrinsic lshr: shift amount out of range");
+                        return run(lang_bc_lshr_i8, lang_bc_lshr_i16, lang_bc_lshr_i32, lang_bc_lshr_i64);
                 }
                 throw std::runtime_error("Evaluator::eval_intrinsic: unknown IntBinKind");
             });

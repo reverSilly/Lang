@@ -175,8 +175,7 @@ if(LANG_USE_LLVM)
         DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/runtime/PureOps.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/runtime/PureOps.cpp"
-            "${CMAKE_CURRENT_SOURCE_DIR}/runtime/FieldMap.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/runtime/Shape.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/runtime/CoreAbi.h"
         COMMENT "Compiling runtime/PureOps.cpp to embedded_ops.bc"
         VERBATIM)
     add_custom_command(
