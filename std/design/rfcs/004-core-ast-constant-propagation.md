@@ -19,7 +19,7 @@ Core AST
 ```
 
 ### 三条铁律
-1. **严格只处理 Core 层且对 Soufflé 零依赖**：仅依赖 `compiler/ast/Ast.h`、`compiler/runtime/PureOps.h` 与 `compiler/utility/SymbolHash.h`；**零 Layer 1 语法特判、零魔术符号名、零 Soufflé/Datalog 依赖、零 `RuntimeContext` 依赖**。
+1. **严格只处理 Core 层且严格遵守 `check_arch.py` 分层（`opt -> {"ast", "utility"}`）**：仅依赖 `compiler/ast/Ast.h`、`compiler/utility/ScalarOps.h`（从 `PureOps.cpp` 下沉的无依赖纯标量计算核心）与 `compiler/utility/SymbolHash.h`；**零 Layer 1 语法特判、零魔术符号名、零 `analysis/`/`runtime/`/`AotBridge` 依赖**。
 2. **分工明确，不造第二套指向分析**：
    - `AstConstProp` 只处理局部数据流与直接嵌套 `#block` 帧栈中可直接追踪的常量与已知 Shape；
    - 跨函数间接 `Prototype` 的全局单态性与逃逸分析完全留给 Soufflé；
@@ -156,9 +156,11 @@ enum class FlowState : uint8_t {
 struct SlotState {
     enum class Status : uint8_t { Uninit, Live, Dropped };
     Status status = Status::Uninit;                    // #drop 置为 Dropped（tombstone，保持 slot_id 稳定）
-    bool is_mut = false;
+    std::optional<bool> mutability;                    // 三态：false(确定不可变) / true(确定可变) / nullopt(动态未知)
     AbstractValue value = AbstractValue::bottom();     // 槽位 Shape 直接由 shape_of(value) 唯一给出
     std::optional<std::string> bound_symbol;
+
+    bool may_be_mutable() const noexcept { return !mutability.has_value() || *mutability; }
 };
 
 struct FrameEnv {
@@ -197,7 +199,7 @@ struct FrameStack {
 | `(Trapped, Bottom)` | 所有路径必然 trap | 父帧置 `Trapped`，返回 `Bottom` |
 
 **利用 Core 语义不变量的降级原语**：
-- **`weaken_mut_slots_keep_shape(frame)`**：Core 规定 `#write(ptr, val)` 必须满足 `val.shape == ptr.shape`，**`#write` 绝不能改变槽位 `Shape`**。因此遇到未知 `#write` 或只可能写入外部指针的调用时，仅将 `is_mut == true` 且 `shape_of(slot.value)` 已知的槽位降级为 `Shaped(shape_of(slot.value))`（保留 `Shape`、`symbol_to_slot` 与非可变槽）。
+- **`weaken_mut_slots_keep_shape(frame)`**：Core 规定 `#write(ptr, val)` 必须满足 `val.shape == ptr.shape`，**`#write` 绝不能改变槽位 `Shape`**。因此遇到未知 `#write` 或只可能写入外部指针的调用时，仅将 `slot.may_be_mutable()`（`true` 或 `nullopt`）且 `shape_of(slot.value)` 已知的槽位降级为 `Shaped(shape_of(slot.value))`（保留 `Shape`、`symbol_to_slot` 与确定不可变槽）。
 - **`clobber_frame_all(frame)`**：遇到裸 `#evaluate(unknown)` 或未知 `#drop` 时，置 `has_dynamic_layout = true`，所有槽位 `value` 降为 `Top` 并清空 `symbol_to_slot`。
 
 ---
@@ -228,10 +230,12 @@ struct FrameStack {
 
 ### 4.2 分配与槽状态机（5 个）
 
+> **动态 `is_mut` 三态处理约定**：从 `mut_expr` 解析 `std::optional<bool> mut_opt`（`Const(raw1(0))` → `false`，`Const(raw1(1))` → `true`，其他 `raw1` 动态值 → `std::nullopt`，对应 fatptr `field_at(2) = Shaped(raw1)`）。动态 `is_mut` **仍正常建槽并保留 `SymbolicAddr::Slot` 与目标 `Shape`**，仅在 `#write` / `weaken_mut_slots` / `#field` / fallthrough 闭合处按“可能可变”保守处理。
+
 | Builtin | 分析规则 |
 | :--- | :--- |
-| `#allocate(shape_expr, mut_expr)` | 若 `shape_expr == Const(ShapeVal(shape))`：在 `cur_frame.slots` 追加匿名 `SlotState{Uninit, is_mut, Shaped(shape)}`（槽位 Shape 由 `value = Shaped(shape)` 直接记录），返回 `Shaped(pointer_shape, { SymbolicAddr::Slot(cur_frame_id, slot_id), Const(ShapeVal(shape)), mut_value, Const(Unit) })`；否则置 `has_dynamic_layout = true`，返回 `Shaped(pointer_shape)`。 |
-| `#allocate_val(val_expr, mut_expr)` | 若 `val_expr` 有已知 `shape`（`Const` 或 `Shaped`）：在 `cur_frame.slots` 追加匿名 `SlotState{Live, is_mut, val_expr}`，返回 `Shaped(pointer_shape, { SymbolicAddr::Slot(cur_frame_id, slot_id), Const(ShapeVal(shape)), mut_value, Const(Unit) })`；否则置 `has_dynamic_layout = true`，返回 `Shaped(pointer_shape)`。 |
+| `#allocate(shape_expr, mut_expr)` | 若 `shape_expr == Const(ShapeVal(shape))`：在 `cur_frame.slots` 追加匿名 `SlotState{Uninit, mut_opt, Shaped(shape)}`（槽位 Shape 由 `value = Shaped(shape)` 直接记录），返回 `Shaped(pointer_shape, { SymbolicAddr::Slot(cur_frame_id, slot_id), Const(ShapeVal(shape)), mut_field_val, Const(Unit) })`；否则置 `has_dynamic_layout = true`，返回 `Shaped(pointer_shape)`。 |
+| `#allocate_val(val_expr, mut_expr)` | 若 `val_expr` 有已知 `shape`（`Const` 或 `Shaped`）：在 `cur_frame.slots` 追加匿名 `SlotState{Live, mut_opt, val_expr}`，返回 `Shaped(pointer_shape, { SymbolicAddr::Slot(cur_frame_id, slot_id), Const(ShapeVal(shape)), mut_field_val, Const(Unit) })`；否则置 `has_dynamic_layout = true`，返回 `Shaped(pointer_shape)`。 |
 | `#touch(ptr_expr)` | 若 `ptr_expr` 为 `Shaped(pointer_shape)` 且 `ptr_expr.field_at(0) == SymbolicAddr::Slot(cur_frame_id, slot_id)`：置对应槽 `status = Live`（不将 `value` 提升为 `Const`）；否则保守忽略。返回 `Const(Unit)`。 |
 | `#bind(sym_expr, ptr_expr)` | 若 `sym_expr == Const(SymbolVal(name))` 且 `ptr_expr.field_at(0) == SymbolicAddr::Slot(cur_frame_id, slot_id)` 且未重名/未重复绑定：建立 `symbol_to_slot[name] = slot_id` 与 `slots[slot_id].bound_symbol = name`，返回 `Const(raw1(1))`；否则置 `has_dynamic_layout = true`（若 `sym_expr` 非常量则保守清空可能被覆盖的绑定映射），返回 `Shaped(raw1)`。 |
 | `#drop(ptr_expr)` | 若 `ptr_expr.field_at(0) == SymbolicAddr::Slot(frame_id, slot_id)`：置 `frames.find(frame_id)->slots[slot_id].status = Dropped`（tombstone）并移除其 `symbol_to_slot` 映射；若 `addr` 未知：对当前协程活跃链中所有可达帧执行 `clobber_frame_all`。返回 `Const(Unit)`。 |
@@ -241,13 +245,13 @@ struct FrameStack {
 | Builtin | 分析规则 |
 | :--- | :--- |
 | `#deref(ptr_expr)` | 若 `ptr_expr` 为 `Shaped(pointer_shape)`，统一通过 `addr = ptr_expr.field_at(0)` 与 `shape_ptr = ptr_expr.field_at(1)` 读取：<br>1. `addr == SymbolicAddr::Slot(frame_id, slot_id)`：若 `status == Live` 返回 `slots[slot_id].value`；若确定为 `Uninit`/`Dropped` 触发第 6 节必然 trap 逻辑；<br>2. `addr == SymbolicAddr::ConstData(v)` → 返回 `Const(v)`；<br>3. `shape_ptr == Const(ShapeVal(shape))` → 返回 `Shaped(shape)`；<br>4. 若 `ptr_expr` 明确为空指针（`addr == Const(raw8(0))`）→ 触发第 6 节必然 trap 逻辑；<br>5. 其他 → `Top`。 |
-| `#write(ptr_expr, val_expr)` | 1. 若确定 `ptr_expr` 目标 `Shape` 与 `val_expr` 已知 `Shape` 冲突 → 触发第 6 节 `WriteShapeMismatch`；<br>2. 若 `ptr_expr.field_at(0) == SymbolicAddr::Slot(frame_id, slot_id)`：<br>　- 若槽 `status == Uninit`：按 `CORE_SPEC.md` §3.2 **允许写入（即使 `is_mut == false`）**，将 `status` 翻转为 `Live` 并更新 `value = val_expr`；<br>　- 若槽 `status == Live` 且 `!is_mut` → 触发第 6 节 `WriteToImmutable`；<br>　- 若槽 `status == Live` 且 `is_mut`：更新 `value = val_expr`（若 `val_expr == Top` 且原槽 `shape_of(slot.value)` 已知，降级保留为 `Shaped(old_shape)`）；<br>　- 若槽 `status == Dropped` → 触发第 6 节必然 trap；<br>3. 若 `addr` 未知但明确 `ptr_expr.field_at(2) == Const(raw1(0))` 且非已知 `Uninit` 槽 → 保守降级；<br>4. 否则（未知目标指针）：对当前帧及已通过可变指针暴露的祖先帧调用 `weaken_mut_slots_keep_shape`；<br>返回 `Const(Unit)`。 |
+| `#write(ptr_expr, val_expr)` | 1. 若确定 `ptr_expr` 目标 `Shape` 与 `val_expr` 已知 `Shape` 冲突 → 触发第 6 节 `WriteShapeMismatch`；<br>2. 若 `ptr_expr.field_at(0) == SymbolicAddr::Slot(frame_id, slot_id)`：<br>　- 若槽 `status == Uninit`：按 `CORE_SPEC.md` §3.2 **允许写入（即使 `mutability == false`）**，将 `status` 翻转为 `Live` 并更新 `value = val_expr`；<br>　- 若槽 `status == Live` 且 `mutability == false`（确定不可变）→ 触发第 6 节 `WriteToImmutable`；<br>　- 若槽 `status == Live` 且 `may_be_mutable()`（`true` 或 `nullopt`）：更新 `value = val_expr`（若 `val_expr == Top` 且原槽 `shape_of(slot.value)` 已知，降级保留为 `Shaped(old_shape)`；动态 `nullopt` 下若运行期为 `0` 将直接 trap，不落到后续语句，故更新为新值 100% sound）；<br>　- 若槽 `status == Dropped` → 触发第 6 节必然 trap；<br>3. 否则（未知目标指针）：对当前帧及已通过可变指针暴露的祖先帧调用 `weaken_mut_slots_keep_shape`；<br>返回 `Const(Unit)`。 |
 
 ### 4.4 导航与反射（2 个）
 
 | Builtin | 分析规则 |
 | :--- | :--- |
-| `#field(ptr_expr, sym_expr)` | 当 `sym_expr == Const(SymbolVal(name))` 且 `ptr_expr` 为 `Shaped(pointer_shape)`，读 `addr = ptr_expr.field_at(0)`、`shape_ptr = ptr_expr.field_at(1)`：<br>1. **`addr == SymbolicAddr::Frame(frame_id)`（任意开放帧查找，含 `#this` 与任意传入的开放帧指针）**：查 `frames.find(frame_id)->symbol_to_slot[name]`，命中且未 `Dropped` → 返回 `Shaped(pointer_shape, { SymbolicAddr::Slot(frame_id, slot_id), Const(ShapeVal(shape_of(slot.value))), eff_mut, Const(Unit) })`；若 `!frame->has_dynamic_layout` 且确定不存在 → 返回空指针 `Shaped(pointer_shape, { Const(raw8(0)), Const(raw8(0)), Const(raw1(0)), Const(Unit) })`；<br>2. **槽内值为不可变 `Const(StructVal)` 或 `Shaped`（且 `eff_mut == 0`）**：通过 `field_by_name(name)` 取得子值 `field_val`，若 `field_val` 为 `Const(c)` 则 `addr = SymbolicAddr::ConstData(c)`、`shape_ptr = Const(ShapeVal(shape_of(c)))`；<br>3. **`shape_ptr == Const(ShapeVal(shape))`（已知目标布局）**：在 `shape.fields` 中查到索引 `i`，返回 `Shaped(pointer_shape, { Shaped(raw8), Const(ShapeVal(shape.fields[i].shape)), eff_mut, Const(Unit) })`；未命中返回空指针；<br>其他情况 → `Shaped(pointer_shape)`。 |
+| `#field(ptr_expr, sym_expr)` | 当 `sym_expr == Const(SymbolVal(name))` 且 `ptr_expr` 为 `Shaped(pointer_shape)`，读 `addr = ptr_expr.field_at(0)`、`shape_ptr = ptr_expr.field_at(1)`：<br>1. **`addr == SymbolicAddr::Frame(frame_id)`（任意开放帧查找，含 `#this` 与任意传入的开放帧指针）**：查 `frames.find(frame_id)->symbol_to_slot[name]`，命中且未 `Dropped` → 返回 `Shaped(pointer_shape, { SymbolicAddr::Slot(frame_id, slot_id), Const(ShapeVal(shape_of(slot.value))), eff_mut, Const(Unit) })`；若 `!frame->has_dynamic_layout` 且确定不存在 → 返回空指针 `Shaped(pointer_shape, { Const(raw8(0)), Const(raw8(0)), Const(raw1(0)), Const(Unit) })`；<br>2. **槽内值为确定不可变（`eff_mut == Const(raw1(0))`）的 `Const(StructVal)` 或 `Shaped`**：通过 `field_by_name(name)` 取得子值 `field_val`，若 `field_val` 为 `Const(c)` 则 `addr = SymbolicAddr::ConstData(c)`、`shape_ptr = Const(ShapeVal(shape_of(c)))`（`eff_mut` 动态未知时不走此只读常量投影）；<br>3. **`shape_ptr == Const(ShapeVal(shape))`（已知目标布局）**：在 `shape.fields` 中查到索引 `i`，返回 `Shaped(pointer_shape, { Shaped(raw8), Const(ShapeVal(shape.fields[i].shape)), eff_mut, Const(Unit) })`；未命中返回空指针；<br>其他情况 → `Shaped(pointer_shape)`。 |
 | `#shape(val_expr)` | 只要 `val_expr` 具有已知 `shape`（`Const` 或 `Shaped`）→ 直接折叠为 **`Const(ShapeVal(shape))`**；否则 → `Shaped(shape_meta_shape)`。 |
 
 ### 4.5 控制流与协程切换（3 个）
@@ -263,14 +267,23 @@ struct FrameStack {
 | Builtin | 分析与重写规则 |
 | :--- | :--- |
 | `#evaluate(proto_expr)` | 1. `proto_expr == Const(IntrinsicVal(spec))` → 转第 5 节 Intrinsic 求值；<br>2. `proto_expr == Const(AstProtoVal(body))`：<br>　- **命中 `active_stack`（自递归回边，如 `while` / `loop_p`）**：将当前 `FrameStack` 汇入该 `body` 对应的 `backedge_stack = join(backedge_stack, cur_stack)`，标记 `saw_backedge = true`，置当前路径不继续向下落，返回 `Bottom`；<br>　- **首次进入 `body`**：若节点数在预算内（`opts.max_eval_nodes` / 自递归 `opts.max_loop_eval_nodes`），启动**入口不动点循环**（迭代上限 `opts.max_fixpoint_iters`）：<br>　　1. 令 `entry_stack = cur_stack`，`recording = false` 试探求值 `body`；<br>　　2. 若未触发回边：直接保留结果并在当前态记录重写；<br>　　3. 若触发回边：令 `next_entry = join(entry_stack, backedge_stack)`；若 `next_entry != entry_stack`，更新 `entry_stack = next_entry` 重跑（常规循环 2–3 轮必收敛；超上限则保守 `clobber_frame_all`）；<br>　　4. 收敛后用最终 `entry_stack` 以 `recording = true` 再跑一遍，**仅在终轮记录 Phase 2 重写决策**；<br>　- 注意：`body` 与调用方共享当前 `FrameEnv`，若 `body` 结束时 `cur_frame.flow != Normal`，该状态直接透传给外层；<br>　- 超大或超深：保守 `clobber_frame_all(cur_frame)` 返回 `Top`；<br>3. `proto_expr == Const(FfiExternVal{ret})` / `Const(FfiBindPtrVal{ret})` → `weaken_mut_slots_keep_shape`，返回 **`Shaped(ret)`**；<br>4. 未知 `proto_expr` → `clobber_frame_all(cur_frame)`，返回 `Top`。 |
-| `#block(proto_expr, is_mut_expr, [sym_i, val_i, mut_i]...)` | 1. 先在父帧按序求值全部参数（任意参数非 `Normal` 即短路返回 `Bottom`）；<br>2. 若 `proto_expr == Const(AstProtoVal(body))` 且未递归超限：分配新 `child_frame_id` 压入 `FrameStack`，按序播种 `(sym_i, val_i, mut_i)`（所有参数一视同仁作为普通槽写入子帧，无任何魔术符号名特判），在子帧运行抽象求值：<br>　- **穿透 trap 检查**：若子帧结束时 `child_frame.flow == FlowState::Trapped && child_frame.break_acc == Bottom`，弹出子帧并置 **`parent_frame.flow = FlowState::Trapped`**，直接返回 **`Bottom`**；<br>　- **确定性 fallthrough 闭合**（仅当 `child_frame.flow == FlowState::Normal`）：若 `!has_dynamic_layout`，且 `child_frame.slots` 中所有 `status == Live && bound_symbol.has_value()` 的槽均有已知 `shape_of(slot.value)`，则**按 `slots[0 .. n-1]` 分配/偏移递增顺序**（对齐 RFC-002）算出闭合 `closed_shape` 并收集各槽 `value` 构造 `Shaped(closed_shape, field_values)`（自动规范化为 `Const(StructVal)` 或 `Shaped`）；<br>　- **拦截 `Broke` 合并结果**：综合 `res = join(child_frame.break_acc, fallthrough_val)`（`child_frame.flow == Broke` 在此被消费，父帧保持 `Normal`）；<br>　- 弹出子帧；父帧中被子帧写入/删除的槽位已通过 `FrameStack` 精确同步；<br>　- 若 `res` 有已知 `shape`，在父帧建匿名槽并返回 `Shaped(pointer_shape, { SymbolicAddr::Slot(parent_frame_id, slot_id), Const(ShapeVal(res_shape)), is_mut, Const(Unit) })`；<br>3. 未知 `proto_expr` → 保守降级父帧并返回 `Shaped(pointer_shape)`。 |
+| `#block(proto_expr, is_mut_expr, [sym_i, val_i, mut_i]...)` | 1. 先在父帧按序求值全部参数（任意参数非 `Normal` 即短路返回 `Bottom`）；<br>2. 若 `proto_expr == Const(AstProtoVal(body))` 且未递归超限：分配新 `child_frame_id` 压入 `FrameStack`，按序播种 `(sym_i, val_i, mut_i)`（所有参数一视同仁作为普通槽写入子帧，`mut_i` 复用三态 `std::optional<bool>`），在子帧运行抽象求值：<br>　- **穿透 trap 检查**：若子帧结束时 `child_frame.flow == FlowState::Trapped && child_frame.break_acc == Bottom`，弹出子帧并置 **`parent_frame.flow = FlowState::Trapped`**，直接返回 **`Bottom`**；<br>　- **确定性 fallthrough 闭合**（仅当 `child_frame.flow == FlowState::Normal`）：若 `!has_dynamic_layout`，且 `child_frame.slots` 中所有 `status == Live && bound_symbol.has_value()` 的槽**均有已知 `shape_of(slot.value)` 且 `mutability.has_value()`**（因为 `AstField::mutability` 是 `AstShape` 身份的一部分），则**按 `slots[0 .. n-1]` 分配/偏移递增顺序**（对齐 RFC-002）算出闭合 `closed_shape` 并收集各槽 `value` 构造 `Shaped(closed_shape, field_values)`；否则 fallthrough 结果为 `Top`；<br>　- **拦截 `Broke` 合并结果**：综合 `res = join(child_frame.break_acc, fallthrough_val)`（`child_frame.flow == Broke` 在此被消费，父帧保持 `Normal`）；<br>　- 弹出子帧；父帧中被子帧写入/删除的槽位已通过 `FrameStack` 精确同步；<br>　- 若 `res` 有已知 `shape`，在父帧建匿名槽（`mutability` 复用 `is_mut_expr` 三态解析）并返回 `Shaped(pointer_shape, { SymbolicAddr::Slot(parent_frame_id, slot_id), Const(ShapeVal(res_shape)), is_mut_field_val, Const(Unit) })`；<br>3. 未知 `proto_expr` → 保守降级父帧并返回 `Shaped(pointer_shape)`。 |
 | `#new(proto_expr, frame_bytes, scratch_bytes)` | 仅创建挂起态隔离协程，对当前 `FrameStack` **零副作用**，返回 `Shaped(handle_shape)`；`proto_expr` 内的 `AstProtoVal(body)` 由第 3 节独立根帧遍历处理。 |
 | `#destroy(coro_expr)` | 销毁目标协程，对当前 `FrameStack` **零副作用**，返回 `Shaped(raw1)`（`1/0`）。 |
 | `#coro_root_frame(coro_expr)` | 返回目标协程根帧指针 `Shaped(pointer_shape)`，对当前 `FrameStack` 无副作用。 |
 
 ---
 
-## 5. 全部 6 类 Core Intrinsic 的求值规则（复用 `PureOps.h`）
+## 5. 全部 6 类 Core Intrinsic 的求值规则与求值器来源
+
+### 5.1 求值器分层来源（严格遵守 `check_arch.py`：`opt -> {"ast", "utility"}`）
+
+LLVM Backend 目前将 Intrinsics 分为两路：纯标量运算与纯只读反射走 `PureOps.bc`（`lang_bc_*`），有状态 Arena/Symbol/Bytes 分配走 `AotBridge`（`lang_rt_*`）。常量传播位于 `compiler/opt/`，**严禁依赖 `compiler/runtime/`（含 `PureOps.h` 与 `AotBridge.h`）**：
+
+- **5 类纯标量运算（`AstIntBinOp` / `IntUnary` / `FloatBinOp` / `CastOp` / `CmpOp`）**：将 `PureOps.cpp` 中零外部依赖的纯标量计算核心（仅依赖 `<cstdint>`/`<cstring>`）下沉为 **`compiler/utility/ScalarOps.h`**，供 **`opt/AstConstProp`** 与 **`runtime/PureOps.cpp`**（解释器 + Embedded `.bc`）共同复用，保证单一真相源且 100% 通过 `check_arch.py`。
+- **其余 `AstRuntimeOp`（`Symbol*`、`Bytes*`、`FieldMapPtrShape` 等）**：在 `AstConstProp` 中直接操作纯 `AstValue`（`SymbolVal::name`、`RawBytes::bytes`、`AstShape`），无需 `SymbolPool` / `ShapeArena` / `AotBridge`。
+
+### 5.2 求值规则
 
 Core Intrinsic 通过 `#evaluate(IntrinsicVal(spec))` 读取当前帧约定符号槽（如 `lhs`/`rhs`/`src`）：
 
@@ -278,16 +291,16 @@ Core Intrinsic 通过 `#evaluate(IntrinsicVal(spec))` 读取当前帧约定符�
    - 返回类型 `ret_shape`（`raw1/2/4/8`）由 `spec` 静态唯一确定；
    - 操作数全为匹配宽度的 `Const(RawBytes)`：
      - 若命中 trap 条件（除数为 0、`INT_MIN / -1`、移位量 `>= width`）→ 触发第 6 节必然 trap 逻辑；
-     - 否则直接调 `PureOps.h` 返回 `Const(RawBytes)`；
+     - 否则直接调 `Utility::ScalarOps` 返回 `Const(RawBytes)`；
    - 其他情况 → 返回 **`Shaped(ret_shape)`**。
 2. **`AstCmpOp`（8 种：`EqBytes`、`SLt`、`ULt`、`SLe`、`ULe`、`FEq`、`FLt`、`FLe`）**：
    - 返回类型恒为 `raw1_shape`；
    - **`EqBytes`**：支持 `Const(ShapeVal)` 规范结构比较、`Const(SymbolVal)` 字符串比较、`Const(RawBytes)` 等长字节比较，直接折叠为 `Const(RawBytes{1B, 0/1})`；
-   - 其余数值比较操作数全 `Const` 时调 `PureOps.h` 折叠；否则返回 `Shaped(raw1_shape)`。
+   - 其余数值比较操作数全 `Const` 时调 `Utility::ScalarOps` 折叠；否则返回 `Shaped(raw1_shape)`。
 3. **`AstRuntimeOp`（15 种）**：
    - **`FieldMapPtrShape`**：若入参 `ptr` 为 `Shaped(pointer_shape)` 且 `ptr.field_at(1) == Const(ShapeVal(shape))`，直接折叠为 **`Const(ShapeVal(shape))`**；否则返回 `Shaped(shape_meta_shape)`；
-   - **其余纯只读类**（`FieldMapEmpty` / `IsEmpty` / `Count` / `Get` / `At`、`SymbolByteLen` / `ByteAt`、`BytesAt` / `Slice` / `Concat`）：输入全 `Const` 且不越界时编译期求值（确定越界触发第 6 节必然 trap 逻辑），否则返回对应固定 `Shaped(ret_shape)`；
-   - **Arena / 构造类**（`FieldMapInsert`、`InternShape`、`SymbolToBytes`、`SymbolInternBytes`）：首期保守返回固定输出 `Shaped(ret_shape)`。
+   - **纯 `AstValue` 可折叠类**（`SymbolByteLen` / `SymbolByteAt` / `SymbolToBytes` / `SymbolInternBytes`、`BytesAt` / `BytesSlice` / `BytesConcat`、`FieldMapEmpty` / `IsEmpty` / `Count` / `Get` / `At`）：输入全 `Const` 且不越界时直接在 `AstValue` 上编译期求值（确定越界触发第 6 节必然 trap 逻辑），否则返回对应固定 `Shaped(ret_shape)`；
+   - **Arena 构造类**（`FieldMapInsert`、`InternShape`）：首期保守返回固定输出 `Shaped(ret_shape)`。
 
 ---
 
@@ -404,13 +417,14 @@ for (size_t round = 0; round < max_rounds; ++round) {
 // Analysis::analyze_ast(lowered_ast, &final_summaries);
 ```
 
-### 8.4 预计改动文件（~550–650 LOC）
-- `compiler/opt/AstConstProp.h` / `compiler/opt/AstConstProp.cpp`：统一 4 层 `AbstractValue`（`Shaped` 封装 `field_at`/`field_by_name`、`SymbolicAddr`）、`ConstPropOptions`、`FrameStack` + `FlowState` + `break_acc`、独立根帧覆盖（含 `#new` 协程体与闭包体）、自递归入口不动点、`Diagnostic` + `TrapPolicy`、Phase 2 CoW 重写与 `expr_summaries` 重映射。
+### 8.4 预计改动文件（~600–700 LOC）
+- `compiler/utility/ScalarOps.h`：从 `compiler/runtime/PureOps.cpp` 下沉纯标量运算核心（零外部依赖，同时供 `opt/` 与 `runtime/PureOps.cpp` 共用）。
+- `compiler/opt/AstConstProp.h` / `compiler/opt/AstConstProp.cpp`：统一 4 层 `AbstractValue`（`Shaped` 封装 `field_at`/`field_by_name`、`SymbolicAddr`）、`ConstPropOptions`、`FrameStack` + `FlowState` + `break_acc`、三态 `SlotState::mutability`、独立根帧覆盖（含 `#new` 协程体与闭包体）、自递归入口不动点、`Diagnostic` + `TrapPolicy`、Phase 2 CoW 重写与 `expr_summaries` 重映射。
 - `compiler/backend/LlvmBackend.h` / `compiler/backend/LlvmBackend.cpp`：接入 `ConstPropOptions` 与内循环。
 - `compiler/analysis/StaticAnalysis.{h,cpp}` & `static_analysis.dl`（Phase 2 可选增强）：消费可选 `expr_summaries` 注入 EDB 种子。
-- `compiler/tests/test_ast_const_prop.cpp`：覆盖全部 20 个 Builtin、6 类 Intrinsic、跨帧开放帧指针传播、全部同类与跨类 `join`、实参内 `#break`/trap 短路、`FlowState::Trapped` 穿透 `#block`、有界 `while` 循环不误剪、自递归 `AstProtoVal` 不成环、`#new` 协程体独立剪枝、`#write` 写 `Uninit` 槽翻转 `Live`、`TrapPolicy` 告警与拒绝策略及 `expr_summaries` 指针一致性。
+- `compiler/tests/test_ast_const_prop.cpp`：覆盖全部 20 个 Builtin、6 类 Intrinsic、动态 `is_mut`（含 fallthrough 闭合退化）、跨帧开放帧指针传播、全部同类与跨类 `join`、实参内 `#break`/trap 短路、`FlowState::Trapped` 穿透 `#block`、有界 `while` 循环不误剪、自递归 `AstProtoVal` 不成环、`#new` 协程体独立剪枝、`#write` 写 `Uninit` 槽翻转 `Live`、`TrapPolicy` 告警与拒绝策略及 `expr_summaries` 指针一致性。
 
 ### 8.5 验收标准
-1. `scripts/check_arch.py` 通过（`compiler/opt/` 仅依赖 `ast/`、`utility/`、`runtime/PureOps.h`，零 `analysis/` 依赖）；
+1. `scripts/check_arch.py` 通过（`compiler/opt/` 仅依赖 `ast/` 与 `utility/`，零 `runtime/` 与 `analysis/` 依赖）；
 2. 全部 C++ 单测 + Layer 1 解释器 E2E + Layer 1 LLVM AOT E2E 100% 语义等价通过；
 3. `bench_loop` / `bench_calls` / `bench_mem_struct` 实测记录 `frame_has_bad_bind` 降幅、`static_frame` 比例与 Soufflé / AOT 耗时变化至 Issue #76。
