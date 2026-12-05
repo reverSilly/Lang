@@ -36,7 +36,6 @@ struct ConstAstVal {
 struct StaticPlace {
     int32_t frame_id = -1;
     uint64_t byte_offset = 0;    // offset from frame_ptr (0 for frame, slot.offset for slot, slot.offset + sub for subfield)
-    int32_t sym_id = 0;          // 0 when is_frame == true
     int32_t target_shape_id = 0; // 0 when is_frame == true
     uint8_t mutability = 1;
     bool is_frame = false;
@@ -95,15 +94,12 @@ private:
         uint64_t size = 0;
         uint64_t align = 1;
         uint8_t mutability = 1;
-        llvm::Type* llvm_ty = nullptr;
         llvm::Type* scalar_ty = nullptr;
     };
 
     struct StaticFrameLayout {
-        int32_t frame_id = 0;
         uint64_t max_align = 1;
         uint64_t body_size = 1;    // >= 1 so ShapeLayout::size > 0
-        uint64_t alloc_size = 1;   // == body_size (no negative-offset header)
         std::vector<StaticSlotLayout> slots;
         std::unordered_map<int32_t, size_t> sym_id_to_idx;
         std::unordered_map<int32_t, size_t> anon_expr_to_idx;
@@ -117,7 +113,6 @@ private:
         llvm::Value* entry_mark = nullptr;   // lazily created via get_or_create_entry_mark()
         uint64_t scratch_ops_counter = 0;
         int32_t sret_shape_id = 0;           // >0 iff current_fn() returns void via ptr %out_val (arg 2)
-        llvm::Value* sret_out_ptr = nullptr;
         int32_t cur_sf_id = 0;               // >0 iff lowering inside a static-frame proto
         llvm::Value* cur_sf_ptr = nullptr;   // this.addr (flat 0-offset open frame)
         std::unordered_map<int32_t, uint8_t> cur_sf_slot_mut; // sym_id -> mutability set by #bind
@@ -151,9 +146,7 @@ private:
         ConstStructSpec>;
 
     struct ConstEntry {
-        uint32_t id = 0;
         uint64_t size = 0;
-        uint64_t align = 1;
         uint64_t data_off = 0;
         bool is_rodata = false;
         llvm::Value* rodata_ptr = nullptr;
@@ -172,14 +165,11 @@ private:
     llvm::Function* create_proto_fn(const std::string& name, llvm::GlobalValue::LinkageTypes linkage);
     void emit_return(uint8_t is_break, llvm::Value* lang_val);
     void emit_fn_return(uint8_t is_break, const LoweredVal& val, bool skip_sret_store = false);
-    llvm::Function* emit_function(
-        const std::string& name, llvm::GlobalValue::LinkageTypes linkage, const Ast::ExprPtr& body);
     llvm::IntegerType* int_ty_for_width(uint8_t width) const;
     llvm::Type* float_ty_for_width(uint8_t width) const;
     int32_t raw_shape_id_for_width(uint8_t width) const;
     llvm::Type* scalar_ty_for_builtin_shape(int32_t shape_id) const;
     llvm::Type* llvm_type_for_shape(int32_t shape_id) const;
-    int32_t shape_id_of_intrinsic(const Ast::IntrinsicVal& iv) const;
     std::optional<int32_t> shape_id_of_lowered(const LoweredVal& lv);
     llvm::AllocaInst* create_entry_alloca(llvm::Type* ty, const char* name);
     llvm::FunctionCallee rt_fn(
@@ -188,9 +178,10 @@ private:
     llvm::Value* emit_read_scalar(llvm::Value* lang_val, llvm::Type* ty);
     llvm::Value* emit_push_scalar(llvm::Value* shape_addr, llvm::Value* scalar_val, uint64_t size, uint64_t align);
     llvm::Value* emit_push_bytes(llvm::Value* shape_addr, llvm::Value* src_ptr, uint64_t size, uint64_t align);
-    llvm::Value* emit_shape_for_raw_width(uint8_t width);
     llvm::Value* emit_builtin_shape_addr(int32_t shape_id);
     llvm::Value* emit_runtime_shape_addr(int32_t shape_id);
+    static std::optional<uint8_t> try_const_raw1(const LoweredVal& lv);
+    static std::optional<std::string_view> try_const_symbol(const LoweredVal& lv);
     llvm::Value* emit_read_i8(const LoweredVal& lv);
     TypedVal emit_typed_scalar(int32_t shape_id, llvm::Value* scalar_val);
     void emit_store_pointer_layout(
@@ -199,10 +190,15 @@ private:
         llvm::BasicBlock* bb1, const LoweredVal& v1,
         llvm::BasicBlock* bb2, const LoweredVal& v2,
         llvm::BasicBlock* merge_bb, const char* name);
+    void emit_copy_typed_value(
+        llvm::Value* dst, uint64_t dst_align, llvm::Value* src, uint64_t src_align,
+        int32_t shape_id, uint64_t size);
+    void emit_store_static_place_as_ptr(llvm::Value* dst_ptr, const StaticPlace& p);
     void emit_store_lowered_to_ptr(llvm::Value* dst_ptr, int32_t expected_shape_id, const LoweredVal& val);
     llvm::Value* materialize_dyn(const LoweredVal& val);
     LoweredVal emit_lowered_field(const LoweredVal& base, const LoweredVal& sym);
     LoweredVal emit_lowered_shape(const LoweredVal& arg);
+    void emit_trap(const char* msg);
     void emit_trap_if(llvm::Value* cond_i1, const char* msg);
     llvm::Function* get_or_emit_ast_proto_fn(const Ast::ExprPtr& ast);
     llvm::Function* resolve_direct_proto_fn(int32_t proto_id);
@@ -210,6 +206,9 @@ private:
     LoweredVal emit_direct_proto_and_check_break(llvm::Function* fn);
     LoweredVal emit_eval_proto_and_check_break(llvm::Value* proto_val);
     llvm::Function* try_monomorphic_target(const Ast::Expr* expr, int branch_idx = 0);
+    std::optional<uint8_t> emit_init_static_slot(const StaticSlotLayout& slot, const Ast::BuiltinExpr& alloc_b);
+    std::optional<LoweredVal> emit_eval_proto_expr(
+        const Ast::ExprPtr& proto_expr, const Ast::Expr* call_expr, int branch_idx = 0);
     std::optional<LoweredVal> try_lower_static_frame_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled);
     std::optional<LoweredVal> lower_memory_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr);
     std::optional<LoweredVal> lower_control_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled);
@@ -225,9 +224,16 @@ private:
     std::optional<LoweredVal> lower_expr(const Ast::ExprPtr& expr);
 
     // Constant table & .rodata static shapes (LlvmConstTable.cpp)
+    llvm::GlobalVariable* create_rodata_global(
+        llvm::Constant* init, const llvm::Twine& name, uint64_t align = 0,
+        llvm::GlobalValue::LinkageTypes linkage = llvm::GlobalValue::PrivateLinkage,
+        llvm::Comdat* cd = nullptr);
     llvm::Value* emit_bytes_global(const uint8_t* data, size_t len, const char* prefix);
+    llvm::Value* emit_bytes_global(std::string_view text, const char* prefix);
     llvm::Value* emit_cstr_global(std::string_view text, const char* prefix);
     static uint64_t align_up(uint64_t off, uint64_t align);
+    llvm::Constant* make_const_ptr_layout(
+        llvm::Constant* addr_i64, llvm::Constant* shape_i64, uint8_t mutability);
     llvm::Constant* make_const_field_entry(
         uint64_t sym_id, uint64_t offset, llvm::GlobalVariable* sub_gv, uint8_t mutability);
     llvm::GlobalVariable* get_builtin_shape_gv(BuiltinShapeKind kind);
@@ -239,6 +245,7 @@ private:
     uint32_t register_const_entry(
         int32_t value_id, uint64_t size, uint64_t align,
         bool is_rodata, llvm::Value* rodata_ptr, llvm::Constant* shape_const, ConstSpec spec);
+    llvm::Value* emit_const_entry_data_ptr(const ConstEntry& e);
     llvm::Value* emit_load_const(uint32_t cid);
     uint32_t intern_const_sym(std::string_view text);
     llvm::Value* emit_make_sym(std::string_view text);
@@ -257,6 +264,7 @@ private:
     const StaticSlotLayout* find_static_slot(int32_t frame_id, int32_t sym_id);
     const StaticSlotLayout* find_static_anon_slot(int32_t frame_id, int32_t expr_id);
     const StaticSlotLayout* find_current_static_slot_by_name(std::string_view slot_name);
+    StaticPlace make_slot_place(const StaticSlotLayout& sl, uint8_t mut) const;
     llvm::Value* emit_sf_slot_ptr(llvm::Value* frame_ptr, const StaticSlotLayout& sl);
     llvm::Value* emit_static_place_ptr(const StaticPlace& place);
     TypedVal emit_load_static_place(const StaticPlace& place);
