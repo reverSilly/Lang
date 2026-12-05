@@ -10,7 +10,7 @@ namespace {
 
 void bucket_erase_backward_shift(DynamicFrame& d, SymbolId sym, uint32_t target_idx) noexcept {
     const uint32_t mask = d.open_shape.fields.bucket_mask;
-    uint32_t pos = hash_symbol_id(sym) & mask;
+    uint32_t pos = FieldMapInline::bucket_index(sym, mask);
     while (d.buckets[pos] != target_idx) {
         if (d.buckets[pos] == FieldMapInline::kEmptyBucket) return;
         pos = (pos + 1) & mask;
@@ -18,7 +18,7 @@ void bucket_erase_backward_shift(DynamicFrame& d, SymbolId sym, uint32_t target_
     uint32_t cur = (pos + 1) & mask;
     while (d.buckets[cur] != FieldMapInline::kEmptyBucket) {
         const uint32_t cur_idx = d.buckets[cur];
-        const uint32_t home = hash_symbol_id(d.entries[cur_idx].sym) & mask;
+        const uint32_t home = FieldMapInline::bucket_index(d.entries[cur_idx].sym, mask);
         if (((pos - home) & mask) < ((cur - home) & mask)) {
             d.buckets[pos] = cur_idx;
             pos = cur;
@@ -30,7 +30,7 @@ void bucket_erase_backward_shift(DynamicFrame& d, SymbolId sym, uint32_t target_
 
 void bucket_update_index(DynamicFrame& d, SymbolId sym, uint32_t old_idx, uint32_t new_idx) noexcept {
     const uint32_t mask = d.open_shape.fields.bucket_mask;
-    uint32_t slot = hash_symbol_id(sym) & mask;
+    uint32_t slot = FieldMapInline::bucket_index(sym, mask);
     while (d.buckets[slot] != FieldMapInline::kEmptyBucket) {
         if (d.buckets[slot] == old_idx) {
             d.buckets[slot] = new_idx;
@@ -62,7 +62,7 @@ PointerLayout FrameDesc::frame_pointer() const noexcept {
 }
 
 void FrameDesc::rebuild_fields(DynamicFrame& d) {
-    d.open_shape.fields = FieldMapInline::build_view(d.entries, d.buckets);
+    d.open_shape.fields = build_field_map_view(d.entries, d.buckets);
 }
 
 void FrameDesc::sync_fields_on_append(DynamicFrame& d) {
@@ -177,7 +177,7 @@ bool FrameDesc::bind(SymbolId sym, const PointerLayout& ptr) {
         if (d->bound_count * 2 > d->buckets.size()) {
             rebuild_fields(*d);
         } else {
-            uint32_t slot = hash_symbol_id(sym) & d->open_shape.fields.bucket_mask;
+            uint32_t slot = FieldMapInline::bucket_index(sym, d->open_shape.fields.bucket_mask);
             while (d->buckets[slot] != FieldMapInline::kEmptyBucket) {
                 slot = (slot + 1) & d->open_shape.fields.bucket_mask;
             }
