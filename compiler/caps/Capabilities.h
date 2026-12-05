@@ -1,7 +1,6 @@
 #pragma once
 
-#include "CliArgs.h"
-#include "Evaluator.h"
+#include "../runtime/Runtime.h"
 
 #include <cstdint>
 #include <optional>
@@ -10,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-namespace reverSilly::Lang::Eval {
+namespace reverSilly::Lang::Caps {
 
 // Stateless capability installers (zero hidden host state).
 //   - install_runtime_capabilities: Tier 1 only (constants, field_map, shapes, symbols, intrinsics)
@@ -46,16 +45,16 @@ struct StructView {
     std::string string_bytes(std::string_view name) const;
 };
 
-StructView frame_view(Evaluator& ev, std::string_view ctx = "capabilities");
+StructView frame_view(Runtime::RuntimeContext& rt, std::string_view ctx = "capabilities");
 Runtime::Value make_sym(Runtime::RuntimeContext& rt, std::string_view name);
 
-std::vector<Runtime::Value> read_positional(Evaluator& ev);
+std::vector<Runtime::Value> read_positional(Runtime::RuntimeContext& rt);
 Runtime::Value build_struct(
     Runtime::RuntimeContext& rt,
     const std::vector<std::pair<std::string_view, Runtime::Value>>& fields);
-Runtime::Value native_proto(Runtime::RuntimeContext& rt, std::string name, Runtime::NativeFn fn);
+Runtime::Value native_proto(Runtime::RuntimeContext& rt, std::string name, std::function<Runtime::Value(Runtime::RuntimeContext&)> fn);
 
-// Tier 1: Core Factories & Reflection (RuntimeCaps.cpp)
+// Tier 1: Core Factories & Reflection (CoreCaps.cpp)
 Runtime::Value build_constants_module(Runtime::RuntimeContext& rt);
 Runtime::Value build_field_map_module(Runtime::RuntimeContext& rt);
 Runtime::Value build_shapes_module(Runtime::RuntimeContext& rt);
@@ -73,4 +72,4 @@ Runtime::Value build_io_module(Runtime::RuntimeContext& rt);
 
 } // namespace CapabilitiesDetail
 
-} // namespace reverSilly::Lang::Eval
+} // namespace reverSilly::Lang::Caps

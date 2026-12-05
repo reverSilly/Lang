@@ -2,7 +2,7 @@
 
 #include <stdexcept>
 
-namespace reverSilly::Lang::Eval {
+namespace reverSilly::Lang::Caps {
 
 namespace CapabilitiesDetail {
 
@@ -113,23 +113,23 @@ std::string StructView::string_bytes(std::string_view name) const {
     return std::string(reinterpret_cast<const char*>(raw.data()), raw.size());
 }
 
-StructView frame_view(Evaluator& ev, std::string_view ctx) {
-    Runtime::FrameDesc* f = ev.rt.current_frame();
-    return StructView{ev.rt, f ? f->frame_pointer() : Runtime::PointerLayout{}, ctx};
+StructView frame_view(Runtime::RuntimeContext& rt, std::string_view ctx) {
+    Runtime::FrameDesc* f = rt.current_frame();
+    return StructView{rt, f ? f->frame_pointer() : Runtime::PointerLayout{}, ctx};
 }
 
 Runtime::Value make_sym(Runtime::RuntimeContext& rt, std::string_view name) {
     return rt.make_symbol(rt.symbols.intern(name));
 }
 
-std::vector<Runtime::Value> read_positional(Evaluator& ev) {
-    Runtime::FrameDesc* f = ev.rt.current_frame();
+std::vector<Runtime::Value> read_positional(Runtime::RuntimeContext& rt) {
+    Runtime::FrameDesc* f = rt.current_frame();
     std::vector<Runtime::Value> out;
     for (size_t i = 0;; ++i) {
-        Runtime::SymbolId sym = ev.rt.symbols.intern(std::to_string(i));
+        Runtime::SymbolId sym = rt.symbols.intern(std::to_string(i));
         Runtime::PointerLayout p = f->field(sym);
         if (p.is_null()) break;
-        out.push_back(ev.rt.deref(p));
+        out.push_back(rt.deref(p));
     }
     return out;
 }
@@ -159,8 +159,12 @@ Runtime::Value build_struct(
     return Runtime::Value{sh_addr, dst};
 }
 
-Runtime::Value native_proto(Runtime::RuntimeContext& rt, std::string name, Runtime::NativeFn fn) {
-    uint64_t addr = rt.prototypes.create_native(std::move(name), std::move(fn));
+Runtime::Value native_proto(
+    Runtime::RuntimeContext& rt, std::string name, std::function<Runtime::Value(Runtime::RuntimeContext&)> fn) {
+    uint64_t addr = rt.prototypes.create_native(
+        std::move(name), [fn = std::move(fn)](Runtime::RuntimeContext& r) {
+            return Runtime::EvalOutcome{fn(r), false};
+        });
     return rt.make_proto(addr);
 }
 
@@ -214,4 +218,4 @@ void install_all_capabilities(Runtime::RuntimeContext& rt) {
     mount_capabilities(rt, mods);
 }
 
-} // namespace reverSilly::Lang::Eval
+} // namespace reverSilly::Lang::Caps

@@ -2,10 +2,11 @@
 """Repository architecture & guardrail checks for reverSilly/Lang.
 
 Designed as a fast, deterministic CI gate (zero third-party dependencies):
-  1. Module #include dependency boundary enforcement under compiler/
-  2. Soufflé .output relation consumption check (static_analysis.dl -> StaticAnalysis.cpp)
-  3. AGENTS.md relative path link integrity (anti-rot)
-  4. Source file line-count guardrail under compiler/
+  1. Acyclic module dependency DAG assertion (Kahn topological sort)
+  2. Module #include dependency boundary enforcement under compiler/
+  3. Soufflé .output relation consumption check (static_analysis.dl -> StaticAnalysis.cpp)
+  4. AGENTS.md relative path link integrity (anti-rot)
+  5. Source file line-count guardrail under compiler/
 """
 
 from __future__ import annotations
@@ -13,25 +14,54 @@ from __future__ import annotations
 import os
 import re
 import sys
+from collections import deque
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Explicit allow-list of cross-module #include edges inside compiler/.
+# Explicit allow-list of cross-module #include edges inside compiler/ (strict acyclic DAG).
 ALLOWED_DEPS: dict[str, set[str]] = {
-    "utility": set(),
-    "ast": {"utility"},
-    "parser": {"ast", "utility"},
-    "opt": {"ast", "utility"},
-    "analysis": {"ast", "utility"},
-    "backend": {"analysis", "ast", "opt", "utility"},
-    "runtime": {"ast", "eval", "utility"},
-    "eval": {"ast", "backend", "parser", "runtime", "utility"},
+    "utility":  set(),
+    "ast":      {"utility"},
+    "parser":   {"ast", "utility"},
+    "runtime":  {"ast", "utility"},
+    "eval":     {"ast", "runtime", "utility"},
+    "opt":      {"ast", "runtime", "utility"},
+    "analysis": {"ast", "runtime", "utility"},
+    "aot":      {"ast", "runtime", "utility"},
+    "backend":  {"analysis", "aot", "ast", "opt", "runtime", "utility"},
+    "caps":     {"ast", "backend", "eval", "opt", "parser", "runtime", "utility"},
 }
 
 MAX_SOURCE_LINES = 1500
 INCLUDE_RE = re.compile(r'^\s*#include\s+"([^"]+)"', re.MULTILINE)
 MD_LINK_RE = re.compile(r'\[[^\]]+\]\(([^)#]+)(?:#[^)]+)?\)')
+
+
+def check_dag_acyclic() -> list[str]:
+    in_degree: dict[str, int] = {m: 0 for m in ALLOWED_DEPS}
+    adj: dict[str, list[str]] = {m: [] for m in ALLOWED_DEPS}
+    for src, deps in ALLOWED_DEPS.items():
+        for dst in deps:
+            if dst not in ALLOWED_DEPS:
+                return [f"[arch/dag] Unknown dependency '{dst}' referenced by '{src}'."]
+            adj[dst].append(src)
+            in_degree[src] += 1
+
+    q = deque(m for m, deg in in_degree.items() if deg == 0)
+    visited = 0
+    while q:
+        node = q.popleft()
+        visited += 1
+        for nxt in adj[node]:
+            in_degree[nxt] -= 1
+            if in_degree[nxt] == 0:
+                q.append(nxt)
+
+    if visited != len(ALLOWED_DEPS):
+        cyclic = sorted(m for m, deg in in_degree.items() if deg > 0)
+        return [f"[arch/dag] ALLOWED_DEPS contains a dependency cycle involving: {cyclic}."]
+    return []
 
 
 def check_module_deps() -> list[str]:
@@ -139,6 +169,7 @@ def check_file_sizes() -> list[str]:
 
 def main() -> int:
     checks = [
+        ("module dependency DAG acyclicity", check_dag_acyclic),
         ("module dependency boundaries", check_module_deps),
         ("Soufflé .output consumption", check_souffle_outputs),
         ("AGENTS.md link integrity", check_agents_md_links),

@@ -13,14 +13,16 @@ Lang is a self-hosted minimal language built on a standalone Core AST, a Souffl�
 
 ```
 compiler/
-  utility/    Header-only shared primitives (SymbolPool, Overloaded, etc.) — leaf module
+  utility/    Shared primitives (SymbolPool, VirtualStack, Overloaded) — leaf module
   ast/        Core AST nodes, AstIndex (canonical ExprId/ValueId/ShapeId), AstCodec, AstPrinter
+  runtime/    Unified evaluation substrate (CoreAbi, PureOps, FieldMap, Shape, FrameStack, Prototype, FfiDispatch, Runtime, CliArgs, AstValueBridge)
   parser/     PEG parser & Layer 0 frontend
-  opt/        Pure Core AST optimization passes (e.g. AstInline)
+  eval/       Pure Core tree-walking Evaluator
+  opt/        Core AST partial-evaluation / optimization passes (e.g. AstInline)
   analysis/   Soufflé 0-CFA rules (static_analysis.dl) & StaticAnalysis C++ bridge
+  aot/        AOT runtime bridge & entry (AotBridge, aot_entry — zero Evaluator / cereal)
   backend/    LLVM AOT lowering (LlvmBackend, LlvmConstTable, LlvmIntrinsics, LlvmStaticFrame)
-  runtime/    FrameStack, ShapeArena, FieldMap, AotBridge, RuntimeContext
-  eval/       Tree-walking Evaluator, Capabilities, FFI dispatch
+  caps/       Compile-time host capabilities (Capabilities, CoreCaps, FfiCaps, CompilerCaps, EmbeddedStub)
   tools/      CLI inspection & build helpers (lang_inspect, embed_stub)
   tests/      C++ unit & backend regression tests
 lib/std/      Layer 1 standard library, syntax, and self-hosted build drivers
@@ -38,14 +40,13 @@ scripts/      Repository guardrails & CI verification scripts
    - Static dataflow, monomorphic call targets, static-frame eligibility, and `sret` return-shape inference belong exclusively in [compiler/analysis/static_analysis.dl](compiler/analysis/static_analysis.dl).
    - Do **not** write duplicate AST traversals or ad-hoc value hashing inside `compiler/backend/`.
 
-3. **Strict module boundaries (enforced by [scripts/check_arch.py](scripts/check_arch.py)).**
-   - **Never modify `compiler/runtime/` to accommodate the LLVM backend.**
+3. **Strict acyclic module boundaries (enforced by [scripts/check_arch.py](scripts/check_arch.py)).**
    - `compiler/utility/` depends on nothing inside `compiler/`.
    - `compiler/ast/` depends only on `utility/`.
-   - `compiler/opt/` and `compiler/parser/` depend only on `ast/` (and `utility/`).
-   - `compiler/analysis/` depends only on `{ast, utility}`.
-   - `compiler/backend/` depends only on `{analysis, ast, opt, utility}` — never `runtime/` or `eval/`.
-   - `compiler/runtime/` never depends on `{analysis, opt, backend, parser}`.
+   - `compiler/parser/` and `compiler/runtime/` depend only on `{ast, utility}` — `runtime/` never depends on `eval/`, `aot/`, `opt/`, `analysis/`, `backend/`, or `caps/`.
+   - `compiler/eval/`, `compiler/opt/`, `compiler/analysis/`, and `compiler/aot/` depend only on `{ast, runtime, utility}`.
+   - `compiler/backend/` depends only on `{analysis, aot, ast, opt, runtime, utility}`.
+   - `compiler/caps/` is the top-level host compile-time assembly layer.
 
 4. **Static-frame & ShapeArena invariant.**
    Static open-frame `ShapeLayout`s (which carry a leading `-24B` parent fatptr header) must **never** be interned/deduplicated into `ShapeArena` with closed structs—doing so would collide `shape_ptr` addresses and break `#parent(closed_struct_ptr)`.

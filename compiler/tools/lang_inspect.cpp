@@ -1,8 +1,8 @@
 #include "../analysis/StaticAnalysis.h"
 #include "../ast/AstPrinter.h"
 #include "../opt/AstInline.h"
-#include "../eval/Capabilities.h"
-#include "../eval/CliArgs.h"
+#include "../caps/Capabilities.h"
+#include "../runtime/CliArgs.h"
 #include "../eval/Evaluator.h"
 #include "../parser/Layer0.h"
 #include "../runtime/Runtime.h"
@@ -103,8 +103,8 @@ Ast::ExprPtr load_root_ast(const Options& opts) {
         return fe.parse(read_file_text(opts.input_path));
     }
     Runtime::RuntimeContext rt;
-    Eval::install_all_capabilities(rt);
-    Eval::install_cli_args(rt, {opts.input_path});
+    Caps::install_all_capabilities(rt);
+    Runtime::install_cli_args(rt, {opts.input_path});
     Eval::Evaluator ev(rt);
     Parser::Frontend fe;
     ev.run(fe.parse(read_file_text(opts.start_path)));

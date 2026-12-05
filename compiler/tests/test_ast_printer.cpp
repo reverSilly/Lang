@@ -1,6 +1,6 @@
 #include "../ast/Ast.h"
 #include "../ast/AstPrinter.h"
-#include "../eval/Capabilities.h"
+#include "../caps/Capabilities.h"
 #include "../eval/Evaluator.h"
 #include "../runtime/Runtime.h"
 #include "TestHelpers.h"
@@ -140,7 +140,7 @@ void test_annotate_expr_hook() {
 
 void test_capability_ast_to_text() {
     Runtime::RuntimeContext rt;
-    Eval::install_all_capabilities(rt);
+    Caps::install_all_capabilities(rt);
     Eval::Evaluator ev(rt);
 
     Runtime::PointerLayout caps_ptr = rt.current_frame()->field(rt.symbols.intern("capabilities"));

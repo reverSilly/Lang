@@ -115,4 +115,38 @@ public:
     std::string describe_shape(uint64_t shape_addr) const;
 };
 
+// RAII dynamic block frame scope (shared by Evaluator, AotBridge, and syntax callbacks).
+struct BlockScope {
+    RuntimeContext& rt;
+    uint8_t* mark;
+    FrameDesc* frame;
+    bool active = true;
+
+    explicit BlockScope(RuntimeContext& r) : rt(r), mark(r.mark()), frame(r.active_coro->push_frame()) {}
+    BlockScope(const BlockScope&) = delete;
+    BlockScope& operator=(const BlockScope&) = delete;
+    ~BlockScope() {
+        if (active) {
+            rt.active_coro->pop_frame();
+            rt.reset(mark);
+        }
+    }
+
+    void bind_seed(SymbolId sym, Value val, bool is_mut) {
+        PointerLayout sp = frame->allocate_val(val.shape_addr, rt.bytes(val), is_mut);
+        if (!frame->bind(sym, sp)) {
+            throw std::runtime_error("#block: duplicate seed symbol");
+        }
+    }
+
+    Value finish(bool is_break, Value val, uint8_t* dst_ptr) {
+        Value placed = is_break
+            ? rt.active_coro->finish_frame_break(val, dst_ptr)
+            : rt.active_coro->finish_frame_close(rt.shapes, dst_ptr);
+        active = false;
+        rt.reset(mark);
+        return placed;
+    }
+};
+
 } // namespace reverSilly::Lang::Runtime

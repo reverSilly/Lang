@@ -11,8 +11,8 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const std::string header = (argc == 6) ? argv[3] : "eval/EmbeddedStub.h";
-    const std::string ns = (argc == 6) ? argv[4] : "reverSilly::Lang::Eval";
+    const std::string header = (argc == 6) ? argv[3] : "caps/EmbeddedStub.h";
+    const std::string ns = (argc == 6) ? argv[4] : "reverSilly::Lang::Caps";
     const std::string fn_name = (argc == 6) ? argv[5] : "embedded_lang_stub";
 
     std::ifstream ifs(argv[1], std::ios::binary | std::ios::ate);

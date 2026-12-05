@@ -1,4 +1,4 @@
-#include "runtime/AotBridge.h"
+#include "AotBridge.h"
 
 #include <cstdint>
 

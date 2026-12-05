@@ -1,0 +1,17 @@
+#pragma once
+
+#include "../ast/Ast.h"
+#include "Runtime.h"
+
+#include <cstdint>
+
+namespace reverSilly::Lang::Runtime {
+
+// Standalone AstValue / AstShape <-> Runtime::Value / ShapeArena stage boundary conversion.
+// reify_ast_value rejects stack/frame Pointers (allowing immutable ShapeArena Pointer(Shape)),
+// Handle, NativeProto, and BoundFfiProto.
+uint64_t intern_ast_shape(RuntimeContext& rt, const Ast::AstShape& shape);
+Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val);
+Value intern_ast_value(RuntimeContext& rt, const Ast::AstValue& av);
+
+} // namespace reverSilly::Lang::Runtime

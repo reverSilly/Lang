@@ -1,9 +1,8 @@
 #include "AotBridge.h"
 
-#include "../eval/CliArgs.h"
-#include "../eval/Evaluator.h"
-#include "PureOps.h"
-#include "Runtime.h"
+#include "../runtime/CliArgs.h"
+#include "../runtime/PureOps.h"
+#include "../runtime/Runtime.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -12,18 +11,15 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <vector>
 
 using namespace reverSilly::Lang;
 using namespace reverSilly::Lang::Runtime;
-using namespace reverSilly::Lang::Eval;
 
 struct LangRtCtx {
     RuntimeContext rt;
-    Evaluator ev;
     std::unordered_map<const void*, uint64_t> aot_proto_cache;
 
-    LangRtCtx(size_t frame_bytes, size_t scratch_bytes) : rt(frame_bytes, scratch_bytes), ev(rt) {}
+    LangRtCtx(size_t frame_bytes, size_t scratch_bytes) : rt(frame_bytes, scratch_bytes) {}
 };
 
 namespace {
@@ -57,6 +53,25 @@ uint64_t unbox_shape_addr(LangRtCtx* ctx, Value v, const char* fn_name) {
         fatal_error(std::string(fn_name) + ": expected valid Pointer(Shape)");
     }
     return sp.addr;
+}
+
+template <typename BodyFn>
+Value run_aot_block(
+    LangRtCtx* ctx,
+    uint32_t seed_count,
+    const uint64_t* seed_syms,
+    const Value* seed_vals,
+    const uint8_t* seed_muts,
+    uint8_t* dst_ptr,
+    BodyFn&& body) {
+    return aot_try([&] {
+        BlockScope scope(ctx->rt);
+        for (uint32_t i = 0; i < seed_count; ++i) {
+            scope.bind_seed(seed_syms[i], seed_vals[i], seed_muts[i] != 0);
+        }
+        EvalOutcome out = body();
+        return scope.finish(out.is_break, out.value, dst_ptr);
+    });
 }
 
 } // namespace
@@ -160,13 +175,10 @@ uint64_t lang_rt_register_aot_proto(LangRtCtx* ctx, const char* name, LangAotPro
     std::string label = name ? std::string(name) : std::string("aot_proto");
     uint64_t addr = ctx->rt.prototypes.create_native(
         std::move(label),
-        [ctx, fn](Evaluator& ev) -> Value {
+        [ctx, fn](RuntimeContext&) -> EvalOutcome {
             uint8_t is_break = 0;
             Value out = fn(ctx, &is_break);
-            if (is_break != 0) {
-                ev.mark_native_break();
-            }
-            return out;
+            return EvalOutcome{out, is_break != 0};
         });
     ctx->aot_proto_cache.emplace(key, addr);
     return addr;
@@ -314,10 +326,9 @@ void lang_rt_write(LangRtCtx* ctx, Value dst_ptr_val, Value val) {
 Value lang_rt_eval_proto(LangRtCtx* ctx, Value proto_val, uint8_t* out_is_break) {
     const uint64_t proto_addr = unbox<uint64_t>(ctx, proto_val, ctx->rt.shapes.prototype_shape, "#evaluate: argument must be a Prototype");
     return aot_try([&] {
-        bool brk = false;
-        Value out = ctx->ev.eval_proto_sync(proto_addr, &brk);
-        if (out_is_break) *out_is_break = brk ? 1 : 0;
-        return out;
+        EvalOutcome out = eval_sync_proto(ctx->rt, proto_addr);
+        if (out_is_break) *out_is_break = out.is_break ? 1 : 0;
+        return out.value;
     });
 }
 
@@ -330,12 +341,9 @@ Value lang_rt_block(
     const uint8_t* seed_muts,
     uint8_t* dst_ptr) {
     const uint64_t proto_addr = unbox<uint64_t>(ctx, proto_val, ctx->rt.shapes.prototype_shape, "#block: first argument must be a Prototype");
-    std::vector<Evaluator::BlockSeed> seeds;
-    seeds.reserve(seed_count);
-    for (uint32_t i = 0; i < seed_count; ++i) {
-        seeds.push_back(Evaluator::BlockSeed{seed_syms[i], seed_vals[i], seed_muts[i] != 0});
-    }
-    return aot_try([&] { return ctx->ev.eval_block_sync(proto_addr, seeds, dst_ptr); });
+    return run_aot_block(ctx, seed_count, seed_syms, seed_vals, seed_muts, dst_ptr, [&] {
+        return eval_sync_proto(ctx->rt, proto_addr);
+    });
 }
 
 Value lang_rt_block_fn(
@@ -346,33 +354,11 @@ Value lang_rt_block_fn(
     const Value* seed_vals,
     const uint8_t* seed_muts,
     uint8_t* dst_ptr) {
-    uint8_t* const m = ctx->rt.mark();
-    FrameDesc* child_frame = ctx->rt.active_coro->push_frame();
-    Value placed{};
-    try {
-        for (uint32_t i = 0; i < seed_count; ++i) {
-            PointerLayout sp = child_frame->allocate_val(
-                seed_vals[i].shape_addr, ctx->rt.bytes(seed_vals[i]), seed_muts[i] != 0);
-            if (!child_frame->bind(seed_syms[i], sp)) {
-                throw std::runtime_error("#block: duplicate seed symbol");
-            }
-        }
+    return run_aot_block(ctx, seed_count, seed_syms, seed_vals, seed_muts, dst_ptr, [&] {
         uint8_t is_break = 0;
         Value out = fn(ctx, &is_break);
-        placed = (is_break != 0)
-            ? ctx->rt.active_coro->finish_frame_break(out, dst_ptr)
-            : ctx->rt.active_coro->finish_frame_close(ctx->rt.shapes, dst_ptr);
-    } catch (const std::exception& ex) {
-        ctx->rt.active_coro->pop_frame();
-        ctx->rt.reset(m);
-        fatal_error(ex.what());
-    } catch (...) {
-        ctx->rt.active_coro->pop_frame();
-        ctx->rt.reset(m);
-        fatal_error("lang_rt_block_fn: unknown exception");
-    }
-    ctx->rt.reset(m);
-    return placed;
+        return EvalOutcome{out, is_break != 0};
+    });
 }
 
 Value lang_rt_destroy(LangRtCtx* ctx, Value handle_val) {

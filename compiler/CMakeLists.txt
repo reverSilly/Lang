@@ -123,31 +123,44 @@ else()
 endif()
 
 # ----------------------------------------------------------------------------
-# Module 1: lang_runtime — minimal target runtime (zero parser / compile caps)
+# Module 1: lang_rt_core — unified evaluation substrate (zero eval / AOT / cereal / LLVM)
 # ----------------------------------------------------------------------------
-add_library(lang_runtime STATIC
+add_library(lang_rt_core STATIC
     utility/VirtualStack.cpp
-    ast/AstCodec.cpp ast/AstIndex.cpp ast/AstPrinter.cpp
     runtime/PureOps.cpp runtime/FieldMap.cpp runtime/Shape.cpp
     runtime/FrameStack.cpp runtime/Prototype.cpp runtime/FfiDispatch.cpp
-    runtime/Runtime.cpp runtime/AotBridge.cpp
-    eval/Evaluator.cpp eval/CliArgs.cpp
+    runtime/Runtime.cpp runtime/CliArgs.cpp runtime/AstValueBridge.cpp
 )
-target_include_directories(lang_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(lang_runtime PUBLIC PkgConfig::LIBFFI ${CMAKE_DL_LIBS})
-target_link_libraries(lang_runtime PRIVATE cereal::cereal boost_pfr)
-target_compile_options(lang_runtime PRIVATE -Wall -Wextra)
+target_include_directories(lang_rt_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(lang_rt_core PUBLIC PkgConfig::LIBFFI ${CMAKE_DL_LIBS})
+target_compile_options(lang_rt_core PRIVATE -Wall -Wextra)
+
+# ----------------------------------------------------------------------------
+# Module 2: lang_interpreter — Core AST codec + tree-walking Evaluator (zero AotBridge)
+# ----------------------------------------------------------------------------
+add_library(lang_interpreter STATIC
+    ast/AstCodec.cpp ast/AstIndex.cpp ast/AstPrinter.cpp
+    eval/Evaluator.cpp
+)
+target_link_libraries(lang_interpreter PUBLIC lang_rt_core)
+target_link_libraries(lang_interpreter PRIVATE cereal::cereal boost_pfr)
+target_compile_options(lang_interpreter PRIVATE -Wall -Wextra)
 # GCC disables tail-call optimization for C++20 coroutine symmetric transfer at -O0/-O1
 # unless -foptimize-sibling-calls is enabled, which causes stack overflow during Layer 1 bootstrap.
 set_source_files_properties(eval/Evaluator.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-foptimize-sibling-calls>")
 
-add_library(lang_aot_entry STATIC aot_entry.cpp)
-target_link_libraries(lang_aot_entry PUBLIC lang_runtime)
-target_compile_options(lang_aot_entry PRIVATE -Wall -Wextra)
+# ----------------------------------------------------------------------------
+# Module 3: lang_aot_rt — AOT runtime bridge & entry (zero Evaluator / cereal / LLVM)
+# ----------------------------------------------------------------------------
+add_library(lang_aot_rt STATIC
+    aot/AotBridge.cpp aot/aot_entry.cpp
+)
+target_link_libraries(lang_aot_rt PUBLIC lang_rt_core)
+target_compile_options(lang_aot_rt PRIVATE -Wall -Wextra)
 
 add_executable(lang_stub stub_main.cpp)
-target_link_libraries(lang_stub PRIVATE lang_runtime)
+target_link_libraries(lang_stub PRIVATE lang_interpreter)
 target_compile_options(lang_stub PRIVATE -Wall -Wextra)
 
 add_executable(embed_stub tools/embed_stub.cpp)
@@ -189,17 +202,17 @@ if(LANG_USE_LLVM)
 endif()
 
 # ----------------------------------------------------------------------------
-# Module 2: lang_compiler — parser + compile-time capabilities + optional LLVM/Souffle
+# Module 4: lang_compiler — parser + caps + opt + analysis + optional LLVM/Souffle
 # ----------------------------------------------------------------------------
 add_library(lang_compiler STATIC
     parser/Peg.cpp parser/Layer0.cpp
-    eval/Capabilities.cpp eval/RuntimeCaps.cpp eval/FfiCaps.cpp eval/CompilerCaps.cpp
+    caps/Capabilities.cpp caps/CoreCaps.cpp caps/FfiCaps.cpp caps/CompilerCaps.cpp
     opt/AstInline.cpp analysis/StaticAnalysis.cpp
     backend/LlvmBackend.cpp backend/LlvmConstTable.cpp
     backend/LlvmIntrinsics.cpp backend/LlvmStaticFrame.cpp
     "${EMBEDDED_STUB_CPP}" ${EMBEDDED_PURE_OPS_SOURCES}
 )
-target_link_libraries(lang_compiler PUBLIC lang_runtime)
+target_link_libraries(lang_compiler PUBLIC lang_interpreter)
 target_compile_options(lang_compiler PRIVATE -Wall -Wextra)
 
 if(LANG_USE_LLVM)
@@ -256,9 +269,9 @@ function(lang_add_unit_test test_name link_lib)
     add_test(NAME ${test_name} COMMAND ${test_name})
 endfunction()
 
-foreach(t IN ITEMS test_virtual_stack test_ast_codec test_aot_bridge)
-    lang_add_unit_test(${t} lang_runtime)
-endforeach()
+lang_add_unit_test(test_virtual_stack lang_rt_core)
+lang_add_unit_test(test_ast_codec lang_interpreter)
+lang_add_unit_test(test_aot_bridge lang_aot_rt)
 
 foreach(t IN ITEMS test_ast_inline test_ast_printer test_step1 test_step2 test_step3
                    test_capabilities test_ffi test_llvm_backend test_static_analysis)
