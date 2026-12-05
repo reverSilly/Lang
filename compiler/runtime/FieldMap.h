@@ -78,6 +78,11 @@ struct alignas(8) FieldMapInline {
         return reinterpret_cast<const FieldEntry*>(entries_ptr);
     }
 
+    PointerLayout get(SymbolId sym) const noexcept {
+        const FieldEntry* fe = find(sym);
+        return fe ? fe->rel_ptr : PointerLayout{};
+    }
+
     const FieldEntry* find(SymbolId sym) const noexcept {
         if (count == 0 || sym == 0 || entries_ptr == 0) {
             return nullptr;
@@ -126,12 +131,6 @@ private:
     std::vector<Storage> blocks_;
 
 public:
-    static FieldMapInline empty() noexcept { return FieldMapInline{}; }
-    static bool is_empty(const FieldMapInline& m) noexcept { return m.is_empty(); }
-    static uint32_t count(const FieldMapInline& m) noexcept { return m.count; }
-    static PointerLayout get(const FieldMapInline& m, SymbolId sym) noexcept;
-    static FieldEntry at(const FieldMapInline& m, uint32_t idx);
-
     FieldMapInline build(const std::vector<FieldEntry>& entries);
     FieldMapInline insert(const FieldMapInline& base, SymbolId sym, const PointerLayout& rel_ptr);
 };

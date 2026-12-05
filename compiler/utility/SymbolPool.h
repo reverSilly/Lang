@@ -32,11 +32,6 @@ public:
         return id;
     }
 
-    void register_static(SymbolId id, std::string_view text) {
-        if (id == 0) return;
-        names_.try_emplace(id, text.data(), text.size());
-    }
-
     std::string_view name(SymbolId id) const {
         auto it = names_.find(id);
         if (id == 0 || it == names_.end()) {
@@ -45,9 +40,6 @@ public:
         return it->second;
     }
 
-    size_t size() const noexcept {
-        return names_.size();
-    }
 };
 
 } // namespace reverSilly::Lang::Utility
