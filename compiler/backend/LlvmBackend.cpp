@@ -253,7 +253,28 @@ llvm::FunctionCallee HybridLowerer::rt_fn(
     llvm::Type* ret_ty,
     llvm::ArrayRef<llvm::Type*> param_tys) {
     auto* ft = llvm::FunctionType::get(ret_ty, param_tys, false);
-    return mod_.getOrInsertFunction(name, ft);
+    llvm::FunctionCallee callee = mod_.getOrInsertFunction(name, ft);
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(callee.getCallee());
+        fn && fn->isDeclaration() && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+        const std::string_view sv(name);
+        if (sv.starts_with("lang_rt_")) {
+            fn->addFnAttr(llvm::Attribute::NoUnwind);
+            if (sv == "lang_rt_trap") {
+                fn->addFnAttr(llvm::Attribute::NoReturn);
+                fn->addFnAttr(llvm::Attribute::Cold);
+            } else if (sv == "lang_rt_scratch_mark" || sv == "lang_rt_frame_stack_mark" ||
+                       sv == "lang_rt_this" || sv == "lang_rt_caller" || sv == "lang_rt_in" ||
+                       sv == "lang_rt_symbol_byte_len" || sv == "lang_rt_symbol_byte_at" ||
+                       sv == "lang_rt_extract_exit_code") {
+                fn->addFnAttr(llvm::Attribute::getWithMemoryEffects(ctx_, llvm::MemoryEffects::readOnly()));
+                fn->addFnAttr(llvm::Attribute::WillReturn);
+            } else if (sv == "lang_rt_scratch_alloc" || sv == "lang_rt_scratch_push" ||
+                       sv == "lang_rt_push_static_frame") {
+                fn->addRetAttr(llvm::Attribute::NoAlias);
+            }
+        }
+    }
+    return callee;
 }
 
 llvm::Value* HybridLowerer::make_lang_val(llvm::Value* shape_addr, llvm::Value* data_ptr) {
@@ -540,9 +561,12 @@ LoweredVal HybridLowerer::emit_lowered_field(const LoweredVal& base, const Lower
     }
 
     llvm::AllocaInst* out = create_entry_alloca(ptr_layout_ty, "field.out");
-    builder_.CreateCall(
-        rt_fn("lang_bc_shape_field_of", void_ty_, {ptr_ty_, i64_ty_, ptr_ty_}),
+    llvm::CallInst* call = builder_.CreateCall(
+        rt_fn("lang_bc_field", void_ty_, {ptr_ty_, i64_ty_, ptr_ty_}),
         {base_ptr_layout, sym_i64, out});
+    if (!std::holds_alternative<StaticPlace>(base)) {
+        call->addFnAttr(llvm::Attribute::NoInline);
+    }
     return TypedVal{Analysis::SH_POINTER, out};
 }
 

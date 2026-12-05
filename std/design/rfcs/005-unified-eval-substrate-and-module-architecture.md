@@ -1,6 +1,6 @@
 # RFC-005: 统一求值底座与编译器模块分层架构重构
 
-- **状态**：Draft v2（架构收敛，待分阶段实施）
+- **状态**：Implemented（PR #86 / #87 / #88 / PR 4 全部完成）
 - **日期**：2026-12-05
 - **关联文档**：`std/design/CORE_SPEC.md`、`std/design/adr/0003-static-shape-rodata-and-embedded-bc.md`、`std/design/adr/0004-mmap-linear-stacks-and-unified-value.md`、`std/design/rfcs/004-core-ast-constant-propagation.md`
 - **关联 Issue**：#85（取代并整合三层边界重构）、#76（`AstConstProp` 部分求值器）、#82（LLVM `-O2` 常量传播与 `PureOps`）
@@ -177,8 +177,8 @@ RFC-005 落地后，`opt/AstConstProp` 直接依赖 `runtime/`，升级为真正
 | :--- | :--- | :--- |
 | **Phase 1** | 抽出 `runtime/CoreAbi.h` + `utility/ScalarOps.h`，收拢 `FieldMapInline::bucket_index`，清理 `PureOps.cpp` 标量 trap 分支与 `LANG_PURE_OPS_BITCODE` 宏 | 消除宏劈裂；LLVM 标量 intrinsic 直译单条指令；核对现有除零/移位单测 |
 | **Phase 2** | 迁出 `compiler/aot/AotBridge.*`（解耦 `Evaluator` 委托）、迁入 `runtime/AstValueBridge.*`、解耦 `Prototype.h` 的 `NativeFn`、拆出 `compiler/caps/`（`RuntimeCaps` → `CoreCaps`）、拆分 4 个 CMake 目标并更新 `scripts/check_arch.py`（加环检测） | 彻底消灭 `runtime <-> eval` 环；`lang_stub` 零 `AotBridge`，AOT 二进制零解释器与 `cereal`；确立 `opt/analysis -> runtime` 合法依赖 |
-| **Phase 3** | 删除 `Ast::ShapeInterner`，改用 `ShapeArena` + 薄 `shape_addr <-> int32_t` 映射（12 内置统一）；同步简化 RFC-004 为基于 `RuntimeContext` + `Runtime::Value` 的部分求值器并实现 `AstConstProp`（#76） | 消除两套 Shape 去重与 9 vs 12 分裂；`AstConstProp` 零平行轮子、原生支持全量 `FieldMap*` / `InternShape` 折叠 |
-| **Phase 4** | 清理 `AotBridge` 冗余无状态接口（`lang_rt_bytes_at`、`lang_bc_field` 命名与动态 `NoInline` 等，#82） | 释放 LLVM `-O2` 常量传播与 IR 瘦身 |
+| **Phase 3** | 删除 `Ast::ShapeInterner`，`AstIndex` 迁入 `analysis/` 改用 `ShapeArena` + 薄 `shape_addr <-> int32_t` 映射（12 内置统一），解耦 `AstPrinter`（PR #88）；同步按新底座精简 RFC-004 文档（`AstConstProp` 实现归属 RFC-004 / #76） | 消除两套 Shape 去重与 9 vs 12 分裂；为 RFC-004 铺平零平行轮子的部分求值底座 |
+| **Phase 4** | 删除 `lang_rt_bytes_at`（统一走 `lang_bc_bytes_at_val`）与 `lang_rt_field`，`lang_bc_shape_field_of` 规范化为 `lang_bc_field` 并对动态 `shape_ptr` 调点加 `NoInline`，同时为 `rt_fn` 补齐 LLVM 函数属性（`nounwind` / `noreturn` / `memory(read)` / `noalias`）（#82） | 消除动态查表 4× CGSCC 膨胀，释放 LLVM `-O2` GVN / LICM / DSE 优化 |
 
 ---
 

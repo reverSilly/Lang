@@ -711,7 +711,8 @@ static void test_embedded_pure_ops_and_runtime_op_lowering_ir() {
     assert(ir2.find("@lang_bc_eq_bytes") == std::string::npos);
     assert(ir2.find("@lang_bc_field_map_count") == std::string::npos);
 
-    // #field and #shape lower directly to @lang_bc_shape_field_of / @lang_bc_make_shape_ptr (zero @lang_rt_field/@lang_rt_shape).
+    // #field and #shape lower directly to @lang_bc_field / @lang_bc_make_shape_ptr (zero @lang_rt_field/@lang_rt_shape).
+    // Dynamic #field call sites carry NoInline to avoid 4x CGSCC bloat (#82), while @lang_bc_make_shape_ptr inlines at O2.
     auto dyn_field_expr = Ast::make_expr<Ast::BuiltinExpr>(K::Field, std::vector<Ast::ExprPtr>{
         Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{}),
         Ast::make_symbol_expr("missing_dyn_field"),
@@ -726,13 +727,13 @@ static void test_embedded_pure_ops_and_runtime_op_lowering_ir() {
     });
     Backend::LlvmEmitResult fs_r0 = Backend::emit_llvm(fs_ast, o0_opts);
     std::string fs_ir0(reinterpret_cast<const char*>(fs_r0.bytes.data()), fs_r0.bytes.size());
-    assert(fs_ir0.find("@lang_bc_shape_field_of") != std::string::npos);
+    assert(fs_ir0.find("@lang_bc_field") != std::string::npos);
     assert(fs_ir0.find("@lang_bc_make_shape_ptr") != std::string::npos);
     assert(fs_ir0.find("@lang_rt_field(") == std::string::npos);
 
     Backend::LlvmEmitResult fs_r2 = Backend::emit_llvm(fs_ast, o2_opts);
     std::string fs_ir2(reinterpret_cast<const char*>(fs_r2.bytes.data()), fs_r2.bytes.size());
-    assert(fs_ir2.find("@lang_bc_shape_field_of") == std::string::npos);
+    assert(fs_ir2.find("@lang_bc_field") != std::string::npos);
     assert(fs_ir2.find("@lang_bc_make_shape_ptr") == std::string::npos);
     assert(fs_ir2.find("@lang_rt_field(") == std::string::npos);
 }
