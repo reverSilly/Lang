@@ -1,169 +1,51 @@
 ! ============================================================================ !
-! tests/run_tests.lang — Unified Build & Test Driver                           !
-!   1. Bootstraps Layer 1 (boot0 -> boot1 -> layer1)                           !
-!   2. Stages lib/std/libc.lang at compile time (`to_proto` + `#block`)        !
-!   3. Runs compile-time test `tests/test_ast_build.lang` (`to_proto`+`#block`)!
-!   4. Lifts `libc` + cast intrinsics into `tests/test_ffi.lang` AST and runs  !
-!      it in a brand-new RuntimeContext + Evaluator (`backends.interpreter`)   !
-!   (Per-feature Layer 1 target tests live under `tests/layer1/` in ctest.)    !
+! tests/run_tests.lang — Unified Compile-Time & FFI E2E Test Driver            !
+!                                                                              !
+! Usage: lang lib/std/start.lang tests/run_tests.lang                          !
+!   1. Stages lib/std/libc.lang at compile time (`to_proto` + `#block`)        !
+!   2. Runs compile-time test `tests/test_ast_build.lang`                      !
+!   3. Lifts `libc` + cast intrinsics into `tests/test_ffi.lang` AST and runs  !
+!      it in a fresh isolated target RuntimeContext (`backends.interpreter`)   !
 ! ============================================================================ !
 
-! 1. Load and run lib/std/boot/boot0.lang in root #this -> binds fe (fe_layer1) & arena !
-#bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
-#bind(fe0, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), new_layer0))), #deref(#field(#this, F)))) ;
-#bind(arena0, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), new_arena))), #deref(#field(#this, F)))) ;
+! 1. Stage lib/std/libc.lang -> pure stageable `libc` module value !
+path := "lib/std/libc.lang" ;
+src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
+ast  := #evaluate($.c_syn.parse) ; #drop(.src) ;
+libc_p := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+libc := #block($.libc_p, $.F, __parent, #this, $.F) ;
 
-#bind(sym, #allocate_val(lib/std/boot/boot0.lang, #deref(#field(#this, F)))) ;
-#bind(path, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), symbols), to_bytes))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, sym)) ;
+! 2. Compile-time script test: tests/test_ast_build.lang !
+path := "tests/test_ast_build.lang" ;
+src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
+ast  := #evaluate($.c_syn.parse) ; #drop(.src) ;
+ast_build_p := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+res_ast_build := #block($.ast_build_p, $.F, __parent, #this, $.F) ;
 
-#bind(src, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), io), read_file))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, path)) ;
+! 3. Isolated target FFI test: lift `libc` + cast intrinsics into `tests/test_ffi.lang` !
+path := "tests/test_ffi.lang" ;
+src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
+ffi_body_ast := #evaluate($.c_syn.parse) ; #drop(.src) ;
 
-#bind(fe, #allocate_val(#deref(#field(#this, fe0)), #deref(#field(#this, F)))) ;
-#bind(arena, #allocate_val(#deref(#field(#this, arena0)), #deref(#field(#this, F)))) ;
-#bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, src)) ;
-#bind(boot_p, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), to_proto))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, ast)) ;
-#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), destroy_arena))) ;
-#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), destroy_frontend))) ;
-#drop(#field(#this, fe)) ; #drop(#field(#this, arena)) ; #drop(#field(#this, F)) ;
+_T := true ; _8 := 8 ; _4 := 4 ;
+ev := ^( #break(#evaluate($.f)) ) ;
+trunc_8_4 := #block($.ev, $.F, f, $.caps.intrinsics.trunc_int, $.F, from, $._8.__raw, $.F, to, $._4.__raw, $.F, src, x, $.F) ;
+sext_4_8  := #block($.ev, $.F, f, $.caps.intrinsics.ext_int,   $.F, signed, $._T.__raw, $.F, from, $._4.__raw, $.F, to, $._8.__raw, $.F, src, x, $.F) ;
 
-! Run boot0 -> boot1 -> core_syntax bootstrap (binds fe & arena for core_syntax) !
-#evaluate(#deref(#field(#this, boot_p))) ;
+a_false := #block($.ev, $.F, f, $.c_ast.value, $.F, arena, $.arena, $.F, val, $.F, $.F) ;
 
-! 1b. Load Layer 1 syntax preset (lib/std/syntax/layer1.lang) onto fe !
-#bind(sym, #allocate_val(lib/std/syntax/layer1.lang, #deref(#field(#this, F)))) ;
-#bind(path, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), symbols), to_bytes))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, sym)) ;
-#bind(src, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), io), read_file))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, path)) ;
-#bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, src)) ;
-#bind(l1_p, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), to_proto))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, ast)) ;
-#evaluate(#deref(#field(#this, l1_p))) ;
+lift_val := ^(
+    w := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym, $.name, $.F) ;
+    v := #block($.ev, $.F, f, $.c_ast.value,   $.F, arena, $.arena, $.F, val, $.val,  $.F) ;
+    a := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, allocate_val, $.F, \0, $.v, $.F, \1, $.a_false, $.F) ;
+    #break(#deref(#block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind, $.F, \0, $.w, $.F, \1, $.a, $.F)))
+) ;
 
-! 2. Compile-time stage lib/std/libc.lang -> pure stageable `libc` module value !
-#bind(sym, #allocate_val(lib/std/libc.lang, #deref(#field(#this, F)))) ;
-#bind(path, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), symbols), to_bytes))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, sym)) ;
-#bind(src, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), io), read_file))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, path)) ;
-#bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, src)) ;
-#bind(libc_p, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), to_proto))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, ast)) ;
-#bind(libc, #block(#deref(#field(#this, libc_p)), #deref(#field(#this, F)), __parent, #this, #deref(#field(#this, F)))) ;
+a_bind_libc := #block($.lift_val, $.F, __parent, #this, $.F, name, libc,      $.F, val, $.libc,      $.F) ;
+a_bind_t84  := #block($.lift_val, $.F, __parent, #this, $.F, name, trunc_8_4, $.F, val, $.trunc_8_4, $.F) ;
+a_bind_s48  := #block($.lift_val, $.F, __parent, #this, $.F, name, sext_4_8,  $.F, val, $.sext_4_8,  $.F) ;
 
-! 3. Compile-time script test: tests/test_ast_build.lang (staged via `to_proto` + `#block`) !
-#bind(sym, #allocate_val(tests/test_ast_build.lang, #deref(#field(#this, F)))) ;
-#bind(path, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), symbols), to_bytes))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, sym)) ;
-#bind(src, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), io), read_file))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, path)) ;
-#bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, src)) ;
-#bind(ast_build_p, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), to_proto))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, ast)) ;
-#bind(res_ast_build, #block(#deref(#field(#this, ast_build_p)), #deref(#field(#this, F)), __parent, #this, #deref(#field(#this, F)))) ;
-
-! 4. Isolated target FFI test: lift `libc` + cast intrinsics into `tests/test_ffi.lang` AST -> `backends.interpreter.run` !
-#bind(sym, #allocate_val(tests/test_ffi.lang, #deref(#field(#this, F)))) ;
-#bind(path, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), symbols), to_bytes))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, sym)) ;
-#bind(src, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), io), read_file))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, path)) ;
-#bind(ffi_body_ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, src)) ;
-
-! Materialize compile-time cast intrinsics (`trunc_8_4`, `sext_4_8`) !
-#bind(from, #allocate_val(#deref(#field(#deref(#field(#field(#field(#this, capabilities), constants), raw8_shape)), size)), #deref(#field(#this, F)))) ;
-#bind(to, #allocate_val(#deref(#field(#deref(#field(#field(#field(#this, capabilities), constants), raw4_shape)), size)), #deref(#field(#this, F)))) ;
-#bind(src, #allocate_val(x, #deref(#field(#this, F)))) ;
-#bind(trunc_8_4, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), intrinsics), trunc_int))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, from)) ; #drop(#field(#this, to)) ; #drop(#field(#this, src)) ;
-
-#bind(signed, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), true)), #deref(#field(#this, F)))) ;
-#bind(from, #allocate_val(#deref(#field(#deref(#field(#field(#field(#this, capabilities), constants), raw4_shape)), size)), #deref(#field(#this, F)))) ;
-#bind(to, #allocate_val(#deref(#field(#deref(#field(#field(#field(#this, capabilities), constants), raw8_shape)), size)), #deref(#field(#this, F)))) ;
-#bind(src, #allocate_val(x, #deref(#field(#this, F)))) ;
-#bind(sext_4_8, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), intrinsics), ext_int))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, signed)) ; #drop(#field(#this, from)) ; #drop(#field(#this, to)) ; #drop(#field(#this, src)) ;
-
-! Helper AST for `false` !
-#bind(val, #allocate_val(#deref(#field(#this, F)), #deref(#field(#this, F)))) ;
-#bind(a_false, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), value))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, val)) ;
-
-! Build `#bind(libc, #allocate_val(<lit libc>, false))` !
-#bind(sym, #allocate_val(libc, #deref(#field(#this, F)))) ;
-#bind(a_w_libc, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), word))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, sym)) ;
-#bind(val, #allocate_val(#deref(#field(#this, libc)), #deref(#field(#this, F)))) ;
-#bind(a_v_libc, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), value))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, val)) ;
-#bind(kind, #allocate_val(allocate_val, #deref(#field(#this, F)))) ;
-#bind(0, #allocate_val(#deref(#field(#this, a_v_libc)), #deref(#field(#this, F)))) ;
-#bind(1, #allocate_val(#deref(#field(#this, a_false)), #deref(#field(#this, F)))) ;
-#bind(a_alloc_libc, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-#bind(kind, #allocate_val(bind, #deref(#field(#this, F)))) ;
-#bind(0, #allocate_val(#deref(#field(#this, a_w_libc)), #deref(#field(#this, F)))) ;
-#bind(1, #allocate_val(#deref(#field(#this, a_alloc_libc)), #deref(#field(#this, F)))) ;
-#bind(a_bind_libc, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-! Build `#bind(trunc_8_4, #allocate_val(<lit trunc_8_4>, false))` !
-#bind(sym, #allocate_val(trunc_8_4, #deref(#field(#this, F)))) ;
-#bind(a_w_t84, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), word))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, sym)) ;
-#bind(val, #allocate_val(#deref(#field(#this, trunc_8_4)), #deref(#field(#this, F)))) ;
-#bind(a_v_t84, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), value))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, val)) ;
-#bind(kind, #allocate_val(allocate_val, #deref(#field(#this, F)))) ;
-#bind(0, #allocate_val(#deref(#field(#this, a_v_t84)), #deref(#field(#this, F)))) ;
-#bind(1, #allocate_val(#deref(#field(#this, a_false)), #deref(#field(#this, F)))) ;
-#bind(a_alloc_t84, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-#bind(kind, #allocate_val(bind, #deref(#field(#this, F)))) ;
-#bind(0, #allocate_val(#deref(#field(#this, a_w_t84)), #deref(#field(#this, F)))) ;
-#bind(1, #allocate_val(#deref(#field(#this, a_alloc_t84)), #deref(#field(#this, F)))) ;
-#bind(a_bind_t84, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-! Build `#bind(sext_4_8, #allocate_val(<lit sext_4_8>, false))` !
-#bind(sym, #allocate_val(sext_4_8, #deref(#field(#this, F)))) ;
-#bind(a_w_s48, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), word))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, sym)) ;
-#bind(val, #allocate_val(#deref(#field(#this, sext_4_8)), #deref(#field(#this, F)))) ;
-#bind(a_v_s48, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), value))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, val)) ;
-#bind(kind, #allocate_val(allocate_val, #deref(#field(#this, F)))) ;
-#bind(0, #allocate_val(#deref(#field(#this, a_v_s48)), #deref(#field(#this, F)))) ;
-#bind(1, #allocate_val(#deref(#field(#this, a_false)), #deref(#field(#this, F)))) ;
-#bind(a_alloc_s48, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-#bind(kind, #allocate_val(bind, #deref(#field(#this, F)))) ;
-#bind(0, #allocate_val(#deref(#field(#this, a_w_s48)), #deref(#field(#this, F)))) ;
-#bind(1, #allocate_val(#deref(#field(#this, a_alloc_s48)), #deref(#field(#this, F)))) ;
-#bind(a_bind_s48, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-! Sequence prologue + test_ffi.lang body -> run in brand-new isolated RuntimeContext + Evaluator !
-#bind(0, #allocate_val(#deref(#field(#this, a_bind_libc)), #deref(#field(#this, F)))) ;
-#bind(1, #allocate_val(#deref(#field(#this, a_bind_t84)), #deref(#field(#this, F)))) ;
-#bind(2, #allocate_val(#deref(#field(#this, a_bind_s48)), #deref(#field(#this, F)))) ;
-#bind(3, #allocate_val(#deref(#field(#this, ffi_body_ast)), #deref(#field(#this, F)))) ;
-#bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), seq))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, 2)) ; #drop(#field(#this, 3)) ;
-
-#bind(res_ffi, #allocate_val(#evaluate(#deref(#field(#field(#field(#field(#this, capabilities), backends), interpreter), run))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, ast)) ;
-
-! 5. Release compiler arena & frontend (target FFI libraries auto-closed on target RuntimeContext teardown) !
-#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), destroy_arena))) ;
-#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), destroy_frontend))) ;
+ast := #block($.ev, $.F, f, $.c_ast.seq, $.F, arena, $.arena, $.F, \0, $.a_bind_libc, $.F, \1, $.a_bind_t84, $.F, \2, $.a_bind_s48, $.F, \3, $.ffi_body_ast, $.F) ;
+res_ffi := #evaluate($.caps.backends.interpreter.run) ; #drop(.ast) ;
 
 all_tests_passed
