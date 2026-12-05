@@ -9,7 +9,7 @@ namespace {
 void populate_buckets(const FieldEntry* entries, uint32_t n, uint32_t* buckets, uint32_t mask) noexcept {
     for (uint32_t i = 0; i < n; ++i) {
         if (!entries[i].is_bound()) continue;
-        uint32_t slot = hash_symbol_id(entries[i].sym) & mask;
+        uint32_t slot = FieldMapInline::bucket_index(entries[i].sym, mask);
         while (buckets[slot] != FieldMapInline::kEmptyBucket) {
             slot = (slot + 1) & mask;
         }
@@ -25,23 +25,17 @@ const FieldEntry& FieldMapInline::at(uint32_t idx) const {
     return entries_begin()[idx];
 }
 
-uint32_t FieldMapInline::next_pow2(uint32_t n) noexcept {
-    uint32_t p = 1;
-    while (p < n) p <<= 1;
-    return p;
-}
-
-FieldMapInline FieldMapInline::build_view(const std::vector<FieldEntry>& entries, std::vector<uint32_t>& buckets_buf) {
+FieldMapInline build_field_map_view(const std::vector<FieldEntry>& entries, std::vector<uint32_t>& buckets_buf) {
     FieldMapInline out{};
     buckets_buf.clear();
     if (entries.empty()) return out;
     const uint32_t n = static_cast<uint32_t>(entries.size());
     out.entries_ptr = reinterpret_cast<uint64_t>(entries.data());
     out.count = n;
-    if (n > kLinearThreshold) {
-        const uint32_t cap = next_pow2(n * 2);
+    if (n > FieldMapInline::kLinearThreshold) {
+        const uint32_t cap = FieldMapInline::next_pow2(n * 2);
         const uint32_t mask = cap - 1;
-        buckets_buf.assign(cap, kEmptyBucket);
+        buckets_buf.assign(cap, FieldMapInline::kEmptyBucket);
         populate_buckets(entries.data(), n, buckets_buf.data(), mask);
         out.bucket_mask = mask;
         out.buckets_ptr = reinterpret_cast<uint64_t>(buckets_buf.data());

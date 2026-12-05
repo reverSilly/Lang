@@ -1,67 +1,18 @@
 #pragma once
 
+#include "CoreAbi.h"
 #include "FieldMap.h"
-
-#include <stdint.h>
-
-#if !defined(LANG_PURE_OPS_BITCODE)
 #include "../utility/SymbolPool.h"
 
 #include <cstring>
 #include <memory>
 #include <span>
 #include <stdexcept>
-#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-#endif
 
 namespace reverSilly::Lang::Runtime {
-
-// Unified transparent 40-byte Shape layout serving BOTH closed Shapes and open ConstructingFrames.
-// Fields: { size: 8B/8, align: 8B/8, fields: FieldMapInline (24B/8), __shape_tag: {} }
-struct alignas(8) ShapeLayout {
-    uint64_t size = 0;
-    uint64_t align = 1;
-    FieldMapInline fields;
-
-    bool is_leaf() const noexcept { return fields.is_empty(); }
-};
-
-static_assert(sizeof(ShapeLayout) == 40, "ShapeLayout must be 40 bytes");
-static_assert(alignof(ShapeLayout) == 8, "ShapeLayout must be 8-byte aligned");
-
-// Unified single-path #field(ptr, sym): works identically on open frames, closed objects, and addr=0 z_ptr.
-inline PointerLayout shape_field_of(const PointerLayout& ptr, SymbolId sym) noexcept {
-    if (ptr.shape_ptr == 0) {
-        return PointerLayout{};
-    }
-    const auto* s = reinterpret_cast<const ShapeLayout*>(ptr.shape_ptr);
-    const FieldEntry* fe = s->fields.find(sym);
-    if (!fe) {
-        return PointerLayout{};
-    }
-    uint8_t eff_mut = (ptr.mutability && fe->mutability()) ? 1 : 0;
-    return PointerLayout{ptr.addr + fe->offset(), fe->sub_shape_addr(), eff_mut};
-}
-
-#if !defined(LANG_PURE_OPS_BITCODE)
-
-// Transparent 16-byte runtime value shared by C++ Evaluator and LLVM AOT (ADR-0004).
-// `ptr` points directly to value bytes (scratch_stack, .rodata, frame storage, etc.).
-struct Value {
-    uint64_t shape_addr = 0;
-    uint8_t* ptr = nullptr;
-
-    const ShapeLayout* shape() const noexcept {
-        return reinterpret_cast<const ShapeLayout*>(shape_addr);
-    }
-};
-
-static_assert(sizeof(Value) == 16, "Runtime::Value must be 16 bytes");
-static_assert(std::is_trivially_copyable_v<Value>, "Runtime::Value must be trivially copyable");
-static_assert(std::is_standard_layout_v<Value>, "Runtime::Value must be standard layout");
 
 struct ShapeKey {
     uint64_t size = 0;
@@ -129,11 +80,8 @@ public:
     }
 };
 
-#endif // !defined(LANG_PURE_OPS_BITCODE)
-
 } // namespace reverSilly::Lang::Runtime
 
-#if !defined(LANG_PURE_OPS_BITCODE)
 extern "C" {
 
 // 12 static builtin ShapeLayout objects owned by liblang_runtime (ADR-0003 Decision 2).
@@ -152,4 +100,3 @@ extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_prototype
 extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_handle;
 
 } // extern "C"
-#endif
