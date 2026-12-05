@@ -64,7 +64,7 @@ static Value sample_break_proto(LangRtCtx* ctx, uint8_t* out_is_break) {
 
 static void test_cli_args_and_slots() {
     const char* argv[] = {"prog", "hello"};
-    LangRtCtx* ctx = lang_rt_ctx_create(2, argv);
+    LangRtCtx* ctx = lang_rt_ctx_create_with_stacks(2, argv, 0, 0);
 
     uint8_t* m0 = lang_rt_scratch_mark(ctx);
     Value self = lang_rt_this(ctx);
@@ -90,7 +90,7 @@ static void test_cli_args_and_slots() {
 }
 
 static void test_aot_proto_block_break_and_exit_code() {
-    LangRtCtx* ctx = lang_rt_ctx_create(0, nullptr);
+    LangRtCtx* ctx = lang_rt_ctx_create_with_stacks(0, nullptr, 0, 0);
 
     // 1. Register AOT proto that closes a struct `{ __raw: 42, __i64_tag: {} }` -> exit code 42
     uint64_t p_struct_addr = lang_rt_register_aot_proto(ctx, "make_i64_42", &sample_struct_block_proto);
@@ -168,7 +168,7 @@ int main() {
         static const ShapeLayout kStaticVec2{
             16, 8, FieldMapInline{reinterpret_cast<uint64_t>(kStaticEntries), 2, 0, 0},
         };
-        LangRtCtx* ctx = lang_rt_ctx_create(0, nullptr);
+        LangRtCtx* ctx = lang_rt_ctx_create_with_stacks(0, nullptr, 0, 0);
         lang_rt_register_static_shape(ctx, &kStaticVec2);
         assert(lang_builtin_shape_raw8.size == 8 && lang_builtin_shape_raw8.align == 8);
         assert(lang_builtin_shape_pointer.size == 24 && lang_builtin_shape_pointer.fields.count == 4);

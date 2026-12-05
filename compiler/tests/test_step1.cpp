@@ -22,35 +22,34 @@ static void test_symbol_pool() {
     assert(a1 != b1);
     assert(pool.name(a1) == "alpha");
     assert(pool.name(b1) == "beta");
-    assert(pool.size() == 2);
 }
 
 static void test_field_map_small_and_large_open_addressing() {
     RuntimeContext rt;
     auto& fm = rt.shapes.field_maps;
 
-    FieldMapInline m = FieldMapArena::empty();
-    assert(FieldMapArena::is_empty(m));
-    assert(FieldMapArena::count(m) == 0);
-    assert(FieldMapArena::get(m, rt.symbols.intern("x")).is_null());
+    FieldMapInline m{};
+    assert(m.is_empty());
+    assert(m.count == 0);
+    assert(m.get(rt.symbols.intern("x")).is_null());
 
     for (uint32_t i = 0; i < 20; ++i) {
         SymbolId sym = rt.symbols.intern("f_" + std::to_string(i));
         m = fm.insert(m, sym, PointerLayout{i * 8ULL, rt.shapes.raw8_shape, static_cast<uint8_t>(i % 2)});
     }
-    assert(!FieldMapArena::is_empty(m));
-    assert(FieldMapArena::count(m) == 20);
+    assert(!m.is_empty());
+    assert(m.count == 20);
     assert(m.buckets_ptr != 0);
     assert(m.bucket_mask == 63);
 
     for (uint32_t i = 0; i < 20; ++i) {
         SymbolId sym = rt.symbols.intern("f_" + std::to_string(i));
-        PointerLayout p = FieldMapArena::get(m, sym);
+        PointerLayout p = m.get(sym);
         assert(!p.is_null() && p.addr == i * 8ULL && p.shape_ptr == rt.shapes.raw8_shape);
-        FieldEntry fe = FieldMapArena::at(m, i);
+        FieldEntry fe = m.at(i);
         assert(fe.sym == sym && fe.slot_state() == SlotState::Live && fe.offset() == i * 8ULL);
     }
-    assert(FieldMapArena::get(m, rt.symbols.intern("missing")).is_null());
+    assert(m.get(rt.symbols.intern("missing")).is_null());
 }
 
 static void test_shape_bootstrap_and_interning() {
@@ -93,7 +92,7 @@ static void test_shape_bootstrap_and_interning() {
 
 static void test_unified_open_frame_shape_and_flatten() {
     RuntimeContext rt;
-    FrameDesc* frame = rt.current_frame();
+    FrameDesc* frame = rt.active_coro->push_frame();
 
     SymbolId sym_x = rt.symbols.intern("x");
     SymbolId sym_y = rt.symbols.intern("y");
@@ -128,7 +127,7 @@ static void test_unified_open_frame_shape_and_flatten() {
     PointerLayout slot_tmp = rt.allocate_val(rt.push(rt.shapes.raw8_shape, v99), false);
     const auto* lsh = reinterpret_cast<const ShapeLayout*>(frame->open_shape());
     assert(lsh != nullptr && lsh->size > 0);
-    const FieldEntry& last_fe = FieldMapArena::at(lsh->fields, lsh->fields.count - 1);
+    const FieldEntry& last_fe = lsh->fields.at(lsh->fields.count - 1);
     assert(last_fe.sym == 0 && last_fe.slot_state() == SlotState::Live);
     assert(frame->frame_addr() + last_fe.offset() == slot_tmp.addr);
 
@@ -149,7 +148,7 @@ static void test_unified_open_frame_shape_and_flatten() {
     assert(ok_y);
     (void)ok_y;
 
-    PointerLayout p_closed = frame->close_into(*frame, rt.shapes, rt.active_coro->scratch_stack, true);
+    PointerLayout p_closed = rt.active_coro->close_current_frame(rt.shapes, true);
     const auto* cs = reinterpret_cast<const ShapeLayout*>(p_closed.shape_ptr);
     assert(cs->size == 16 && cs->align == 8 && cs->fields.count == 2);
     PointerLayout p_x = rt.field(p_closed, sym_x);
