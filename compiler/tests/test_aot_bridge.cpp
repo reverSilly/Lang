@@ -1,4 +1,4 @@
-#include "../runtime/AotBridge.h"
+#include "../aot/AotBridge.h"
 #include "../utility/SymbolHash.h"
 
 #include <cassert>

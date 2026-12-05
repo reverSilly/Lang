@@ -1,6 +1,6 @@
 #include "../backend/LlvmBackend.h"
 #include "../analysis/StaticAnalysis.h"
-#include "../eval/Capabilities.h"
+#include "../caps/Capabilities.h"
 #include "../eval/Evaluator.h"
 #include "../runtime/Runtime.h"
 #include "TestHelpers.h"
@@ -192,7 +192,7 @@ static void test_cpp_api() {
 
 static void test_capabilities_llvm_emit() {
     Runtime::RuntimeContext rt;
-    Eval::install_all_capabilities(rt);
+    Caps::install_all_capabilities(rt);
     Eval::Evaluator ev(rt);
 
     Runtime::PointerLayout caps_ptr = rt.current_frame()->field(rt.symbols.intern("capabilities"));

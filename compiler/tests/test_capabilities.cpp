@@ -1,5 +1,6 @@
 #include "../ast/Ast.h"
-#include "../eval/Capabilities.h"
+#include "../caps/Capabilities.h"
+#include "../runtime/AstValueBridge.h"
 #include "../eval/Evaluator.h"
 #include "../parser/Layer0.h"
 #include "../runtime/Runtime.h"
@@ -13,6 +14,7 @@
 using namespace reverSilly::Lang::Ast;
 using namespace reverSilly::Lang::Parser;
 using namespace reverSilly::Lang::Runtime;
+using namespace reverSilly::Lang::Caps;
 using namespace reverSilly::Lang::Eval;
 
 static void test_io_read_write_and_symbols_intern() {
