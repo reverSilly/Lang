@@ -192,10 +192,15 @@ llvm::Value* HybridLowerer::emit_read_slot_dyn_val(std::string_view slot_name) {
     }
     ++fn_ctx_.scratch_ops_counter;
     llvm::Value* self_ptr = builder_.CreateCall(rt_fn("lang_rt_this", lang_val_ty_, {ptr_ty_}), {rt_ctx_arg()});
-    llvm::Value* sym_val = emit_make_sym(slot_name);
-    llvm::Value* f_ptr = builder_.CreateCall(
-        rt_fn("lang_rt_field", lang_val_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
-        {rt_ctx_arg(), self_ptr, sym_val});
+    llvm::AllocaInst* f_out = create_entry_alloca(llvm_type_for_shape(Analysis::SH_POINTER), "slot.ptr");
+    (void)intern_const_sym(slot_name);
+    llvm::CallInst* call = builder_.CreateCall(
+        rt_fn("lang_bc_field", void_ty_, {ptr_ty_, i64_ty_, ptr_ty_}),
+        {builder_.CreateExtractValue(self_ptr, {1}),
+         llvm::ConstantInt::get(i64_ty_, Utility::hash_symbol(slot_name)),
+         f_out});
+    call->addFnAttr(llvm::Attribute::NoInline);
+    llvm::Value* f_ptr = make_lang_val(emit_builtin_shape_addr_const(BuiltinShapeKind::Pointer), f_out);
     return builder_.CreateCall(
         rt_fn("lang_rt_deref", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
         {rt_ctx_arg(), f_ptr});
