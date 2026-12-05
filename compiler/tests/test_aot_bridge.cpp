@@ -1,4 +1,5 @@
 #include "../aot/AotBridge.h"
+#include "../runtime/PureOps.h"
 #include "../utility/SymbolHash.h"
 
 #include <cassert>
@@ -21,6 +22,13 @@ static Value push_sym(LangRtCtx* ctx, const char* s, uint64_t len) {
 
 static Value push_unit() {
     return Value{reinterpret_cast<uint64_t>(&lang_builtin_shape_unit), nullptr};
+}
+
+static Value aot_field(LangRtCtx* ctx, Value ptr_val, const char* name) {
+    reverSilly::Lang::Runtime::PointerLayout out{};
+    lang_bc_field(ptr_val.ptr, reverSilly::Lang::Utility::hash_symbol(name), &out);
+    uint8_t* p = lang_rt_scratch_push(ctx, &out, sizeof(out), alignof(decltype(out)));
+    return Value{reinterpret_cast<uint64_t>(&lang_builtin_shape_pointer), p};
 }
 
 static uint64_t read_u64(LangRtCtx*, Value v) {
@@ -53,10 +61,9 @@ static Value sample_struct_block_proto(LangRtCtx* ctx, uint8_t* out_is_break) {
 
 static Value sample_break_proto(LangRtCtx* ctx, uint8_t* out_is_break) {
     Value self = lang_rt_this(ctx);
-    Value par_slot = lang_rt_field(ctx, self, push_sym(ctx, "__parent", 8));
+    Value par_slot = aot_field(ctx, self, "__parent");
     Value par = lang_rt_deref(ctx, par_slot);
-    Value sym = push_sym(ctx, "outer_v", 7);
-    Value pf = lang_rt_field(ctx, par, sym);
+    Value pf = aot_field(ctx, par, "outer_v");
     Value val = lang_rt_deref(ctx, pf);
     *out_is_break = 1;
     return val;
@@ -68,8 +75,8 @@ static void test_cli_args_and_slots() {
 
     uint8_t* m0 = lang_rt_scratch_mark(ctx);
     Value self = lang_rt_this(ctx);
-    Value p_args = lang_rt_field(ctx, self, push_sym(ctx, "args", 4));
-    Value p_cnt = lang_rt_field(ctx, p_args, push_sym(ctx, "count", 5));
+    Value p_args = aot_field(ctx, self, "args");
+    Value p_cnt = aot_field(ctx, p_args, "count");
     Value v_cnt = lang_rt_deref(ctx, p_cnt);
     assert(read_u64(ctx, v_cnt) == 2);
     lang_rt_scratch_reset(ctx, m0);

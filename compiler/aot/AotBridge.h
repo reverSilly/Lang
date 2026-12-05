@@ -78,7 +78,6 @@ uint64_t lang_rt_symbol_byte_len(LangRtCtx* ctx, uint64_t sym);
 uint8_t lang_rt_symbol_byte_at(LangRtCtx* ctx, uint64_t sym, uint64_t idx);
 reverSilly::Lang::Runtime::Value lang_rt_symbol_to_bytes(LangRtCtx* ctx, uint64_t sym);
 uint64_t lang_rt_symbol_intern_bytes(LangRtCtx* ctx, reverSilly::Lang::Runtime::Value bytes_val);
-uint8_t lang_rt_bytes_at(LangRtCtx* ctx, reverSilly::Lang::Runtime::Value bytes_val, uint64_t idx);
 reverSilly::Lang::Runtime::Value lang_rt_bytes_slice(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value bytes_val, uint64_t start, uint64_t len);
 reverSilly::Lang::Runtime::Value lang_rt_bytes_concat(
@@ -88,8 +87,6 @@ reverSilly::Lang::Runtime::Value lang_rt_bytes_concat(
 reverSilly::Lang::Runtime::Value lang_rt_this(LangRtCtx* ctx);
 reverSilly::Lang::Runtime::Value lang_rt_caller(LangRtCtx* ctx);
 reverSilly::Lang::Runtime::Value lang_rt_in(LangRtCtx* ctx);
-reverSilly::Lang::Runtime::Value lang_rt_field(
-    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val, reverSilly::Lang::Runtime::Value sym_val);
 
 reverSilly::Lang::Runtime::Value lang_rt_alloc(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value shape_ptr_val, uint8_t is_mut);
