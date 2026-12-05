@@ -63,7 +63,7 @@ struct ConstPropOptions {
 ```text
 Top                                                    (连 ShapeLayout* 都未知)
  ▲
-Shaped(const Runtime::ShapeLayout*, optional fields)   (已知布局，内容未知或部分字段已知)
+Shaped(const Runtime::ShapeLayout*, known_fields)      (已知布局，内容未知或部分字段已知)
  ▲
 Runtime::Value | SymbolicFrame | SymbolicSlot (编译期精确值 / 开放帧或槽符号地址)
  ▲
@@ -89,9 +89,9 @@ struct SymbolicSlot {
 
 struct ShapedValue {
     const Runtime::ShapeLayout* layout = nullptr;
-    // 为空时表示“仅知 ShapeLayout*，内容全未知”（零堆分配快路径）；
-    // 非空时按 layout->fields 顺序存部分已知子字段（超 max_struct_fields / max_struct_depth 自动塌缩为空）。
-    std::optional<std::vector<AbstractValue>> fields;
+    // 按 field_idx 升序的稀疏表：仅存已知（非全未知）字段；
+    // 空即“仅知 ShapeLayout*，内容全未知”（零堆分配；超 max_struct_fields / max_struct_depth 时直接留空）。
+    std::vector<std::pair<uint32_t, AbstractValue>> known_fields;
 };
 
 struct AbstractValue {
@@ -113,7 +113,7 @@ struct AbstractValue {
 ```
 
 **`is_const()` 判定（O(1)）**：
-- `std::holds_alternative<Runtime::Value>(data)` 时为真（包括 `unit`、任意宽度 `RawBytes`、`Symbol`、`Prototype`、`.rodata` `Pointer(Shape)`、`FieldMap`、全常量闭合 `Struct`；其中 `SH_UNIT` 等 0B ZST 统一表示成 `Runtime::Value{shapes.unit_shape, nullptr}`）；
+- `std::holds_alternative<Runtime::Value>(data)` 时为真（包括 `unit`、任意宽度 `RawBytes`、`Symbol`、`Prototype`、`.rodata` `Pointer(Shape)`、`FieldMap`、全常量闭合 `Struct`；其中任意 0B ZST（`sl->size == 0`，如 `unit` 及各类 tag 结构体）均保留各自 `ShapeLayout*` 类型信息，表示成 `Runtime::Value{addr(sl), nullptr}`（唯一居民、零字节分配、恒为 `is_const()`））；
 - `SymbolicFrame`、`SymbolicSlot`、`ShapedValue`、`Top`、`Bottom` 一律为假（天然防止栈/帧地址或 `Handle` 被误落盘为 `AstValue`）。
 
 **注**：`Runtime::Value` 常量值的字节存储须确保跨表达式不悬空——所有提升/计算产出的 `Runtime::Value` 常量写入 `ConstPropContext` 的单调 arena（或仅在 `eval_intrinsic` 临时边界使用 `rt.scratch()` 后拷贝至稳定字节池），保证 `Runtime::Value::ptr` 在整个 Pass 与 `ConstPropResult` 存活期间恒定有效。
@@ -124,11 +124,11 @@ struct AbstractValue {
 1. **边界元素**：`Bottom ⊔ x = x`、`Top ⊔ x = Top`。
 2. **异布局升 `Top`**：比较 `left.shape_layout(shapes)` 与 `right.shape_layout(shapes)`（指针相等 O(1)）；不等或任一为空 → `Top`。
 3. **同 `ShapeLayout*` 汇合**：
-   - 同为 `Runtime::Value`（`v1`、`v2`）：字节完全相等（`memcmp == 0`）→ 保持 `v1`；否则若为非叶子结构体且未超深度/字段上限，可按字段展开做逐字段 `join` 为 `ShapedValue`，否则塌缩为 `ShapedValue{layout, std::nullopt}`；
+   - 同为 `Runtime::Value`（`v1`、`v2`）：字节完全相等（`memcmp == 0`）→ 保持 `v1`；否则若为非叶子结构体且未超深度/字段上限，仅将两方字节仍相同的子字段写入 `ShapedValue::known_fields`，否则退化为 `ShapedValue{layout, {}}`；
    - 同为 `SymbolicFrame` 且 `frame_id` 相同 → 保持；
    - 同为 `SymbolicSlot` 且 `(frame_id, slot_id, field_path, target_shape, mutability)` 全等 → 保持；
-   - 涉及 `ShapedValue`：任一方 `fields == std::nullopt` → `ShapedValue{layout, std::nullopt}`（O(1) 零分配快路径）；双方均有字段 → 逐索引 `join`（全退化时自动塌缩为 `std::nullopt`）；
-   - 其余同布局不同变体（如 `Runtime::Value(null_ptr)` ⊔ `SymbolicSlot`）→ `ShapedValue{layout, std::nullopt}`。
+   - 涉及 `ShapedValue`：任一方 `known_fields.empty()` → `ShapedValue{layout, {}}`（O(1) 零分配快路径）；双方均非空 → 按 `field_idx` 有序双指针交集归并（仅保留归并后非全未知的字段，空即自动退化为全未知）；
+   - 其余同布局不同变体（如 `Runtime::Value(null_ptr)` ⊔ `SymbolicSlot`）→ `ShapedValue{layout, {}}`。
 
 ### 2.3 镜像 `Runtime::FrameDesc` 的帧模型（`Static` vs `Dynamic`）与 `FlowState`
 
@@ -184,7 +184,7 @@ struct FrameStack {
 | `(Diverged, 非 Bottom)` | 未 `#break` 路径必然发散，但此前有路径 `#break` | `break_acc`，父帧 `Normal` |
 | `(Diverged, Bottom)` | 所有路径必然发散 | 父帧置 `Diverged`，返回 `Bottom` |
 
-**`weaken_mut_slots_keep_shape(frame)`**：Core 规定 `#write` 绝不能改变槽位 `Shape`，因此未知 `#write`、外部 FFI、`#resume` 或自递归预退化时，仅将 `slot.is_mut == true` 且布局已知的槽降级为 `ShapedValue{layout, std::nullopt}`（`unit` 保持 `Runtime::Value(unit)`），保留全部不可变常量、`ShapeLayout*` 与 `field_map`。
+**`weaken_mut_slots_keep_shape(frame)`**：Core 规定 `#write` 绝不能改变槽位 `Shape`，因此未知 `#write`、外部 FFI、`#resume` 或自递归预退化时，仅将 `slot.is_mut == true` 且 `layout->size > 0` 的槽降级为 `ShapedValue{layout, {}}`（任意 0B ZST 保持自身 `Runtime::Value{addr(layout), nullptr}`），保留全部不可变常量、`ShapeLayout*` 与 `field_map`。
 
 ---
 
@@ -214,8 +214,8 @@ struct FrameStack {
 | Builtin | 返回 `AbstractValue` |
 | :--- | :--- |
 | `#this` | `SymbolicFrame{cur_frame_id}` |
-| `#caller` | `ShapedValue{handle_shape, std::nullopt}` |
-| `#in` | `ShapedValue{pointer_shape, std::nullopt}` |
+| `#caller` | `ShapedValue{handle_shape, {}}` |
+| `#in` | `ShapedValue{pointer_shape, {}}` |
 
 ### 4.2 分配与槽状态机（5 个）
 
