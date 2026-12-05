@@ -1,9 +1,10 @@
 #pragma once
 
 #include <stdint.h>
+#include <type_traits>
 
 // Freestanding, flat-ABI pure primitive operations (ADR-0003 Decision 3).
-// Compiled TWICE from a single source of truth (PureOps.cpp, reusing FieldMap.h & Shape.h):
+// Compiled TWICE from a single source of truth (PureOps.cpp, reusing CoreAbi.h):
 //   1. Into `liblang_runtime` (host C++) for interpreter evaluation.
 //   2. Into `embedded_ops.bc` via same-major `clang++ -O1 -emit-llvm -fno-exceptions -fno-rtti`
 //      for LLVM AOT bitcode linking and -O2 inlining/constant-folding.
@@ -103,3 +104,25 @@ void lang_bc_shape_field_of(const void* base_ptr, uint64_t sym, void* out_ptr);
 void lang_bc_make_shape_ptr(uint64_t shape_addr, uint64_t shape_meta_addr, void* out_ptr);
 
 } // extern "C"
+
+namespace reverSilly::Lang::Runtime {
+
+// Host-only constexpr UB guard predicates (unexported; never instantiated in embedded_ops.bc).
+template <typename U>
+constexpr bool scalar_div_nonzero(U b) noexcept {
+    return b != 0;
+}
+
+template <typename U>
+constexpr bool scalar_sdiv_no_overflow(U a, U b) noexcept {
+    using S = std::make_signed_t<U>;
+    constexpr S kMin = static_cast<S>(U{1} << (sizeof(U) * 8 - 1));
+    return !(static_cast<S>(a) == kMin && static_cast<S>(b) == static_cast<S>(-1));
+}
+
+template <typename U>
+constexpr bool scalar_shift_ok(U b) noexcept {
+    return b < static_cast<U>(sizeof(U) * 8);
+}
+
+} // namespace reverSilly::Lang::Runtime

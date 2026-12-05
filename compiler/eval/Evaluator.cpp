@@ -2,7 +2,6 @@
 #include "../runtime/PureOps.h"
 #include "../runtime/Profiler.h"
 #include "../utility/Overloaded.h"
-#include "../utility/ScalarOps.h"
 
 #include <cstring>
 #include <limits>
@@ -475,38 +474,43 @@ Runtime::Value Evaluator::eval_intrinsic(const Runtime::IntrinsicSpec& spec) {
             auto a_val = read_slot_bytes(rt, op.lhs, op.width);
             auto b_val = read_slot_bytes(rt, op.rhs, op.width);
             return dispatch_int(op.width, [&]<typename U>() -> Runtime::Value {
-                namespace S = Utility::ScalarOps;
                 const U a = rt.as<U>(a_val), b = rt.as<U>(b_val);
+                auto run = [&](auto f8, auto f16, auto f32, auto f64) -> Runtime::Value {
+                    if constexpr (sizeof(U) == 1) return raw_out(1, f8(a, b));
+                    else if constexpr (sizeof(U) == 2) return raw_out(2, f16(a, b));
+                    else if constexpr (sizeof(U) == 4) return raw_out(4, f32(a, b));
+                    else return raw_out(8, f64(a, b));
+                };
                 switch (op.op) {
-                    case K::Add:    return raw_out(op.width, S::add(a, b));
-                    case K::Sub:    return raw_out(op.width, S::sub(a, b));
-                    case K::Mul:    return raw_out(op.width, S::mul(a, b));
+                    case K::Add:    return run(lang_bc_add_i8,    lang_bc_add_i16,    lang_bc_add_i32,    lang_bc_add_i64);
+                    case K::Sub:    return run(lang_bc_sub_i8,    lang_bc_sub_i16,    lang_bc_sub_i32,    lang_bc_sub_i64);
+                    case K::Mul:    return run(lang_bc_mul_i8,    lang_bc_mul_i16,    lang_bc_mul_i32,    lang_bc_mul_i64);
                     case K::SDiv:
-                        if (!S::div_nonzero(b)) throw std::runtime_error("intrinsic sdiv: division by zero");
-                        if (!S::sdiv_no_overflow(a, b)) throw std::runtime_error("intrinsic sdiv: signed overflow");
-                        return raw_out(op.width, S::sdiv(a, b));
+                        if (!Runtime::scalar_div_nonzero(b)) throw std::runtime_error("intrinsic sdiv: division by zero");
+                        if (!Runtime::scalar_sdiv_no_overflow(a, b)) throw std::runtime_error("intrinsic sdiv: signed overflow");
+                        return run(lang_bc_sdiv_i8, lang_bc_sdiv_i16, lang_bc_sdiv_i32, lang_bc_sdiv_i64);
                     case K::UDiv:
-                        if (!S::div_nonzero(b)) throw std::runtime_error("intrinsic udiv: division by zero");
-                        return raw_out(op.width, S::udiv(a, b));
+                        if (!Runtime::scalar_div_nonzero(b)) throw std::runtime_error("intrinsic udiv: division by zero");
+                        return run(lang_bc_udiv_i8, lang_bc_udiv_i16, lang_bc_udiv_i32, lang_bc_udiv_i64);
                     case K::SRem:
-                        if (!S::div_nonzero(b)) throw std::runtime_error("intrinsic srem: division by zero");
-                        if (!S::sdiv_no_overflow(a, b)) return raw_out(op.width, static_cast<U>(0));
-                        return raw_out(op.width, S::srem(a, b));
+                        if (!Runtime::scalar_div_nonzero(b)) throw std::runtime_error("intrinsic srem: division by zero");
+                        if (!Runtime::scalar_sdiv_no_overflow(a, b)) return raw_out(op.width, static_cast<U>(0));
+                        return run(lang_bc_srem_i8, lang_bc_srem_i16, lang_bc_srem_i32, lang_bc_srem_i64);
                     case K::URem:
-                        if (!S::div_nonzero(b)) throw std::runtime_error("intrinsic urem: division by zero");
-                        return raw_out(op.width, S::urem(a, b));
-                    case K::BitAnd: return raw_out(op.width, S::bitand_op(a, b));
-                    case K::BitOr:  return raw_out(op.width, S::bitor_op(a, b));
-                    case K::BitXor: return raw_out(op.width, S::bitxor_op(a, b));
+                        if (!Runtime::scalar_div_nonzero(b)) throw std::runtime_error("intrinsic urem: division by zero");
+                        return run(lang_bc_urem_i8, lang_bc_urem_i16, lang_bc_urem_i32, lang_bc_urem_i64);
+                    case K::BitAnd: return run(lang_bc_bitand_i8, lang_bc_bitand_i16, lang_bc_bitand_i32, lang_bc_bitand_i64);
+                    case K::BitOr:  return run(lang_bc_bitor_i8,  lang_bc_bitor_i16,  lang_bc_bitor_i32,  lang_bc_bitor_i64);
+                    case K::BitXor: return run(lang_bc_bitxor_i8, lang_bc_bitxor_i16, lang_bc_bitxor_i32, lang_bc_bitxor_i64);
                     case K::Shl:
-                        if (!S::shift_ok(b)) throw std::runtime_error("intrinsic shl: shift amount out of range");
-                        return raw_out(op.width, S::shl(a, b));
+                        if (!Runtime::scalar_shift_ok(b)) throw std::runtime_error("intrinsic shl: shift amount out of range");
+                        return run(lang_bc_shl_i8, lang_bc_shl_i16, lang_bc_shl_i32, lang_bc_shl_i64);
                     case K::AShr:
-                        if (!S::shift_ok(b)) throw std::runtime_error("intrinsic ashr: shift amount out of range");
-                        return raw_out(op.width, S::ashr(a, b));
+                        if (!Runtime::scalar_shift_ok(b)) throw std::runtime_error("intrinsic ashr: shift amount out of range");
+                        return run(lang_bc_ashr_i8, lang_bc_ashr_i16, lang_bc_ashr_i32, lang_bc_ashr_i64);
                     case K::LShr:
-                        if (!S::shift_ok(b)) throw std::runtime_error("intrinsic lshr: shift amount out of range");
-                        return raw_out(op.width, S::lshr(a, b));
+                        if (!Runtime::scalar_shift_ok(b)) throw std::runtime_error("intrinsic lshr: shift amount out of range");
+                        return run(lang_bc_lshr_i8, lang_bc_lshr_i16, lang_bc_lshr_i32, lang_bc_lshr_i64);
                 }
                 throw std::runtime_error("Evaluator::eval_intrinsic: unknown IntBinKind");
             });

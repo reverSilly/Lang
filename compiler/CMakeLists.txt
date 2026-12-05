@@ -176,7 +176,6 @@ if(LANG_USE_LLVM)
             "${CMAKE_CURRENT_SOURCE_DIR}/runtime/PureOps.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/runtime/PureOps.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/runtime/CoreAbi.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/utility/ScalarOps.h"
         COMMENT "Compiling runtime/PureOps.cpp to embedded_ops.bc"
         VERBATIM)
     add_custom_command(
