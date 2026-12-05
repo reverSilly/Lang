@@ -7,7 +7,6 @@
 #include <functional>
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -133,7 +132,14 @@ struct PrototypeObject {
 class PrototypeArena {
 private:
     std::vector<std::unique_ptr<PrototypeObject>> objects_;
-    std::unordered_map<std::string, uint64_t> native_by_name_;
+
+    template <typename Payload>
+    uint64_t emplace(Payload&& p) {
+        auto obj = std::make_unique<PrototypeObject>(PrototypeObject{std::forward<Payload>(p)});
+        uint64_t addr = reinterpret_cast<uint64_t>(obj.get());
+        objects_.push_back(std::move(obj));
+        return addr;
+    }
 
 public:
     uint64_t create_ast(Ast::ExprPtr expr);
@@ -143,8 +149,6 @@ public:
     uint64_t create_bound_ffi(BoundFfiSpec spec);
     uint64_t create_intrinsic(IntrinsicSpec spec);
     const PrototypeObject* get(uint64_t addr) const;
-    uint64_t find_native(const std::string& extern_name) const noexcept;
-    size_t count() const noexcept { return objects_.size(); }
 };
 
 } // namespace reverSilly::Lang::Runtime

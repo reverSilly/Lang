@@ -124,7 +124,9 @@ public:
     }
 
     bool owns(uint64_t addr) const noexcept { return owned_addrs_.contains(addr); }
-    size_t interned_count() const noexcept { return intern_table_.size(); }
+    bool is_valid_shape_ptr(const PointerLayout& p) const noexcept {
+        return p.shape_ptr == shape_meta && p.addr != 0 && owns(p.addr);
+    }
 };
 
 #endif // !defined(LANG_PURE_OPS_BITCODE)

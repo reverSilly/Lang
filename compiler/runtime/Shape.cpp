@@ -155,20 +155,7 @@ uint64_t ShapeArena::register_static_shape(const ShapeLayout* layout) {
 }
 
 uint64_t ShapeArena::intern_leaf(uint64_t size, uint64_t align) {
-    ShapeKey key{size, align, {}};
-    auto it = intern_table_.find(key);
-    if (it != intern_table_.end()) {
-        return it->second;
-    }
-    auto s = std::make_unique<ShapeLayout>();
-    s->size = size;
-    s->align = align;
-    s->fields = FieldMapArena::empty();
-    uint64_t addr = reinterpret_cast<uint64_t>(s.get());
-    shapes_.push_back(std::move(s));
-    intern_table_.emplace(std::move(key), addr);
-    owned_addrs_.insert(addr);
-    return addr;
+    return intern_struct({}, size, align);
 }
 
 uint64_t ShapeArena::intern_struct(const std::vector<FieldEntry>& entries, uint64_t size, uint64_t align) {
