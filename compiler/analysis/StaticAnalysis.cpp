@@ -35,10 +35,10 @@ int32_t raw_width_shape(uint8_t width) {
 class FactExtractor {
 public:
     ExtractedFacts run(const Ast::ExprPtr& root) {
-        out_.index = Ast::AstIndex::build(root);
+        out_.index = AstIndex::build(root);
         if (!root) return std::move(out_);
 
-        Ast::AstIndex& idx = *out_.index;
+        AstIndex& idx = *out_.index;
         out_.is_ast_proto = idx.ast_proto_ids();
 
         for (size_t vid_sz = 1; vid_sz <= idx.value_count(); ++vid_sz) {
@@ -88,8 +88,8 @@ public:
             out_.proto_root.emplace_back(pid, visit_expr(proot, pid));
         }
 
-        for (size_t sid = 1; sid < idx.shapes().all().size(); ++sid) {
-            const auto fields = idx.shapes().all()[sid].fields;
+        for (size_t sid = 1; sid <= idx.shape_count(); ++sid) {
+            const auto fields = idx.shape_layout(static_cast<int32_t>(sid))->fields;
             for (const auto& f : fields) {
                 out_.shape_field.emplace_back(static_cast<int32_t>(sid), intern_sym(f.name), intern_shape(f.shape));
             }
@@ -103,7 +103,7 @@ private:
     }
 
     int32_t intern_shape(const Ast::AstShape& s) {
-        return out_.index->shapes_mut().intern(s);
+        return out_.index->intern_shape(s);
     }
 
     void emit_intrinsic_meta(int32_t pid, const Ast::AstIntrinsicSpec& spec) {
@@ -246,7 +246,7 @@ private:
 
 template <typename Map>
 std::optional<typename Map::mapped_type> lookup_by_expr(
-    const std::shared_ptr<Ast::AstIndex>& index, const Map& tbl, const Ast::Expr* e) {
+    const std::shared_ptr<AstIndex>& index, const Map& tbl, const Ast::Expr* e) {
     if (!index) return std::nullopt;
     auto eid = index->expr_id(e);
     if (!eid) return std::nullopt;
@@ -334,7 +334,7 @@ std::optional<std::pair<int32_t, int32_t>> AnalysisResult::expr_static_slot(cons
 }
 
 const Ast::AstShape* AnalysisResult::shape_layout(int32_t shape_id) const noexcept {
-    return index ? index->shapes().layout(shape_id) : nullptr;
+    return index ? index->shape_layout(shape_id) : nullptr;
 }
 
 std::string AnalysisResult::describe_expr(const Ast::Expr* expr) const {
@@ -355,7 +355,7 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
     res.index = facts.index;
     res.stats.unique_exprs = res.index->expr_count();
     res.stats.unique_values = res.index->value_count();
-    res.stats.unique_shapes = res.index->shapes().size();
+    res.stats.unique_shapes = res.index->shape_count();
     res.stats.total_block_sites = facts.total_block_sites;
     res.stats.total_eval_sites = facts.total_eval_sites;
 
@@ -583,7 +583,7 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
             const Ast::AstShape* sh = res.shape_layout(lb.shape_id);
             if (!sh) { ok = false; break; }
             const uint64_t f_align = sh->align ? sh->align : 1;
-            cur_off = Ast::align_up(cur_off, f_align);
+            cur_off = Runtime::align_up(cur_off, f_align);
             std::string fname(res.index->sym_name(lb.sym_id));
             plan.fields.push_back(AnalysisResult::StaticFallthroughField{lb.sym_id, lb.shape_id, fname, lb.mut});
             closed_sh.fields.push_back(Ast::AstField{std::move(fname), cur_off, *sh, lb.mut});
@@ -591,9 +591,9 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
             if (f_align > max_align) max_align = f_align;
         }
         if (!ok) continue;
-        closed_sh.size = Ast::align_up(cur_off, max_align);
+        closed_sh.size = Runtime::align_up(cur_off, max_align);
         closed_sh.align = max_align;
-        plan.closed_shape_id = res.index->shapes_mut().intern(closed_sh);
+        plan.closed_shape_id = res.index->intern_shape(closed_sh);
 
         if (!frames_with_break.contains(fid)) {
             frame_eval_shapes.emplace(fid, plan.closed_shape_id);

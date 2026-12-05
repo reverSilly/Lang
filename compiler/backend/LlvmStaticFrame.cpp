@@ -164,7 +164,7 @@ std::optional<StaticPlace> HybridLowerer::try_step_static_field(
     if (!cur_sh) return std::nullopt;
     for (const auto& f : cur_sh->fields) {
         if (f.name == field_name) {
-            const int32_t child_sh_id = analysis_.index->shapes_mut().intern(f.shape);
+            const int32_t child_sh_id = analysis_.index->intern_shape(f.shape);
             return StaticPlace{
                 base.frame_id, base.byte_offset + f.offset, child_sh_id,
                 static_cast<uint8_t>((base.mutability && f.mutability) ? 1 : 0),
