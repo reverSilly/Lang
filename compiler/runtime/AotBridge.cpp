@@ -34,36 +34,6 @@ namespace {
     std::_Exit(1);
 }
 
-Utility::VirtualStack& cur_scratch(LangRtCtx* ctx) {
-    return ctx->rt.scratch();
-}
-
-template <typename T>
-T read_pod(LangRtCtx*, Value v, const char* fn_name) {
-    const ShapeLayout* sl = v.shape();
-    if (!sl || sl->size != sizeof(T)) {
-        fatal_error(std::string(fn_name) + ": byte size mismatch");
-    }
-    T out{};
-    std::memcpy(&out, v.ptr, sizeof(T));
-    return out;
-}
-
-void expect_shape(LangRtCtx* ctx, Value v, uint64_t expected, const char* msg) {
-    if (v.shape_addr != expected) {
-        fatal_error(std::string(msg) + " (got " + ctx->rt.describe_shape(v.shape_addr) + ")");
-    }
-}
-
-uint64_t unbox_shape_addr(LangRtCtx* ctx, Value v, const char* fn_name) {
-    expect_shape(ctx, v, ctx->rt.shapes.pointer_shape, fn_name);
-    const auto sp = read_pod<PointerLayout>(ctx, v, fn_name);
-    if (sp.shape_ptr != ctx->rt.shapes.shape_meta || sp.addr == 0 || !ctx->rt.shapes.owns(sp.addr)) {
-        fatal_error(std::string(fn_name) + ": expected valid Pointer(Shape)");
-    }
-    return sp.addr;
-}
-
 template <typename Fn>
 auto aot_try(Fn&& fn) -> decltype(fn()) {
     try {
@@ -73,32 +43,35 @@ auto aot_try(Fn&& fn) -> decltype(fn()) {
     }
 }
 
+template <typename T>
+T unbox(LangRtCtx* ctx, Value v, uint64_t expected_shape, const char* msg) {
+    if (v.shape_addr != expected_shape) {
+        fatal_error(std::string(msg) + " (got " + ctx->rt.describe_shape(v.shape_addr) + ")");
+    }
+    return aot_try([&] { return ctx->rt.as<T>(v); });
+}
+
+uint64_t unbox_shape_addr(LangRtCtx* ctx, Value v, const char* fn_name) {
+    const auto sp = unbox<PointerLayout>(ctx, v, ctx->rt.shapes.pointer_shape, fn_name);
+    if (!ctx->rt.shapes.is_valid_shape_ptr(sp)) {
+        fatal_error(std::string(fn_name) + ": expected valid Pointer(Shape)");
+    }
+    return sp.addr;
+}
+
 } // namespace
 
 extern "C" {
 
 LangRtCtx* lang_rt_ctx_create_with_stacks(
     int argc, const char* const* argv, uint64_t frame_bytes, uint64_t scratch_bytes) {
-    auto ctx = aot_try([&] {
-        return std::make_unique<LangRtCtx>(
-            static_cast<size_t>(frame_bytes), static_cast<size_t>(scratch_bytes));
-    });
+    const size_t fb = frame_bytes ? static_cast<size_t>(frame_bytes) : Utility::VirtualStack::kDefaultReserveBytes;
+    const size_t sb = scratch_bytes ? static_cast<size_t>(scratch_bytes) : Utility::VirtualStack::kDefaultReserveBytes;
+    auto ctx = aot_try([&] { return std::make_unique<LangRtCtx>(fb, sb); });
     if (argc > 0 && argv != nullptr) {
-        std::vector<std::string_view> cli_args;
-        cli_args.reserve(static_cast<size_t>(argc));
-        for (int i = 0; i < argc; ++i) {
-            cli_args.emplace_back(argv[i] ? argv[i] : "");
-        }
-        install_cli_args(ctx->rt, cli_args);
+        install_cli_args(ctx->rt, argc, argv, 0);
     }
     return ctx.release();
-}
-
-LangRtCtx* lang_rt_ctx_create(int argc, const char* const* argv) {
-    return lang_rt_ctx_create_with_stacks(
-        argc, argv,
-        Utility::VirtualStack::kDefaultReserveBytes,
-        Utility::VirtualStack::kDefaultReserveBytes);
 }
 
 void lang_rt_ctx_destroy(LangRtCtx* ctx) {
@@ -106,59 +79,17 @@ void lang_rt_ctx_destroy(LangRtCtx* ctx) {
 }
 
 int lang_rt_extract_exit_code(LangRtCtx* ctx, Value val) {
-    if (!ctx || val.shape_addr == 0) return 0;
-    RuntimeContext& rt = ctx->rt;
-    const ShapeLayout* sl = val.shape();
-    if (!sl) return 0;
-    const uint8_t* data = val.ptr;
-
-    auto low_byte = [&](uint64_t shape_addr, size_t offset) -> int {
-        if (shape_addr == rt.shapes.raw1_shape && offset + 1 <= sl->size) {
-            uint8_t x = 0; std::memcpy(&x, data + offset, 1);
-            return static_cast<int>(x);
-        }
-        if (shape_addr == rt.shapes.raw2_shape && offset + 2 <= sl->size) {
-            uint16_t x = 0; std::memcpy(&x, data + offset, 2);
-            return static_cast<int>(x & 0xFFu);
-        }
-        if (shape_addr == rt.shapes.raw4_shape && offset + 4 <= sl->size) {
-            uint32_t x = 0; std::memcpy(&x, data + offset, 4);
-            return static_cast<int>(x & 0xFFu);
-        }
-        if (shape_addr == rt.shapes.raw8_shape && offset + 8 <= sl->size) {
-            uint64_t x = 0; std::memcpy(&x, data + offset, 8);
-            return static_cast<int>(x & 0xFFu);
-        }
-        return -1;
-    };
-    if (int r = low_byte(val.shape_addr, 0); r >= 0) return r;
-    const SymbolId raw_sym = rt.symbols.intern("__raw");
-    const PointerLayout rel = FieldMapArena::get(sl->fields, raw_sym);
-    if (!rel.is_null()) {
-        if (int r = low_byte(rel.shape_ptr, static_cast<size_t>(rel.addr)); r >= 0) return r;
-    }
-    return 0;
+    return ctx ? ctx->rt.extract_exit_code(val) : 0;
 }
 
 [[noreturn]] void lang_rt_trap(const char* msg) {
     fatal_error(msg ? msg : "runtime trap");
 }
 
-uint8_t* lang_rt_scratch_mark(LangRtCtx* ctx) {
-    return cur_scratch(ctx).mark();
-}
-
-uint8_t* lang_rt_scratch_alloc(LangRtCtx* ctx, uint64_t size, uint64_t align) {
-    return cur_scratch(ctx).alloc(size, align);
-}
-
-uint8_t* lang_rt_scratch_push(LangRtCtx* ctx, const void* src, uint64_t size, uint64_t align) {
-    return cur_scratch(ctx).push(src, size, align);
-}
-
-void lang_rt_scratch_reset(LangRtCtx* ctx, uint8_t* mark) {
-    cur_scratch(ctx).reset(mark);
-}
+uint8_t* lang_rt_scratch_mark(LangRtCtx* ctx) { return ctx->rt.scratch().mark(); }
+uint8_t* lang_rt_scratch_alloc(LangRtCtx* ctx, uint64_t size, uint64_t align) { return ctx->rt.scratch().alloc(size, align); }
+uint8_t* lang_rt_scratch_push(LangRtCtx* ctx, const void* src, uint64_t size, uint64_t align) { return ctx->rt.scratch().push(src, size, align); }
+void lang_rt_scratch_reset(LangRtCtx* ctx, uint8_t* mark) { ctx->rt.scratch().reset(mark); }
 
 Value lang_rt_scratch_commit(LangRtCtx* ctx, uint8_t* mark, Value keep) {
     return ctx->rt.commit(mark, keep);
@@ -337,72 +268,57 @@ Value lang_rt_in(LangRtCtx* ctx) {
 }
 
 Value lang_rt_field(LangRtCtx* ctx, Value ptr_val, Value sym_val) {
-    expect_shape(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#field: arg 0 must be a Pointer");
-    expect_shape(ctx, sym_val, ctx->rt.shapes.symbol_shape, "#field: arg 1 must be a Symbol");
-    const auto p = read_pod<PointerLayout>(ctx, ptr_val, "lang_rt_field");
-    const auto s = read_pod<SymbolId>(ctx, sym_val, "lang_rt_field");
+    const auto p = unbox<PointerLayout>(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#field: arg 0 must be a Pointer");
+    const auto s = unbox<SymbolId>(ctx, sym_val, ctx->rt.shapes.symbol_shape, "#field: arg 1 must be a Symbol");
     return ctx->rt.make_pointer(ctx->rt.field(p, s));
-}
-
-Value lang_rt_shape(LangRtCtx* ctx, Value val) {
-    PointerLayout out{};
-    aot_try([&] { lang_bc_make_shape_ptr(val.shape_addr, ctx->rt.shapes.shape_meta, &out); });
-    return ctx->rt.make_pointer(out);
 }
 
 Value lang_rt_alloc(LangRtCtx* ctx, Value shape_ptr_val, uint8_t is_mut) {
     uint64_t shape_addr = unbox_shape_addr(ctx, shape_ptr_val, "#allocate");
-    return ctx->rt.make_pointer(ctx->rt.current_frame()->allocate(shape_addr, is_mut != 0));
+    return aot_try([&] {
+        return ctx->rt.make_pointer(ctx->rt.current_frame()->allocate(shape_addr, is_mut != 0));
+    });
 }
 
 Value lang_rt_alloc_val(LangRtCtx* ctx, Value val, uint8_t is_mut) {
-    return ctx->rt.make_pointer(ctx->rt.allocate_val(val, is_mut != 0));
+    return aot_try([&] { return ctx->rt.make_pointer(ctx->rt.allocate_val(val, is_mut != 0)); });
 }
 
 void lang_rt_touch(LangRtCtx* ctx, Value ptr_val) {
-    expect_shape(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#touch: argument must be a Pointer");
-    const auto p = read_pod<PointerLayout>(ctx, ptr_val, "lang_rt_touch");
-    ctx->rt.current_frame()->touch(p);
+    const auto p = unbox<PointerLayout>(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#touch: argument must be a Pointer");
+    aot_try([&] { ctx->rt.current_frame()->touch(p); return 0; });
 }
 
 Value lang_rt_bind(LangRtCtx* ctx, Value sym_val, Value ptr_val) {
-    expect_shape(ctx, sym_val, ctx->rt.shapes.symbol_shape, "#bind: arg 0 must be a Symbol");
-    expect_shape(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#bind: arg 1 must be a Pointer");
-    const auto s = read_pod<SymbolId>(ctx, sym_val, "lang_rt_bind");
-    const auto p = read_pod<PointerLayout>(ctx, ptr_val, "lang_rt_bind");
+    const auto s = unbox<SymbolId>(ctx, sym_val, ctx->rt.shapes.symbol_shape, "#bind: arg 0 must be a Symbol");
+    const auto p = unbox<PointerLayout>(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#bind: arg 1 must be a Pointer");
     uint8_t ok = ctx->rt.current_frame()->bind(s, p) ? 1 : 0;
     return ctx->rt.push(ctx->rt.shapes.raw1_shape, ok);
 }
 
 void lang_rt_drop(LangRtCtx* ctx, Value ptr_val) {
-    expect_shape(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#drop: argument must be a Pointer");
-    const auto p = read_pod<PointerLayout>(ctx, ptr_val, "lang_rt_drop");
-    ctx->rt.active_coro->drop_in_chain(p);
+    const auto p = unbox<PointerLayout>(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#drop: argument must be a Pointer");
+    aot_try([&] { ctx->rt.active_coro->drop_in_chain(p); return 0; });
 }
 
 Value lang_rt_deref(LangRtCtx* ctx, Value ptr_val) {
-    expect_shape(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#deref: argument must be a Pointer");
-    const auto p = read_pod<PointerLayout>(ctx, ptr_val, "lang_rt_deref");
-    return ctx->rt.deref(p);
+    const auto p = unbox<PointerLayout>(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#deref: argument must be a Pointer");
+    return aot_try([&] { return ctx->rt.deref(p); });
 }
 
 void lang_rt_write(LangRtCtx* ctx, Value dst_ptr_val, Value val) {
-    expect_shape(ctx, dst_ptr_val, ctx->rt.shapes.pointer_shape, "#write: arg 0 must be a Pointer");
-    const auto dst = read_pod<PointerLayout>(ctx, dst_ptr_val, "lang_rt_write");
-    ctx->rt.write(dst, val);
+    const auto dst = unbox<PointerLayout>(ctx, dst_ptr_val, ctx->rt.shapes.pointer_shape, "#write: arg 0 must be a Pointer");
+    aot_try([&] { ctx->rt.write(dst, val); return 0; });
 }
 
 Value lang_rt_eval_proto(LangRtCtx* ctx, Value proto_val, uint8_t* out_is_break) {
-    expect_shape(ctx, proto_val, ctx->rt.shapes.prototype_shape, "#evaluate: argument must be a Prototype");
-    const uint64_t proto_addr = read_pod<uint64_t>(ctx, proto_val, "lang_rt_eval_proto");
-    try {
+    const uint64_t proto_addr = unbox<uint64_t>(ctx, proto_val, ctx->rt.shapes.prototype_shape, "#evaluate: argument must be a Prototype");
+    return aot_try([&] {
         bool brk = false;
         Value out = ctx->ev.eval_proto_sync(proto_addr, &brk);
         if (out_is_break) *out_is_break = brk ? 1 : 0;
         return out;
-    } catch (const std::exception& ex) {
-        fatal_error(ex.what());
-    }
+    });
 }
 
 Value lang_rt_block(
@@ -413,18 +329,13 @@ Value lang_rt_block(
     const Value* seed_vals,
     const uint8_t* seed_muts,
     uint8_t* dst_ptr) {
-    expect_shape(ctx, proto_val, ctx->rt.shapes.prototype_shape, "#block: first argument must be a Prototype");
-    const uint64_t proto_addr = read_pod<uint64_t>(ctx, proto_val, "lang_rt_block");
+    const uint64_t proto_addr = unbox<uint64_t>(ctx, proto_val, ctx->rt.shapes.prototype_shape, "#block: first argument must be a Prototype");
     std::vector<Evaluator::BlockSeed> seeds;
     seeds.reserve(seed_count);
     for (uint32_t i = 0; i < seed_count; ++i) {
         seeds.push_back(Evaluator::BlockSeed{seed_syms[i], seed_vals[i], seed_muts[i] != 0});
     }
-    try {
-        return ctx->ev.eval_block_sync(proto_addr, seeds, dst_ptr);
-    } catch (const std::exception& ex) {
-        fatal_error(ex.what());
-    }
+    return aot_try([&] { return ctx->ev.eval_block_sync(proto_addr, seeds, dst_ptr); });
 }
 
 Value lang_rt_block_fn(
@@ -448,11 +359,9 @@ Value lang_rt_block_fn(
         }
         uint8_t is_break = 0;
         Value out = fn(ctx, &is_break);
-        if (is_break != 0) {
-            placed = ctx->rt.active_coro->finish_frame_break(out, dst_ptr);
-        } else {
-            placed = ctx->rt.active_coro->finish_frame_close(ctx->rt.shapes, dst_ptr);
-        }
+        placed = (is_break != 0)
+            ? ctx->rt.active_coro->finish_frame_break(out, dst_ptr)
+            : ctx->rt.active_coro->finish_frame_close(ctx->rt.shapes, dst_ptr);
     } catch (const std::exception& ex) {
         ctx->rt.active_coro->pop_frame();
         ctx->rt.reset(m);
@@ -467,18 +376,17 @@ Value lang_rt_block_fn(
 }
 
 Value lang_rt_destroy(LangRtCtx* ctx, Value handle_val) {
-    expect_shape(ctx, handle_val, ctx->rt.shapes.handle_shape, "#destroy: argument must be a Handle");
-    const uint64_t h = read_pod<uint64_t>(ctx, handle_val, "lang_rt_destroy");
-    uint8_t ok = ctx->rt.coroutines.destroy(h) ? 1 : 0;
-    return ctx->rt.push(ctx->rt.shapes.raw1_shape, ok);
+    const uint64_t h = unbox<uint64_t>(ctx, handle_val, ctx->rt.shapes.handle_shape, "#destroy: argument must be a Handle");
+    return aot_try([&] {
+        uint8_t ok = ctx->rt.coroutines.destroy(h) ? 1 : 0;
+        return ctx->rt.push(ctx->rt.shapes.raw1_shape, ok);
+    });
 }
 
 Value lang_rt_coro_root_frame(LangRtCtx* ctx, Value handle_val) {
-    expect_shape(ctx, handle_val, ctx->rt.shapes.handle_shape, "#coro_root_frame: argument must be a Handle");
-    const uint64_t h = read_pod<uint64_t>(ctx, handle_val, "lang_rt_coro_root_frame");
+    const uint64_t h = unbox<uint64_t>(ctx, handle_val, ctx->rt.shapes.handle_shape, "#coro_root_frame: argument must be a Handle");
     Coroutine* target = ctx->rt.coroutines.resolve(h);
-    return ctx->rt.make_pointer(
-        target ? target->root_frame_pointer() : PointerLayout{});
+    return ctx->rt.make_pointer(target ? target->root_frame_pointer() : PointerLayout{});
 }
 
 } // extern "C"

@@ -8,59 +8,6 @@ namespace reverSilly::Lang::Runtime {
 
 namespace {
 
-uint64_t pack_closed_frame(
-    const FrameDesc& src,
-    ShapeArena& shapes,
-    Utility::VirtualStack& scratch,
-    std::span<const uint8_t>& out_bytes) {
-    const DynamicFrame* d = src.dynamic();
-    std::vector<const FieldEntry*> live_slots;
-    if (d) {
-        live_slots.reserve(d->bound_count);
-        for (const FieldEntry& fe : d->entries) {
-            if (fe.is_bound() && fe.slot_state() == SlotState::Live) {
-                live_slots.push_back(&fe);
-            }
-        }
-    }
-    // Close in allocation order (monotonically increasing frame_stack offsets).
-    std::sort(live_slots.begin(), live_slots.end(), [](const FieldEntry* a, const FieldEntry* b) {
-        return a->offset() < b->offset();
-    });
-
-    std::vector<ShapeArena::FieldSpec> specs;
-    specs.reserve(live_slots.size());
-    for (const FieldEntry* fe : live_slots) {
-        specs.push_back({fe->sym, fe->sub_shape_addr(), fe->mutability()});
-    }
-
-    uint64_t closed_shape_addr = shapes.intern_struct_auto(specs);
-    const auto* closed_shape = reinterpret_cast<const ShapeLayout*>(closed_shape_addr);
-    const uint64_t total_sz = closed_shape->size;
-    if (total_sz == 0) {
-        out_bytes = {};
-        return closed_shape_addr;
-    }
-
-    const uint64_t closed_align = closed_shape->align ? closed_shape->align : 1;
-    uint8_t* dst = scratch.alloc(total_sz, closed_align);
-    std::memset(dst, 0, static_cast<size_t>(total_sz));
-
-    const uint64_t base = src.frame_addr();
-    const FieldEntry* closed_entries = closed_shape->fields.entries_begin();
-    for (size_t i = 0; i < live_slots.size(); ++i) {
-        const auto* sub = reinterpret_cast<const ShapeLayout*>(live_slots[i]->sub_shape_addr());
-        if (sub && sub->size > 0) {
-            std::memcpy(
-                dst + closed_entries[i].offset(),
-                reinterpret_cast<const void*>(base + live_slots[i]->offset()),
-                static_cast<size_t>(sub->size));
-        }
-    }
-    out_bytes = std::span<const uint8_t>(dst, static_cast<size_t>(total_sz));
-    return closed_shape_addr;
-}
-
 void bucket_erase_backward_shift(DynamicFrame& d, SymbolId sym, uint32_t target_idx) noexcept {
     const uint32_t mask = d.open_shape.fields.bucket_mask;
     uint32_t pos = hash_symbol_id(sym) & mask;
@@ -157,97 +104,61 @@ void FrameDesc::pop_child_entry() {
     sync_fields_on_pop_tail(*d);
 }
 
-PointerLayout FrameDesc::allocate(uint64_t shape_addr, bool is_mut) {
-    DynamicFrame& d = require_dynamic("FrameDesc::allocate");
-    const auto* s = reinterpret_cast<const ShapeLayout*>(shape_addr);
-    if (!s) {
-        throw std::invalid_argument("FrameDesc::allocate: null shape");
-    }
-    // Open-frame ZST gets a 1-byte bump for unique address; eliminated upon close_into.
-    const uint64_t alloc_sz = (s->size == 0) ? 1 : s->size;
+PointerLayout FrameDesc::append_slot(
+    DynamicFrame& d,
+    uint8_t* mem,
+    uint64_t shape_addr,
+    const ShapeLayout* s,
+    SlotState state,
+    bool is_mut) {
     const uint64_t alloc_al = (s->align == 0) ? 1 : s->align;
-    uint8_t* mem = d.frame_stack->alloc(alloc_sz, alloc_al);
-    if (s->size > 0) {
-        std::memset(mem, 0, static_cast<size_t>(s->size));
-    }
-
     const uint64_t addr = reinterpret_cast<uint64_t>(mem);
-    const uint64_t delta = addr - frame_addr();
     const size_t idx = d.entries.size();
     d.entries.push_back(FieldEntry{
         0ULL,
-        static_cast<uint8_t>(SlotState::Uninitialized),
+        static_cast<uint8_t>(state),
         {},
-        PointerLayout{delta, shape_addr, static_cast<uint8_t>(is_mut ? 1 : 0)},
+        PointerLayout{addr - frame_addr(), shape_addr, static_cast<uint8_t>(is_mut ? 1 : 0)},
     });
     d.addr_to_idx.emplace(addr, idx);
     sync_fields_on_append(d);
     d.open_shape.size = static_cast<uint64_t>(d.frame_stack->mark() - base_ptr);
     if (alloc_al > d.open_shape.align) d.open_shape.align = alloc_al;
     return entry_pointer(d.entries[idx]);
+}
+
+PointerLayout FrameDesc::allocate(uint64_t shape_addr, bool is_mut) {
+    DynamicFrame& d = require_dynamic("FrameDesc::allocate");
+    const auto* s = reinterpret_cast<const ShapeLayout*>(shape_addr);
+    if (!s) throw std::invalid_argument("FrameDesc::allocate: null shape");
+    // Open-frame ZST gets a 1-byte bump for unique address; eliminated upon frame close.
+    uint8_t* mem = d.frame_stack->alloc(s->size ? s->size : 1, s->align ? s->align : 1);
+    if (s->size > 0) std::memset(mem, 0, static_cast<size_t>(s->size));
+    return append_slot(d, mem, shape_addr, s, SlotState::Uninitialized, is_mut);
 }
 
 PointerLayout FrameDesc::allocate_val(
     uint64_t shape_addr, std::span<const uint8_t> bytes, bool is_mut) {
     DynamicFrame& d = require_dynamic("FrameDesc::allocate_val");
     const auto* s = reinterpret_cast<const ShapeLayout*>(shape_addr);
-    if (!s) {
-        throw std::invalid_argument("FrameDesc::allocate_val: null shape");
-    }
-    if (bytes.size() != s->size) {
-        throw std::runtime_error("FrameDesc::allocate_val: size mismatch");
-    }
-    const uint64_t alloc_sz = (s->size == 0) ? 1 : s->size;
-    const uint64_t alloc_al = (s->align == 0) ? 1 : s->align;
-    uint8_t* mem = d.frame_stack->alloc(alloc_sz, alloc_al);
-    if (!bytes.empty()) {
-        std::memcpy(mem, bytes.data(), bytes.size());
-    }
-
-    const uint64_t addr = reinterpret_cast<uint64_t>(mem);
-    const uint64_t delta = addr - frame_addr();
-    const size_t idx = d.entries.size();
-    d.entries.push_back(FieldEntry{
-        0ULL,
-        static_cast<uint8_t>(SlotState::Live),
-        {},
-        PointerLayout{delta, shape_addr, static_cast<uint8_t>(is_mut ? 1 : 0)},
-    });
-    d.addr_to_idx.emplace(addr, idx);
-    sync_fields_on_append(d);
-    d.open_shape.size = static_cast<uint64_t>(d.frame_stack->mark() - base_ptr);
-    if (alloc_al > d.open_shape.align) d.open_shape.align = alloc_al;
-    return entry_pointer(d.entries[idx]);
+    if (!s) throw std::invalid_argument("FrameDesc::allocate_val: null shape");
+    if (bytes.size() != s->size) throw std::runtime_error("FrameDesc::allocate_val: size mismatch");
+    uint8_t* mem = d.frame_stack->alloc(s->size ? s->size : 1, s->align ? s->align : 1);
+    if (!bytes.empty()) std::memcpy(mem, bytes.data(), bytes.size());
+    return append_slot(d, mem, shape_addr, s, SlotState::Live, is_mut);
 }
 
 PointerLayout FrameDesc::register_live_slot(uint8_t* mem, uint64_t shape_addr, bool is_mut) {
     DynamicFrame& d = require_dynamic("FrameDesc::register_live_slot");
     const auto* s = reinterpret_cast<const ShapeLayout*>(shape_addr);
-    if (!s) {
-        throw std::invalid_argument("FrameDesc::register_live_slot: null shape");
-    }
-    const uint64_t alloc_al = (s->align == 0) ? 1 : s->align;
-    // Open-frame ZST gets a 1-byte step owned by the dynamic parent frame so every slot has a unique address.
+    if (!s) throw std::invalid_argument("FrameDesc::register_live_slot: null shape");
     if (s->size == 0) {
         uint8_t* min_end = mem + 1;
         if (min_end > d.frame_stack->mark()) {
             d.frame_stack->alloc(static_cast<uint64_t>(min_end - d.frame_stack->mark()), 1);
         }
     }
-    const uint64_t addr = reinterpret_cast<uint64_t>(mem);
-    const uint64_t delta = addr - frame_addr();
-    const size_t idx = d.entries.size();
-    d.entries.push_back(FieldEntry{
-        0ULL,
-        static_cast<uint8_t>(SlotState::Live),
-        {},
-        PointerLayout{delta, shape_addr, static_cast<uint8_t>(is_mut ? 1 : 0)},
-    });
-    d.addr_to_idx.emplace(addr, idx);
-    sync_fields_on_append(d);
-    d.open_shape.size = static_cast<uint64_t>(d.frame_stack->mark() - base_ptr);
-    if (alloc_al > d.open_shape.align) d.open_shape.align = alloc_al;
-    return entry_pointer(d.entries[idx]);
+    return append_slot(d, mem, shape_addr, s, SlotState::Live, is_mut);
 }
 
 bool FrameDesc::bind(SymbolId sym, const PointerLayout& ptr) {
@@ -285,13 +196,6 @@ PointerLayout FrameDesc::field(SymbolId sym) const noexcept {
 
 FieldEntry* FrameDesc::find_direct_slot(uint64_t addr) noexcept {
     DynamicFrame* d = dynamic();
-    if (!d) return nullptr;
-    auto it = d->addr_to_idx.find(addr);
-    return (it == d->addr_to_idx.end()) ? nullptr : &d->entries[it->second];
-}
-
-const FieldEntry* FrameDesc::find_direct_slot(uint64_t addr) const noexcept {
-    const DynamicFrame* d = dynamic();
     if (!d) return nullptr;
     auto it = d->addr_to_idx.find(addr);
     return (it == d->addr_to_idx.end()) ? nullptr : &d->entries[it->second];
@@ -362,19 +266,6 @@ bool FrameDesc::drop_direct(const PointerLayout& ptr) {
     return true;
 }
 
-PointerLayout FrameDesc::close_into(
-    FrameDesc& dst_frame,
-    ShapeArena& shapes,
-    Utility::VirtualStack& scratch,
-    bool is_mut) const {
-    uint8_t* m = scratch.mark();
-    std::span<const uint8_t> packed;
-    uint64_t closed_shape_addr = pack_closed_frame(*this, shapes, scratch, packed);
-    PointerLayout res = dst_frame.allocate_val(closed_shape_addr, packed, is_mut);
-    scratch.reset(m);
-    return res;
-}
-
 Coroutine::~Coroutine() {
     release_resources();
 }
@@ -402,10 +293,38 @@ FrameDesc* Coroutine::current_frame() noexcept {
 
 namespace {
 
-uint8_t* align_up_ptr(uint8_t* p, uint64_t align) noexcept {
+uint8_t* reserve_aligned_dst(
+    Utility::VirtualStack& stack, uint8_t* dst_ptr, uint64_t size, uint64_t align) {
     const uintptr_t a = (align == 0) ? 1 : static_cast<uintptr_t>(align);
-    const uintptr_t u = reinterpret_cast<uintptr_t>(p);
-    return reinterpret_cast<uint8_t*>((u + a - 1) & ~(a - 1));
+    const uintptr_t u = reinterpret_cast<uintptr_t>(dst_ptr);
+    uint8_t* aligned_dst = reinterpret_cast<uint8_t*>((u + a - 1) & ~(a - 1));
+    uint8_t* obj_end = aligned_dst + size;
+    if (obj_end > stack.mark()) {
+        stack.alloc(static_cast<uint64_t>(obj_end - stack.mark()), 1);
+    }
+    return aligned_dst;
+}
+
+void pop_frame_and_reset(Coroutine& coro, uint8_t* new_sp) {
+    coro.frames.pop_back();
+    if (!coro.frames.empty()) {
+        coro.frames.back().pop_child_entry();
+    }
+    coro.frame_stack.reset(new_sp);
+}
+
+template <typename Meta>
+FrameDesc& push_frame_impl(
+    Coroutine& coro, uint8_t* base_ptr, uint8_t* saved_sp, uint64_t child_shape_addr, Meta&& meta) {
+    if (!coro.frames.empty()) {
+        FrameDesc& parent = coro.frames.back();
+        parent.push_child_entry(reinterpret_cast<uint64_t>(base_ptr) - parent.frame_addr(), child_shape_addr);
+    }
+    FrameDesc& f = coro.frames.emplace_back();
+    f.base_ptr = base_ptr;
+    f.saved_sp = saved_sp;
+    f.meta = std::forward<Meta>(meta);
+    return f;
 }
 
 // Unified two-pass in-place frame close (RFC-002 §2.3):
@@ -426,17 +345,12 @@ Value close_frame_two_pass(
     FrameDesc& child = coro.frames.back();
     uint8_t* const base = child.base_ptr;
     uint8_t* const saved_sp = child.saved_sp;
-    const uint64_t closed_shape_addr = reinterpret_cast<uint64_t>(closed_shape);
     const uint64_t total_sz = closed_shape->size;
-    const uint64_t closed_align = closed_shape->align ? closed_shape->align : 1;
     const FieldEntry* closed_entries = closed_shape->fields.entries_begin();
     const size_t n = src_offsets.size();
 
-    uint8_t* const aligned_dst = align_up_ptr(dst_ptr, closed_align);
+    uint8_t* const aligned_dst = reserve_aligned_dst(coro.frame_stack, dst_ptr, total_sz, closed_shape->align);
     uint8_t* const obj_end = aligned_dst + total_sz;
-    if (obj_end > coro.frame_stack.mark()) {
-        coro.frame_stack.alloc(static_cast<uint64_t>(obj_end - coro.frame_stack.mark()), 1);
-    }
 
     if (total_sz > 0) {
         // Pass 1: forward compact (no internal padding; moves strictly toward lower addresses).
@@ -449,9 +363,7 @@ Value close_frame_two_pass(
             if (fsz > 0) {
                 uint8_t* d = dst_ptr + cur_tight;
                 const uint8_t* s = base + src_offsets[i];
-                if (d != s) {
-                    std::memmove(d, s, static_cast<size_t>(fsz));
-                }
+                if (d != s) std::memmove(d, s, static_cast<size_t>(fsz));
                 cur_tight += fsz;
             }
         }
@@ -469,24 +381,15 @@ Value close_frame_two_pass(
             if (fsz > 0) {
                 uint8_t* d = aligned_dst + coff;
                 const uint8_t* s = dst_ptr + tight_offs[i];
-                if (d != s) {
-                    std::memmove(d, s, static_cast<size_t>(fsz));
-                }
+                if (d != s) std::memmove(d, s, static_cast<size_t>(fsz));
             }
             prev_end = coff;
         }
-        if (prev_end > 0) {
-            std::memset(aligned_dst, 0, static_cast<size_t>(prev_end));
-        }
+        if (prev_end > 0) std::memset(aligned_dst, 0, static_cast<size_t>(prev_end));
     }
 
-    coro.frames.pop_back();
-    if (!coro.frames.empty()) {
-        coro.frames.back().pop_child_entry();
-    }
-    uint8_t* const new_sp = (obj_end > saved_sp) ? obj_end : saved_sp;
-    coro.frame_stack.reset(new_sp);
-    return Value{closed_shape_addr, aligned_dst};
+    pop_frame_and_reset(coro, (obj_end > saved_sp) ? obj_end : saved_sp);
+    return Value{reinterpret_cast<uint64_t>(closed_shape), aligned_dst};
 }
 
 } // namespace
@@ -498,75 +401,36 @@ FrameDesc* Coroutine::push_frame() {
     dyn->open_shape.size = 0;
     dyn->open_shape.align = 1;
     const uint64_t child_shape_addr = reinterpret_cast<uint64_t>(&dyn->open_shape);
-
-    if (!frames.empty()) {
-        FrameDesc& parent = frames.back();
-        const uint64_t child_delta = reinterpret_cast<uint64_t>(sp) - parent.frame_addr();
-        parent.push_child_entry(child_delta, child_shape_addr);
-    }
-
-    FrameDesc& f = frames.emplace_back();
-    f.base_ptr = sp;
-    f.saved_sp = sp;
-    f.meta = std::move(dyn);
-    return &f;
+    return &push_frame_impl(*this, sp, sp, child_shape_addr, std::move(dyn));
 }
 
 uint8_t* Coroutine::push_static_frame(
     uint64_t body_size, uint64_t align, const ShapeLayout* open_shape) {
     uint8_t* saved_sp = frame_stack.mark();
     uint8_t* base_ptr = frame_stack.alloc(body_size, align ? align : 1);
-    const uint64_t child_shape_addr = reinterpret_cast<uint64_t>(open_shape);
-
-    if (!frames.empty()) {
-        FrameDesc& parent = frames.back();
-        const uint64_t child_delta = reinterpret_cast<uint64_t>(base_ptr) - parent.frame_addr();
-        parent.push_child_entry(child_delta, child_shape_addr);
-    }
-
-    FrameDesc& f = frames.emplace_back();
-    f.base_ptr = base_ptr;
-    f.saved_sp = saved_sp;
-    f.meta = open_shape;
+    push_frame_impl(*this, base_ptr, saved_sp, reinterpret_cast<uint64_t>(open_shape), open_shape);
     return base_ptr;
 }
 
 void Coroutine::pop_frame() {
-    if (frames.empty()) {
-        throw std::runtime_error("Coroutine::pop_frame: empty frame stack");
-    }
-    uint8_t* saved_sp = frames.back().saved_sp;
-    frames.pop_back();
-    if (!frames.empty()) {
-        frames.back().pop_child_entry();
-    }
-    frame_stack.reset(saved_sp);
+    if (frames.empty()) throw std::runtime_error("Coroutine::pop_frame: empty frame stack");
+    pop_frame_and_reset(*this, frames.back().saved_sp);
 }
 
 Value Coroutine::finish_frame_break(const Value& break_val, uint8_t* dst_ptr) {
-    if (frames.empty()) {
-        throw std::runtime_error("Coroutine::finish_frame_break: empty frame stack");
-    }
+    if (frames.empty()) throw std::runtime_error("Coroutine::finish_frame_break: empty frame stack");
     uint8_t* const saved_sp = frames.back().saved_sp;
     const auto* s = break_val.shape();
     const uint64_t bsz = s ? s->size : 0;
     const uint64_t bal = (s && s->align) ? s->align : 1;
 
-    uint8_t* const aligned_dst = align_up_ptr(dst_ptr, bal);
+    uint8_t* const aligned_dst = reserve_aligned_dst(frame_stack, dst_ptr, bsz, bal);
     uint8_t* const obj_end = aligned_dst + bsz;
-    if (obj_end > frame_stack.mark()) {
-        frame_stack.alloc(static_cast<uint64_t>(obj_end - frame_stack.mark()), 1);
-    }
     if (bsz > 0 && break_val.ptr != nullptr && aligned_dst != break_val.ptr) {
         std::memmove(aligned_dst, break_val.ptr, static_cast<size_t>(bsz));
     }
 
-    frames.pop_back();
-    if (!frames.empty()) {
-        frames.back().pop_child_entry();
-    }
-    uint8_t* const new_sp = (obj_end > saved_sp) ? obj_end : saved_sp;
-    frame_stack.reset(new_sp);
+    pop_frame_and_reset(*this, (obj_end > saved_sp) ? obj_end : saved_sp);
     return Value{break_val.shape_addr, aligned_dst};
 }
 
@@ -667,29 +531,31 @@ Coroutine* CoroutinePool::create(size_t frame_reserve, size_t scratch_reserve) {
     return raw;
 }
 
-Coroutine* CoroutinePool::resolve(uint64_t handle) const noexcept {
+CoroutinePool::Slot* CoroutinePool::resolve_slot(uint64_t handle, uint32_t* out_idx) const noexcept {
     if (handle == 0) return nullptr;
-    uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFULL);
-    uint32_t gen = static_cast<uint32_t>(handle >> 32);
+    const uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFULL);
+    const uint32_t gen = static_cast<uint32_t>(handle >> 32);
     if (idx >= slots_.size()) return nullptr;
-    const Slot& s = slots_[idx];
+    auto& s = const_cast<Slot&>(slots_[idx]);
     if (!s.coro || s.generation != gen) return nullptr;
-    return s.coro.get();
+    if (out_idx) *out_idx = idx;
+    return &s;
+}
+
+Coroutine* CoroutinePool::resolve(uint64_t handle) const noexcept {
+    Slot* s = resolve_slot(handle);
+    return s ? s->coro.get() : nullptr;
 }
 
 bool CoroutinePool::destroy(uint64_t handle) {
-    if (handle == 0) return false;
-    uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFULL);
-    uint32_t gen = static_cast<uint32_t>(handle >> 32);
-    if (idx >= slots_.size()) return false;
-    Slot& s = slots_[idx];
-    if (!s.coro || s.generation != gen) return false;
-    if (s.coro->state == CoroutineState::Running) {
+    uint32_t idx = 0;
+    Slot* s = resolve_slot(handle, &idx);
+    if (!s) return false;
+    if (s->coro->state == CoroutineState::Running) {
         throw std::runtime_error("CoroutinePool::destroy: cannot destroy a Running coroutine");
     }
-    s.coro.reset();
-    ++s.generation;
-    if (s.generation == 0) s.generation = 1;
+    s->coro.reset();
+    if (++s->generation == 0) s->generation = 1;
     free_list_.push_back(idx);
     return true;
 }
