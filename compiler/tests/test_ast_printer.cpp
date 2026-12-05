@@ -3,6 +3,7 @@
 #include "../eval/Capabilities.h"
 #include "../eval/Evaluator.h"
 #include "../runtime/Runtime.h"
+#include "TestHelpers.h"
 
 #include <cassert>
 #include <cstdint>
@@ -26,13 +27,7 @@ size_t count_substr(std::string_view hay, std::string_view needle) {
     return cnt;
 }
 
-Ast::ExprPtr make_raw8_expr(uint64_t v) {
-    Ast::RawBytes rb;
-    rb.align = 8;
-    rb.bytes.resize(8);
-    std::memcpy(rb.bytes.data(), &v, 8);
-    return Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(std::move(rb)));
-}
+using TestHelpers::make_raw8;
 
 void test_symmetric_value_pooling_and_inlining() {
     Ast::AstShape raw8{8, 8, {}};
@@ -47,12 +42,12 @@ void test_symmetric_value_pooling_and_inlining() {
     Ast::ExprPtr shared_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
         Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::This, std::vector<Ast::ExprPtr>{}),
         Ast::make_expr<Ast::BuiltinExpr>(
-            Ast::BuiltinKind::Break, std::vector<Ast::ExprPtr>{make_raw8_expr(42)}),
+            Ast::BuiltinKind::Break, std::vector<Ast::ExprPtr>{make_raw8(42)}),
     });
     Ast::ExprPtr cloned_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
         Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::This, std::vector<Ast::ExprPtr>{}),
         Ast::make_expr<Ast::BuiltinExpr>(
-            Ast::BuiltinKind::Break, std::vector<Ast::ExprPtr>{make_raw8_expr(42)}),
+            Ast::BuiltinKind::Break, std::vector<Ast::ExprPtr>{make_raw8(42)}),
     });
 
     // Used only once -> must stay inline (not pooled)

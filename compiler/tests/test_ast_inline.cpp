@@ -3,6 +3,7 @@
 #include "../eval/Evaluator.h"
 #include "../opt/AstInline.h"
 #include "../runtime/Runtime.h"
+#include "TestHelpers.h"
 
 #include <cassert>
 #include <cstdint>
@@ -15,15 +16,8 @@ using namespace reverSilly::Lang::Ast;
 
 namespace {
 
-ExprPtr make_raw1(uint8_t v) {
-    return make_expr<ValueExpr>(AstValue(RawBytes{1, {v}}));
-}
-
-ExprPtr make_raw8(uint64_t v) {
-    std::vector<uint8_t> b(8);
-    std::memcpy(b.data(), &v, 8);
-    return make_expr<ValueExpr>(AstValue(RawBytes{8, std::move(b)}));
-}
+using TestHelpers::make_raw1;
+using TestHelpers::make_raw8;
 
 ExprPtr make_builtin(BuiltinKind k, std::vector<ExprPtr> args = {}) {
     return make_expr<BuiltinExpr>(k, std::move(args));

@@ -16,6 +16,17 @@ using namespace reverSilly::Lang::Parser;
 using namespace reverSilly::Lang::Runtime;
 using namespace reverSilly::Lang::Eval;
 
+static Value make_abi(RuntimeContext& rt, uint64_t args_s, uint64_t ret_s) {
+    FrameDesc* tmp = rt.active_coro->push_frame();
+    auto v_args = rt.make_pointer(PointerLayout{args_s, rt.shapes.shape_meta, 0});
+    tmp->bind(rt.symbols.intern("args"), tmp->allocate_val(v_args.shape_addr, rt.bytes(v_args), false));
+    auto v_ret = rt.make_pointer(PointerLayout{ret_s, rt.shapes.shape_meta, 0});
+    tmp->bind(rt.symbols.intern("ret"), tmp->allocate_val(v_ret.shape_addr, rt.bytes(v_ret), false));
+    auto v_cc = rt.make_symbol(rt.symbols.intern("c"));
+    tmp->bind(rt.symbols.intern("cc"), tmp->allocate_val(v_cc.shape_addr, rt.bytes(v_cc), false));
+    return rt.deref(rt.active_coro->close_current_frame(rt.shapes, false));
+}
+
 static void test_ffi_extern_symbol_named_and_positional() {
     RuntimeContext rt;
     install_runtime_with_ffi(rt);
@@ -41,17 +52,6 @@ static void test_ffi_extern_symbol_named_and_positional() {
         {rt.symbols.intern("0"), rt.shapes.raw4_shape, 0},
     });
 
-    auto make_abi = [&](uint64_t args_s, uint64_t ret_s) {
-        FrameDesc* tmp = rt.active_coro->push_frame();
-        auto v_args = rt.make_pointer(PointerLayout{args_s, rt.shapes.shape_meta, 0});
-        tmp->bind(rt.symbols.intern("args"), tmp->allocate_val(v_args.shape_addr, rt.bytes(v_args), false));
-        auto v_ret = rt.make_pointer(PointerLayout{ret_s, rt.shapes.shape_meta, 0});
-        tmp->bind(rt.symbols.intern("ret"), tmp->allocate_val(v_ret.shape_addr, rt.bytes(v_ret), false));
-        auto v_cc = rt.make_symbol(rt.symbols.intern("c"));
-        tmp->bind(rt.symbols.intern("cc"), tmp->allocate_val(v_cc.shape_addr, rt.bytes(v_cc), false));
-        return rt.deref(rt.active_coro->close_current_frame(rt.shapes, false));
-    };
-
     root = rt.current_frame();
     root->bind(rt.symbols.intern("empty_lib"),
                rt.allocate_val(rt.make_raw_bytes(empty_lib), false));
@@ -59,8 +59,8 @@ static void test_ffi_extern_symbol_named_and_positional() {
                rt.allocate_val(rt.make_raw_bytes(sym_strlen), false));
     root->bind(rt.symbols.intern("sym_abs"),
                rt.allocate_val(rt.make_raw_bytes(sym_abs), false));
-    Value v_abi_strlen = make_abi(strlen_args, rt.shapes.raw8_shape);
-    Value v_abi_abs = make_abi(abs_args, rt.shapes.raw4_shape);
+    Value v_abi_strlen = make_abi(rt, strlen_args, rt.shapes.raw8_shape);
+    Value v_abi_abs = make_abi(rt, abs_args, rt.shapes.raw4_shape);
     root = rt.current_frame();
     root->bind(rt.symbols.intern("abi_strlen"), rt.allocate_val(v_abi_strlen, false));
     root->bind(rt.symbols.intern("abi_abs"), rt.allocate_val(v_abi_abs, false));
@@ -144,17 +144,6 @@ static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
         {rt.symbols.intern("denom"), rt.shapes.raw4_shape, 0},
     });
 
-    auto make_abi = [&](uint64_t args_s, uint64_t ret_s) {
-        FrameDesc* tmp = rt.active_coro->push_frame();
-        auto v_args = rt.make_pointer(PointerLayout{args_s, rt.shapes.shape_meta, 0});
-        tmp->bind(rt.symbols.intern("args"), tmp->allocate_val(v_args.shape_addr, rt.bytes(v_args), false));
-        auto v_ret = rt.make_pointer(PointerLayout{ret_s, rt.shapes.shape_meta, 0});
-        tmp->bind(rt.symbols.intern("ret"), tmp->allocate_val(v_ret.shape_addr, rt.bytes(v_ret), false));
-        auto v_cc = rt.make_symbol(rt.symbols.intern("c"));
-        tmp->bind(rt.symbols.intern("cc"), tmp->allocate_val(v_cc.shape_addr, rt.bytes(v_cc), false));
-        return rt.deref(rt.active_coro->close_current_frame(rt.shapes, false));
-    };
-
     const std::string empty_lib = "";
     const std::string sym_strtod = "strtod";
     const std::string sym_div = "div";
@@ -167,9 +156,9 @@ static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
                rt.allocate_val(rt.make_raw_bytes(sym_strtod), false));
     root->bind(rt.symbols.intern("sym_div"),
                rt.allocate_val(rt.make_raw_bytes(sym_div), false));
-    Value v_abi_strtod = make_abi(strtod_args, f64_shape);
-    Value v_abi_div = make_abi(div_args, div_t_shape);
-    Value v_abi_bad = make_abi(div_args, bad_packed_shape);
+    Value v_abi_strtod = make_abi(rt, strtod_args, f64_shape);
+    Value v_abi_div = make_abi(rt, div_args, div_t_shape);
+    Value v_abi_bad = make_abi(rt, div_args, bad_packed_shape);
     root = rt.current_frame();
     root->bind(rt.symbols.intern("abi_strtod"), rt.allocate_val(v_abi_strtod, false));
     root->bind(rt.symbols.intern("abi_div"), rt.allocate_val(v_abi_div, false));

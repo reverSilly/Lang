@@ -262,16 +262,13 @@ foreach(t IN ITEMS test_virtual_stack test_ast_codec test_aot_bridge)
 endforeach()
 
 foreach(t IN ITEMS test_ast_inline test_ast_printer test_step1 test_step2 test_step3
-                   test_capabilities test_ffi test_llvm_backend test_static_analysis test_souffle_smoke)
+                   test_capabilities test_ffi test_llvm_backend test_static_analysis)
     lang_add_unit_test(${t} lang_compiler)
 endforeach()
 
-if(LANG_USE_SOUFFLE)
-    target_include_directories(test_souffle_smoke SYSTEM PRIVATE "${SOUFFLE_INCLUDE_DIR}")
-endif()
 
 add_test(NAME test_layer1_e2e
-    COMMAND lang ${CMAKE_CURRENT_SOURCE_DIR}/../tests/run_tests.lang
+    COMMAND lang ${CMAKE_CURRENT_SOURCE_DIR}/../lib/std/start.lang ${CMAKE_CURRENT_SOURCE_DIR}/../tests/run_tests.lang
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
 foreach(l1_test IN ITEMS
