@@ -1,6 +1,7 @@
 #include "../analysis/StaticAnalysis.h"
 #include "../ast/Ast.h"
 #include "../ast/AstPrinter.h"
+#include "TestHelpers.h"
 
 #include <cassert>
 #include <cstdint>
@@ -13,31 +14,8 @@ using namespace reverSilly::Lang;
 
 namespace {
 
-Ast::ExprPtr make_raw1(uint8_t v) {
-    return Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::RawBytes{1, {v}}));
-}
-
-Ast::ExprPtr make_raw8(uint64_t v) {
-    Ast::RawBytes rb{8, std::vector<uint8_t>(8)};
-    std::memcpy(rb.bytes.data(), &v, 8);
-    return Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(std::move(rb)));
-}
-
-Ast::ExprPtr make_bind_val(std::string name, Ast::ExprPtr val_expr, uint8_t is_mut = 0) {
-    auto alloc = Ast::make_expr<Ast::BuiltinExpr>(
-        Ast::BuiltinKind::AllocateVal, std::vector<Ast::ExprPtr>{std::move(val_expr), make_raw1(is_mut)});
-    return Ast::make_expr<Ast::BuiltinExpr>(
-        Ast::BuiltinKind::Bind, std::vector<Ast::ExprPtr>{Ast::make_symbol_expr(std::move(name)), std::move(alloc)});
-}
-
-Ast::ExprPtr make_this_field(std::string name) {
-    return Ast::make_expr<Ast::BuiltinExpr>(
-        Ast::BuiltinKind::Field,
-        std::vector<Ast::ExprPtr>{
-            Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::This, std::vector<Ast::ExprPtr>{}),
-            Ast::make_symbol_expr(std::move(name)),
-        });
-}
+using namespace TestHelpers;
+using TestHelpers::make_bind;
 
 void test_fact_extractor_and_static_frame() {
     // Pure static #block:
@@ -49,8 +27,8 @@ void test_fact_extractor_and_static_frame() {
     auto eval_add = Ast::make_expr<Ast::BuiltinExpr>(
         Ast::BuiltinKind::Evaluate, std::vector<Ast::ExprPtr>{add_proto});
     auto blk_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        make_bind_val("a", make_raw8(10)),
-        make_bind_val("b", make_raw8(32)),
+        make_bind("a", make_raw8(10)),
+        make_bind("b", make_raw8(32)),
         Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::Break, std::vector<Ast::ExprPtr>{eval_add}),
     });
     auto blk = Ast::make_expr<Ast::BuiltinExpr>(
@@ -93,7 +71,7 @@ void test_fact_extractor_and_static_frame() {
     assert(annotated.find("MonoEval(") != std::string::npos);
 }
 
-void test_escaping_frame_and_dynamic_field_rejected() {
+void test_escaping_frame_accepted_and_coro_op_rejected() {
     // 1. Escaping frame: #block(^( #break(#this) ), F) -> StaticFrame under Phase B
     auto esc_body = Ast::make_expr<Ast::BuiltinExpr>(
         Ast::BuiltinKind::Break,
@@ -168,8 +146,8 @@ void test_nested_struct_field_projection_and_parent_frame() {
         });
 
     auto child_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        make_bind_val("a", make_raw8(1)),
-        make_bind_val("b", make_raw8(1)),
+        make_bind("a", make_raw8(1)),
+        make_bind("b", make_raw8(1)),
         Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::Break, std::vector<Ast::ExprPtr>{eval_eq}),
     });
     auto child_blk = Ast::make_expr<Ast::BuiltinExpr>(
@@ -183,7 +161,7 @@ void test_nested_struct_field_projection_and_parent_frame() {
         });
 
     auto root = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        make_bind_val("iops", Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(std::move(iops_sv)))),
+        make_bind("iops", Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(std::move(iops_sv)))),
         child_blk,
     });
 
@@ -202,7 +180,7 @@ void test_shape_val_bridge_and_write_shape_invariance() {
     auto shape_x = Ast::make_expr<Ast::BuiltinExpr>(
         Ast::BuiltinKind::Shape, std::vector<Ast::ExprPtr>{deref_x});
     auto root = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        make_bind_val("x", make_raw8(0), /*is_mut=*/1),
+        make_bind("x", make_raw8(0), /*is_mut=*/1),
         Ast::make_expr<Ast::BuiltinExpr>(
             Ast::BuiltinKind::Write, std::vector<Ast::ExprPtr>{make_this_field("x"), make_raw8(1)}),
         shape_x,
@@ -318,9 +296,9 @@ void test_branch_static_slot_and_parent_disqualification() {
             Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{make_this_field("else_fn")}),
         });
     auto br_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        make_bind_val("then_fn", then_p),
-        make_bind_val("else_fn", else_p),
-        make_bind_val("x", make_raw8(10)),
+        make_bind("then_fn", then_p),
+        make_bind("else_fn", else_p),
+        make_bind("x", make_raw8(10)),
         br_expr,
         Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{
             Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{x_field}),
@@ -345,7 +323,7 @@ void test_branch_static_slot_and_parent_disqualification() {
             make_raw1(0),
         });
     auto outer_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        make_bind_val("outer_v", make_raw8(99)),
+        make_bind("outer_v", make_raw8(99)),
         inner_esc_blk,
         Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw8(0)}),
     });
@@ -382,21 +360,22 @@ void test_branch_static_slot_and_parent_disqualification() {
         }),
         Ast::make_expr<Ast::BuiltinExpr>(K::Drop, std::vector<Ast::ExprPtr>{
             Ast::make_expr<Ast::BuiltinExpr>(K::Field, std::vector<Ast::ExprPtr>{
-                Ast::make_expr<Ast::BuiltinExpr>(K::Caller, std::vector<Ast::ExprPtr>{
-                    Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{}),
-                }),
+                make_deref_field("__parent"),
                 Ast::make_symbol_expr("v"),
             }),
         }),
-        Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw8(0)}),
+        make_break(make_raw8(0)),
     });
     auto inner_drop_blk = Ast::make_expr<Ast::BuiltinExpr>(
         K::Block, std::vector<Ast::ExprPtr>{
             Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{inner_drop_body})),
             make_raw1(0),
+            Ast::make_symbol_expr("__parent"),
+            make_this(),
+            make_raw1(0),
         });
     auto outer_drop_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        make_bind_val("v", make_raw8(77)),
+        make_bind("v", make_raw8(77)),
         inner_drop_blk,
         Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw8(0)}),
     });
@@ -415,7 +394,7 @@ int main() {
     test_branch_static_slot_and_parent_disqualification();
     test_shape_interner_unification_and_layout();
     test_fact_extractor_and_static_frame();
-    test_escaping_frame_and_dynamic_field_rejected();
+    test_escaping_frame_accepted_and_coro_op_rejected();
     test_nested_struct_field_projection_and_parent_frame();
     test_shape_val_bridge_and_write_shape_invariance();
     if (!Analysis::static_analysis_available()) {

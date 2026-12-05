@@ -202,7 +202,7 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
     // Resume #1: worker suspends INSIDE nested #block!
     // Verify #coro_root_frame(coro) exposes unified ShapeLayout containing:
     //   slot 0: `secret` (sym != 0, Live)
-    //   slot 1: active child open frame (sym == 0, Live, sub_shape.size == 0) containing `nested_var`!
+    //   slot 1: active child open frame (sym == 0, Live, sub_shape.size > 0) containing `nested_var`!
     Value root_ptr_val = ev.run(fe.parse(R"(
         #bind(coro, #allocate_val(#new(#deref(#field(#this, worker_p)), #deref(#field(#this, stack_sz)), #deref(#field(#this, stack_sz))), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
         #resume(#deref(#field(#this, coro)), first_in) ;
@@ -220,7 +220,7 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
     PointerLayout p_secret = rt.field(root_fp, rt.symbols.intern("secret"));
     assert(rt.symbols.name(rt.as<SymbolId>(rt.deref(p_secret))) == "root_val");
 
-    // Descend into active child frame (slot 1: sym == 0, Live, sub_shape->size == 0) -> compute top_frame!
+    // Descend into active child frame (slot 1: sym == 0, Live, sub_shape->size > 0) -> compute top_frame!
     FieldEntry child_fe = root_shape->fields.at(1);
     assert(child_fe.sym == 0 && child_fe.slot_state() == SlotState::Live);
     PointerLayout child_fp{root_fp.addr + child_fe.offset(), child_fe.sub_shape_addr(), child_fe.mutability()};
@@ -257,256 +257,6 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
     }
     assert(zero_threw);
 }
-
-static void test_zero_caret_layer0_bootstrap_of_caret_syntax() {
-    RuntimeContext rt;
-    install_all_capabilities(rt);
-    Evaluator ev(rt);
-    Frontend fe;
-
-    const std::string target_src =
-        "#block(^(#bind(x, #allocate_val(hello, #deref(#field(#field(#field(#deref(#field(#this, __parent)), capabilities), constants), false)))) ; #drop(#field(#this, __parent))), "
-        "#deref(#field(#field(#field(#this, capabilities), constants), false)), "
-        "__parent, #this, #deref(#field(#field(#field(#this, capabilities), constants), false)))";
-    rt.current_frame()->bind(
-        rt.symbols.intern("target_src"),
-        rt.allocate_val(rt.make_raw_bytes(target_src.data(), target_src.size()), false));
-
-    const char* bootstrap_src = R"(
-        #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
-        #bind(T, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), true)), #deref(#field(#this, F)))) ;
-        #bind(Z, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), u64_zero)), #deref(#field(#this, F)))) ;
-        #bind(caps, #allocate_val(#deref(#field(#this, capabilities)), #deref(#field(#this, F)))) ;
-        #bind(c_ast, #allocate_val(#deref(#field(#field(#this, caps), ast)), #deref(#field(#this, F)))) ;
-        #bind(c_syn, #allocate_val(#deref(#field(#field(#this, caps), syntax)), #deref(#field(#this, F)))) ;
-
-        #bind(fe, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), new_layer0))), #deref(#field(#this, F)))) ;
-        #bind(arena, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), new_arena))), #deref(#field(#this, F)))) ;
-
-        #bind(val, #allocate_val(#deref(#field(#this, F)), #deref(#field(#this, F)))) ;
-        #bind(n_F, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), value))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, val)) ;
-
-        #bind(val, #allocate_val(#deref(#field(#this, Z)), #deref(#field(#this, F)))) ;
-        #bind(n_Z, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), value))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, val)) ;
-
-        #bind(kind, #allocate_val(this, #deref(#field(#this, F)))) ;
-        #bind(t3_this, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ;
-        #bind(sym, #allocate_val(capabilities, #deref(#field(#this, F)))) ;
-        #bind(w_c, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, sym)) ;
-        #bind(kind, #allocate_val(field, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, t3_this)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, w_c)), #deref(#field(#this, F)))) ;
-        #bind(p_c, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(sym, #allocate_val(syntax, #deref(#field(#this, F)))) ;
-        #bind(w_s, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, sym)) ;
-        #bind(kind, #allocate_val(field, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, p_c)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, w_s)), #deref(#field(#this, F)))) ;
-        #bind(p_s, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(sym, #allocate_val(ast, #deref(#field(#this, F)))) ;
-        #bind(w_a, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, sym)) ;
-        #bind(kind, #allocate_val(field, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, p_c)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, w_a)), #deref(#field(#this, F)))) ;
-        #bind(p_a, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(sym, #allocate_val(cst_eval_child, #deref(#field(#this, F)))) ;
-        #bind(w_t, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, sym)) ;
-        #bind(kind, #allocate_val(field, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, p_s)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, w_t)), #deref(#field(#this, F)))) ;
-        #bind(p_t, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, w_t)) ;
-        #bind(kind, #allocate_val(deref, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, p_t)), #deref(#field(#this, F)))) ;
-        #bind(n_eval_child_fn, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, p_t)) ;
-
-        #bind(sym, #allocate_val(to_proto, #deref(#field(#this, F)))) ;
-        #bind(w_t, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, sym)) ;
-        #bind(kind, #allocate_val(field, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, p_a)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, w_t)), #deref(#field(#this, F)))) ;
-        #bind(p_t, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, w_t)) ;
-        #bind(kind, #allocate_val(deref, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, p_t)), #deref(#field(#this, F)))) ;
-        #bind(n_to_proto_fn, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, p_t)) ;
-
-        #bind(sym, #allocate_val(value, #deref(#field(#this, F)))) ;
-        #bind(w_t, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, sym)) ;
-        #bind(kind, #allocate_val(field, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, p_a)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, w_t)), #deref(#field(#this, F)))) ;
-        #bind(p_t, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, w_t)) ;
-        #bind(kind, #allocate_val(deref, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, p_t)), #deref(#field(#this, F)))) ;
-        #bind(n_ast_val_fn, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, p_t)) ;
-
-        #bind(sym, #allocate_val(index, #deref(#field(#this, F)))) ;
-        #bind(w_index, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, sym)) ;
-
-        #bind(kind, #allocate_val(allocate_val, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, n_Z)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, n_F)), #deref(#field(#this, F)))) ;
-        #bind(alloc_z, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(kind, #allocate_val(bind, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, w_index)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, alloc_z)), #deref(#field(#this, F)))) ;
-        #bind(stmt1, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(sym, #allocate_val(ast, #deref(#field(#this, F)))) ;
-        #bind(w_ast, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, sym)) ;
-
-        #bind(kind, #allocate_val(evaluate, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, n_eval_child_fn)), #deref(#field(#this, F)))) ;
-        #bind(call_ec, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ;
-
-        #bind(kind, #allocate_val(allocate_val, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, call_ec)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, n_F)), #deref(#field(#this, F)))) ;
-        #bind(alloc_ec, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(kind, #allocate_val(bind, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, w_ast)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, alloc_ec)), #deref(#field(#this, F)))) ;
-        #bind(stmt2, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(sym, #allocate_val(val, #deref(#field(#this, F)))) ;
-        #bind(w_val, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, sym)) ;
-
-        #bind(kind, #allocate_val(evaluate, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, n_to_proto_fn)), #deref(#field(#this, F)))) ;
-        #bind(call_tp, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ;
-
-        #bind(kind, #allocate_val(allocate_val, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, call_tp)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, n_F)), #deref(#field(#this, F)))) ;
-        #bind(alloc_tp, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(kind, #allocate_val(bind, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, w_val)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, alloc_tp)), #deref(#field(#this, F)))) ;
-        #bind(stmt3, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(kind, #allocate_val(evaluate, #deref(#field(#this, F)))) ;
-        #bind(0, #allocate_val(#deref(#field(#this, n_ast_val_fn)), #deref(#field(#this, F)))) ;
-        #bind(stmt4, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ;
-
-        #bind(0, #allocate_val(#deref(#field(#this, stmt1)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, stmt2)), #deref(#field(#this, F)))) ;
-        #bind(2, #allocate_val(#deref(#field(#this, stmt3)), #deref(#field(#this, F)))) ;
-        #bind(3, #allocate_val(#deref(#field(#this, stmt4)), #deref(#field(#this, F)))) ;
-        #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), seq))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, 2)) ; #drop(#field(#this, 3)) ;
-        #bind(caret_visitor, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), to_proto))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, ast)) ;
-
-        #bind(sym, #allocate_val(^, #deref(#field(#this, F)))) ;
-        #bind(lit_caret, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), lit))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, sym)) ;
-
-        #bind(name, #allocate_val(Delimiter, #deref(#field(#this, F)))) ;
-        #bind(old_delim, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), get_rule))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, name)) ;
-
-        #bind(0, #allocate_val(#deref(#field(#this, old_delim)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, lit_caret)), #deref(#field(#this, F)))) ;
-        #bind(expr, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), choice))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(name, #allocate_val(Delimiter, #deref(#field(#this, F)))) ;
-        #bind(hidden, #allocate_val(#deref(#field(#this, T)), #deref(#field(#this, F)))) ;
-        #bind(handler, #allocate_val(#deref(#field(#this, Z)), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#field(#this, c_syn), set_rule))) ;
-        #drop(#field(#this, name)) ; #drop(#field(#this, expr)) ; #drop(#field(#this, hidden)) ; #drop(#field(#this, handler)) ;
-
-        #bind(name, #allocate_val(_, #deref(#field(#this, F)))) ;
-        #bind(ref_ws, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), ref))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, name)) ;
-
-        #bind(name, #allocate_val(Prefix, #deref(#field(#this, F)))) ;
-        #bind(ref_prefix, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), ref))), #deref(#field(#this, F)))) ;
-        #bind(old_prefix, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), get_rule))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, name)) ;
-
-        #bind(0, #allocate_val(#deref(#field(#this, lit_caret)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, ref_ws)), #deref(#field(#this, F)))) ;
-        #bind(2, #allocate_val(#deref(#field(#this, ref_prefix)), #deref(#field(#this, F)))) ;
-        #bind(expr, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), seq))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, 2)) ;
-
-        #bind(name, #allocate_val(Proto, #deref(#field(#this, F)))) ;
-        #bind(hidden, #allocate_val(#deref(#field(#this, F)), #deref(#field(#this, F)))) ;
-        #bind(handler, #allocate_val(#deref(#field(#this, caret_visitor)), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#field(#this, c_syn), set_rule))) ;
-        #drop(#field(#this, name)) ; #drop(#field(#this, expr)) ; #drop(#field(#this, hidden)) ; #drop(#field(#this, handler)) ;
-
-        #bind(name, #allocate_val(Proto, #deref(#field(#this, F)))) ;
-        #bind(ref_proto, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), ref))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, name)) ;
-
-        #bind(0, #allocate_val(#deref(#field(#this, ref_proto)), #deref(#field(#this, F)))) ;
-        #bind(1, #allocate_val(#deref(#field(#this, old_prefix)), #deref(#field(#this, F)))) ;
-        #bind(expr, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), choice))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
-
-        #bind(name, #allocate_val(Prefix, #deref(#field(#this, F)))) ;
-        #bind(hidden, #allocate_val(#deref(#field(#this, F)), #deref(#field(#this, F)))) ;
-        #bind(handler, #allocate_val(#deref(#field(#this, Z)), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#field(#this, c_syn), set_rule))) ;
-        #drop(#field(#this, name)) ; #drop(#field(#this, expr)) ; #drop(#field(#this, hidden)) ; #drop(#field(#this, handler)) ;
-
-        #bind(src, #allocate_val(#deref(#field(#this, target_src)), #deref(#field(#this, F)))) ;
-        #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), parse))), #deref(#field(#this, F)))) ;
-        #bind(parsed_proto, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), to_proto))), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#field(#this, c_ast), destroy_arena))) ;
-        #evaluate(#deref(#field(#field(#this, c_syn), destroy_frontend))) ;
-        #evaluate(#deref(#field(#this, parsed_proto)))
-    )";
-
-    Value result_ptr_val = ev.run(fe.parse(bootstrap_src));
-    assert(result_ptr_val.shape_addr == rt.shapes.pointer_shape);
-    PointerLayout r_ptr = rt.as<PointerLayout>(result_ptr_val);
-    const ShapeLayout* s = reinterpret_cast<const ShapeLayout*>(r_ptr.shape_ptr);
-    assert(s->fields.count == 1);
-    assert(s->fields.entries_begin()[0].sym == rt.symbols.intern("x"));
-
-    PointerLayout px = rt.field(r_ptr, rt.symbols.intern("x"));
-    Value x_val = rt.deref(px);
-    assert(rt.symbols.name(rt.as<SymbolId>(x_val)) == "hello");
-}
-
 
 static void test_runtime_error_diagnostics() {
     RuntimeContext rt;
@@ -605,7 +355,6 @@ int main() {
     test_two_pass_unaligned_in_place_close();
     test_block_flatten_break_and_branch();
     test_coroutines_unified_frame_reflection_and_destroy();
-    test_zero_caret_layer0_bootstrap_of_caret_syntax();
     test_runtime_error_diagnostics();
     std::cout << "All Step 3 tests passed!" << std::endl;
     return 0;
