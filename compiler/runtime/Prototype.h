@@ -10,13 +10,16 @@
 #include <variant>
 #include <vector>
 
-namespace reverSilly::Lang::Eval {
-class Evaluator;
-}
-
 namespace reverSilly::Lang::Runtime {
 
-using NativeFn = std::function<Value(Eval::Evaluator&)>;
+class RuntimeContext;
+
+struct EvalOutcome {
+    Value value{};
+    bool is_break = false;
+};
+
+using NativeFn = std::function<EvalOutcome(RuntimeContext&)>;
 
 using Ast::IntBinKind;
 using Ast::IntUnaryKind;
@@ -118,7 +121,7 @@ struct IntrinsicProto {
 
 // Pure-data closed sum type residing in PrototypeArena.
 // Exposed in Lang as an 8-byte opaque handle of shape `prototype_shape`.
-// All consumers (Phase 1 Evaluator, Phase 2 LLVM codegen, AST reifier) dispatch externally via std::visit.
+// All consumers (Evaluator, AOT runtime, LLVM codegen, AST reifier) dispatch externally via std::visit.
 struct PrototypeObject {
     std::variant<
         AstProto,
@@ -150,5 +153,9 @@ public:
     uint64_t create_intrinsic(IntrinsicSpec spec);
     const PrototypeObject* get(uint64_t addr) const;
 };
+
+// Shared intrinsic & synchronous prototype dispatch (used by Evaluator, AotBridge, and partial evaluators).
+Value eval_intrinsic(RuntimeContext& rt, const IntrinsicSpec& spec);
+EvalOutcome eval_sync_proto(RuntimeContext& rt, uint64_t proto_addr);
 
 } // namespace reverSilly::Lang::Runtime

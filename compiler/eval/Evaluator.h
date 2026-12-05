@@ -10,15 +10,7 @@
 
 namespace reverSilly::Lang::Eval {
 
-// Standalone AstValue <-> Runtime::Value stage boundary conversion.
-// reify_ast_value rejects stack/frame Pointers (allowing immutable ShapeArena Pointer(Shape)), Handle, NativeProto, and BoundFfiProto.
-Ast::AstValue reify_ast_value(const Runtime::RuntimeContext& rt, const Runtime::Value& val);
-Runtime::Value intern_ast_value(Runtime::RuntimeContext& rt, const Ast::AstValue& av);
-
-struct EvalOutcome {
-    Runtime::Value value{};
-    bool is_break = false;
-};
+using EvalOutcome = Runtime::EvalOutcome;
 
 struct EvalTask {
     struct promise_type {
@@ -129,11 +121,9 @@ public:
     };
     Runtime::Value eval_block_sync(
         uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr);
-    void mark_native_break() noexcept { pending_break_ = true; }
 
 private:
     std::exception_ptr child_exception_ = nullptr;
-    bool pending_break_ = false;
 
     struct ResumeAwaiter {
         Evaluator& ev;
@@ -152,7 +142,6 @@ private:
     CoroEntry run_child_coro(Runtime::Coroutine* self, uint64_t proto_addr);
     EvalTask eval_block_into(uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr);
     EvalTask eval_proto(uint64_t proto_addr);
-    Runtime::Value eval_intrinsic(const Runtime::IntrinsicSpec& spec);
     EvalTask eval_expr(const Ast::ExprPtr& expr);
     EvalTask eval_builtin(const Ast::BuiltinExpr& b);
 };
