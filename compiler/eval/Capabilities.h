@@ -49,8 +49,6 @@ struct StructView {
 StructView frame_view(Evaluator& ev, std::string_view ctx = "capabilities");
 Runtime::Value make_sym(Runtime::RuntimeContext& rt, std::string_view name);
 
-Runtime::Value read_field(Evaluator& ev, std::string_view name);
-std::vector<uint8_t> read_raw_bytes(Evaluator& ev, std::string_view name);
 std::vector<Runtime::Value> read_positional(Evaluator& ev);
 Runtime::Value build_struct(
     Runtime::RuntimeContext& rt,

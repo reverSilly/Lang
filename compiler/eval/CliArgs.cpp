@@ -20,4 +20,15 @@ void install_cli_args(Runtime::RuntimeContext& rt, const std::vector<std::string
     rt.reset(m);
 }
 
+void install_cli_args(Runtime::RuntimeContext& rt, int argc, const char* const* argv, int start_idx) {
+    std::vector<std::string_view> args;
+    if (argv && argc > start_idx) {
+        args.reserve(static_cast<size_t>(argc - start_idx));
+        for (int i = start_idx; i < argc; ++i) {
+            args.emplace_back(argv[i] ? argv[i] : "");
+        }
+    }
+    install_cli_args(rt, args);
+}
+
 } // namespace reverSilly::Lang::Eval

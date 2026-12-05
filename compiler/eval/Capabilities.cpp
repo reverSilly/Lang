@@ -75,7 +75,7 @@ uint64_t StructView::shape_addr(std::string_view name) const {
             rt.describe_shape(v.shape_addr) + ")");
     }
     auto sp = rt.as<Runtime::PointerLayout>(v);
-    if (sp.shape_ptr != rt.shapes.shape_meta || sp.addr == 0 || !rt.shapes.owns(sp.addr)) {
+    if (!rt.shapes.is_valid_shape_ptr(sp)) {
         throw std::runtime_error(
             std::string(ctx) + ": field '" + std::string(name) +
             "' must be a valid Pointer(Shape) in ShapeArena");
@@ -120,14 +120,6 @@ StructView frame_view(Evaluator& ev, std::string_view ctx) {
 
 Runtime::Value make_sym(Runtime::RuntimeContext& rt, std::string_view name) {
     return rt.make_symbol(rt.symbols.intern(name));
-}
-
-Runtime::Value read_field(Evaluator& ev, std::string_view name) {
-    return frame_view(ev, "capability").value(name);
-}
-
-std::vector<uint8_t> read_raw_bytes(Evaluator& ev, std::string_view name) {
-    return frame_view(ev, "capabilities").raw_bytes(name);
 }
 
 std::vector<Runtime::Value> read_positional(Evaluator& ev) {
@@ -188,43 +180,38 @@ void mount_capabilities(
 
 } // namespace
 
-void install_runtime_capabilities(Runtime::RuntimeContext& rt) {
+namespace {
+std::vector<std::pair<std::string_view, Runtime::Value>> tier1_modules(Runtime::RuntimeContext& rt) {
     using namespace CapabilitiesDetail;
-    mount_capabilities(rt, {
+    return {
         {"constants", build_constants_module(rt)},
         {"field_map", build_field_map_module(rt)},
         {"shapes", build_shapes_module(rt)},
         {"symbols", build_symbols_module(rt)},
         {"intrinsics", build_intrinsics_module(rt)},
-    });
+    };
+}
+} // namespace
+
+void install_runtime_capabilities(Runtime::RuntimeContext& rt) {
+    mount_capabilities(rt, tier1_modules(rt));
 }
 
 void install_runtime_with_ffi(Runtime::RuntimeContext& rt) {
-    using namespace CapabilitiesDetail;
-    mount_capabilities(rt, {
-        {"constants", build_constants_module(rt)},
-        {"field_map", build_field_map_module(rt)},
-        {"shapes", build_shapes_module(rt)},
-        {"symbols", build_symbols_module(rt)},
-        {"intrinsics", build_intrinsics_module(rt)},
-        {"ffi", build_ffi_module(rt)},
-    });
+    auto mods = tier1_modules(rt);
+    mods.emplace_back("ffi", CapabilitiesDetail::build_ffi_module(rt));
+    mount_capabilities(rt, mods);
 }
 
 void install_all_capabilities(Runtime::RuntimeContext& rt) {
     using namespace CapabilitiesDetail;
-    mount_capabilities(rt, {
-        {"constants", build_constants_module(rt)},
-        {"field_map", build_field_map_module(rt)},
-        {"shapes", build_shapes_module(rt)},
-        {"symbols", build_symbols_module(rt)},
-        {"intrinsics", build_intrinsics_module(rt)},
-        {"ffi", build_ffi_module(rt)},
-        {"ast", build_ast_module(rt)},
-        {"syntax", build_syntax_module(rt)},
-        {"backends", build_backends_module(rt)},
-        {"io", build_io_module(rt)},
-    });
+    auto mods = tier1_modules(rt);
+    mods.emplace_back("ffi", build_ffi_module(rt));
+    mods.emplace_back("ast", build_ast_module(rt));
+    mods.emplace_back("syntax", build_syntax_module(rt));
+    mods.emplace_back("backends", build_backends_module(rt));
+    mods.emplace_back("io", build_io_module(rt));
+    mount_capabilities(rt, mods);
 }
 
 } // namespace reverSilly::Lang::Eval

@@ -32,13 +32,7 @@ PegExprPtr zero_or_more(PegExprPtr body) {
 PegExprPtr one_or_more(PegExprPtr body) {
     return std::make_shared<PegExpr>(RepeatExpr{std::move(body), 1, std::numeric_limits<size_t>::max()});
 }
-PegExprPtr and_pred(PegExprPtr body) { return std::make_shared<PegExpr>(LookaheadExpr{std::move(body), true}); }
 PegExprPtr not_pred(PegExprPtr body) { return std::make_shared<PegExpr>(LookaheadExpr{std::move(body), false}); }
-PegExprPtr filter(
-    PegExprPtr body,
-    std::function<bool(std::string_view, const std::vector<SyntaxNodePtr>&)> pred) {
-    return std::make_shared<PegExpr>(FilterExpr{std::move(body), std::move(pred)});
-}
 
 RuleId Grammar::ensure_rule(std::string_view name) {
     std::string key(name);
@@ -79,38 +73,24 @@ PegExprPtr Grammar::ref(RuleId id) const {
     return std::make_shared<PegExpr>(RefExpr{id});
 }
 
-void Grammar::prepend_choice(std::string_view name, PegExprPtr alt) {
+void Grammar::add_choice(std::string_view name, PegExprPtr alt, bool prepend) {
     RuleId id = ensure_rule(name);
     Rule& r = rules_[id];
     if (!r.expr || std::holds_alternative<FailExpr>(r.expr->node)) {
         r.expr = std::move(alt);
         return;
     }
+    std::vector<PegExprPtr> next;
     if (auto* ch_expr = std::get_if<ChoiceExpr>(&r.expr->node)) {
-        std::vector<PegExprPtr> next;
         next.reserve(ch_expr->alts.size() + 1);
-        next.push_back(std::move(alt));
+        if (prepend) next.push_back(std::move(alt));
         next.insert(next.end(), ch_expr->alts.begin(), ch_expr->alts.end());
-        r.expr = choice(std::move(next));
+        if (!prepend) next.push_back(std::move(alt));
     } else {
-        r.expr = choice({std::move(alt), r.expr});
+        next = prepend ? std::vector<PegExprPtr>{std::move(alt), r.expr}
+                       : std::vector<PegExprPtr>{r.expr, std::move(alt)};
     }
-}
-
-void Grammar::append_choice(std::string_view name, PegExprPtr alt) {
-    RuleId id = ensure_rule(name);
-    Rule& r = rules_[id];
-    if (!r.expr || std::holds_alternative<FailExpr>(r.expr->node)) {
-        r.expr = std::move(alt);
-        return;
-    }
-    if (auto* ch_expr = std::get_if<ChoiceExpr>(&r.expr->node)) {
-        std::vector<PegExprPtr> next = ch_expr->alts;
-        next.push_back(std::move(alt));
-        r.expr = choice(std::move(next));
-    } else {
-        r.expr = choice({r.expr, std::move(alt)});
-    }
+    r.expr = choice(std::move(next));
 }
 
 std::optional<RuleId> Grammar::find_rule(std::string_view name) const {
@@ -320,13 +300,6 @@ PackratParser::ParseResult PackratParser::eval_expr(const PegExpr& expr, size_t 
                 --lookahead_depth_;
                 bool ok = e.positive ? r.ok : !r.ok;
                 return ParseResult{ok, pos, {}};
-            } else if constexpr (std::is_same_v<T, FilterExpr>) {
-                ParseResult r = eval_expr(*e.body, pos);
-                if (!r.ok) return r;
-                if (!e.pred(input_.substr(pos, r.next_pos - pos), r.nodes)) {
-                    return ParseResult{false, pos, {}};
-                }
-                return r;
             }
         },
         expr.node);
