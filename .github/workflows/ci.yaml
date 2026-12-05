@@ -79,12 +79,13 @@ jobs:
       - name: Run C++ unit tests and Layer 1 regression suite
         run: ctest --test-dir build --output-on-failure
 
-      - name: Run LLVM AOT end-to-end tests (test_literals & test_pack_exe)
+      - name: Run LLVM AOT end-to-end tests (Layer 1 & test_pack_exe)
         run: |
-          ./build/lang lib/std/start.lang lib/std/build_llvm.lang tests/layer1/test_literals.lang ./build/test_literals.o
-          g++-14 ./build/test_literals.o ./build/liblang_aot_entry.a ./build/liblang_runtime.a -lffi -ldl -o ./build/test_literals_aot
-          ./build/test_literals_aot
-
+          for t in test_literals test_ops test_blocks_and_bindings test_functions test_tuples test_raii_mem; do
+            ./build/lang lib/std/start.lang lib/std/build_llvm.lang "tests/layer1/${t}.lang" "./build/${t}.o"
+            g++-14 "./build/${t}.o" ./build/liblang_aot_entry.a ./build/liblang_runtime.a -lffi -ldl -o "./build/${t}_aot"
+            "./build/${t}_aot"
+          done
           ./build/lang lib/std/start.lang lib/std/build_llvm.lang tests/test_pack_exe.lang ./build/test_pack_exe.o
           g++-14 ./build/test_pack_exe.o ./build/liblang_aot_entry.a ./build/liblang_runtime.a -lffi -ldl -o ./build/test_pack_exe_aot
           set +e
