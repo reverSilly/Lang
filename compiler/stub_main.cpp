@@ -1,6 +1,6 @@
 #include "ast/AstCodec.h"
 #include "ast/PackFormat.h"
-#include "eval/CliArgs.h"
+#include "runtime/CliArgs.h"
 #include "eval/Evaluator.h"
 #include "runtime/Profiler.h"
 #include "runtime/Runtime.h"
@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
 
         reverSilly::Lang::Runtime::RuntimeContext rt(
             static_cast<size_t>(img.frame_bytes), static_cast<size_t>(img.scratch_bytes));
-        reverSilly::Lang::Eval::install_cli_args(rt, argc, argv, 0);
+        reverSilly::Lang::Runtime::install_cli_args(rt, argc, argv, 0);
         reverSilly::Lang::Eval::Evaluator ev(rt);
         const reverSilly::Lang::Runtime::Value res = ev.run(img.ast);
         return rt.extract_exit_code(res);
