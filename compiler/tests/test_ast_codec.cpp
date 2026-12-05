@@ -1,4 +1,6 @@
 #include "../ast/AstCodec.h"
+#include "TestHelpers.h"
+#include <tuple>
 
 #include <cassert>
 #include <cstdint>
@@ -12,127 +14,64 @@ using namespace reverSilly::Lang::Ast;
 
 namespace {
 
+using reverSilly::Lang::TestHelpers::expect_throws;
+
+template <class... Ts> struct overloaded : Ts... { using Ts::operator()...; };
+
 bool eq_shape(const AstShape& a, const AstShape& b);
 bool eq_value(const AstValue& a, const AstValue& b);
 bool eq_expr(const ExprPtr& a, const ExprPtr& b);
 
-bool eq_shape(const AstShape& a, const AstShape& b) {
-    if (a.size != b.size || a.align != b.align || a.fields.size() != b.fields.size()) return false;
-    for (size_t i = 0; i < a.fields.size(); ++i) {
-        if (a.fields[i].name != b.fields[i].name) return false;
-        if (a.fields[i].offset != b.fields[i].offset) return false;
-        if (a.fields[i].mutability != b.fields[i].mutability) return false;
-        if (!eq_shape(a.fields[i].shape, b.fields[i].shape)) return false;
-    }
+template <class T, class Pred>
+bool eq_vec(const std::vector<T>& a, const std::vector<T>& b, Pred pred) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (!pred(a[i], b[i])) return false;
     return true;
+}
+
+bool eq_shape(const AstShape& a, const AstShape& b) {
+    return a.size == b.size && a.align == b.align &&
+           eq_vec(a.fields, b.fields, [](const AstField& x, const AstField& y) {
+               return std::tie(x.name, x.offset, x.mutability) == std::tie(y.name, y.offset, y.mutability) &&
+                      eq_shape(x.shape, y.shape);
+           });
 }
 
 bool eq_intrinsic(const AstIntrinsicSpec& a, const AstIntrinsicSpec& b) {
     if (a.index() != b.index()) return false;
-    if (auto* x = std::get_if<AstIntBinOp>(&a)) {
-        const auto& y = std::get<AstIntBinOp>(b);
-        return x->op == y.op && x->width == y.width && x->lhs == y.lhs && x->rhs == y.rhs;
-    }
-    if (auto* x = std::get_if<AstIntUnaryOp>(&a)) {
-        const auto& y = std::get<AstIntUnaryOp>(b);
-        return x->op == y.op && x->width == y.width && x->src == y.src;
-    }
-    if (auto* x = std::get_if<AstFloatBinOp>(&a)) {
-        const auto& y = std::get<AstFloatBinOp>(b);
-        return x->op == y.op && x->width == y.width && x->lhs == y.lhs && x->rhs == y.rhs;
-    }
-    if (auto* x = std::get_if<AstCastOp>(&a)) {
-        const auto& y = std::get<AstCastOp>(b);
-        return x->op == y.op && x->from_width == y.from_width && x->to_width == y.to_width && x->src == y.src;
-    }
-    if (auto* x = std::get_if<AstCmpOp>(&a)) {
-        const auto& y = std::get<AstCmpOp>(b);
-        return x->op == y.op && x->width == y.width && x->lhs == y.lhs && x->rhs == y.rhs;
-    }
-    if (auto* x = std::get_if<AstRuntimeOp>(&a)) {
-        return x->op == std::get<AstRuntimeOp>(b).op;
-    }
-    return false;
+    return std::visit(overloaded{
+        [&](const AstIntBinOp& x) { auto& y = std::get<AstIntBinOp>(b); return std::tie(x.op, x.width, x.lhs, x.rhs) == std::tie(y.op, y.width, y.lhs, y.rhs); },
+        [&](const AstIntUnaryOp& x) { auto& y = std::get<AstIntUnaryOp>(b); return std::tie(x.op, x.width, x.src) == std::tie(y.op, y.width, y.src); },
+        [&](const AstFloatBinOp& x) { auto& y = std::get<AstFloatBinOp>(b); return std::tie(x.op, x.width, x.lhs, x.rhs) == std::tie(y.op, y.width, y.lhs, y.rhs); },
+        [&](const AstCastOp& x) { auto& y = std::get<AstCastOp>(b); return std::tie(x.op, x.from_width, x.to_width, x.src) == std::tie(y.op, y.from_width, y.to_width, y.src); },
+        [&](const AstCmpOp& x) { auto& y = std::get<AstCmpOp>(b); return std::tie(x.op, x.width, x.lhs, x.rhs) == std::tie(y.op, y.width, y.lhs, y.rhs); },
+        [&](const AstRuntimeOp& x) { return x.op == std::get<AstRuntimeOp>(b).op; },
+    }, a);
 }
 
 bool eq_value(const AstValue& a, const AstValue& b) {
     if (a.data.index() != b.data.index()) return false;
-    if (auto* x = std::get_if<RawBytes>(&a.data)) {
-        const auto& y = std::get<RawBytes>(b.data);
-        return x->align == y.align && x->bytes == y.bytes;
-    }
-    if (auto* x = std::get_if<SymbolVal>(&a.data)) {
-        return x->name == std::get<SymbolVal>(b.data).name;
-    }
-    if (auto* x = std::get_if<ShapeVal>(&a.data)) {
-        return eq_shape(x->shape, std::get<ShapeVal>(b.data).shape);
-    }
-    if (auto* x = std::get_if<AstProtoVal>(&a.data)) {
-        return eq_expr(x->ast, std::get<AstProtoVal>(b.data).ast);
-    }
-    if (auto* x = std::get_if<IntrinsicVal>(&a.data)) {
-        return eq_intrinsic(x->spec, std::get<IntrinsicVal>(b.data).spec);
-    }
-    if (auto* x = std::get_if<FfiExternVal>(&a.data)) {
-        const auto& y = std::get<FfiExternVal>(b.data);
-        return x->lib_name == y.lib_name && x->symbol_name == y.symbol_name
-            && eq_shape(x->args, y.args) && eq_shape(x->ret, y.ret) && x->cc == y.cc;
-    }
-    if (auto* x = std::get_if<FfiBindPtrVal>(&a.data)) {
-        const auto& y = std::get<FfiBindPtrVal>(b.data);
-        return x->fn_slot == y.fn_slot && eq_shape(x->args, y.args) && eq_shape(x->ret, y.ret) && x->cc == y.cc;
-    }
-    if (auto* x = std::get_if<StructVal>(&a.data)) {
-        const auto& y = std::get<StructVal>(b.data);
-        if (x->size != y.size || x->align != y.align || x->fields.size() != y.fields.size()) return false;
-        for (size_t i = 0; i < x->fields.size(); ++i) {
-            if (x->fields[i].name != y.fields[i].name) return false;
-            if (x->fields[i].offset != y.fields[i].offset) return false;
-            if (x->fields[i].mutability != y.fields[i].mutability) return false;
-            if (!eq_value(x->fields[i].value, y.fields[i].value)) return false;
-        }
-        return true;
-    }
-    return false;
+    return std::visit(overloaded{
+        [&](const RawBytes& x) { auto& y = std::get<RawBytes>(b.data); return x.align == y.align && x.bytes == y.bytes; },
+        [&](const SymbolVal& x) { return x.name == std::get<SymbolVal>(b.data).name; },
+        [&](const ShapeVal& x) { return eq_shape(x.shape, std::get<ShapeVal>(b.data).shape); },
+        [&](const AstProtoVal& x) { return eq_expr(x.ast, std::get<AstProtoVal>(b.data).ast); },
+        [&](const IntrinsicVal& x) { return eq_intrinsic(x.spec, std::get<IntrinsicVal>(b.data).spec); },
+        [&](const FfiExternVal& x) { auto& y = std::get<FfiExternVal>(b.data); return std::tie(x.lib_name, x.symbol_name, x.cc) == std::tie(y.lib_name, y.symbol_name, y.cc) && eq_shape(x.args, y.args) && eq_shape(x.ret, y.ret); },
+        [&](const FfiBindPtrVal& x) { auto& y = std::get<FfiBindPtrVal>(b.data); return std::tie(x.fn_slot, x.cc) == std::tie(y.fn_slot, y.cc) && eq_shape(x.args, y.args) && eq_shape(x.ret, y.ret); },
+        [&](const StructVal& x) { auto& y = std::get<StructVal>(b.data); return x.size == y.size && x.align == y.align && eq_vec(x.fields, y.fields, [](const AstStructField& f1, const AstStructField& f2) { return std::tie(f1.name, f1.offset, f1.mutability) == std::tie(f2.name, f2.offset, f2.mutability) && eq_value(f1.value, f2.value); }); },
+    }, a.data);
 }
 
 bool eq_expr(const ExprPtr& a, const ExprPtr& b) {
     if (!a || !b) return !a && !b;
     if (a->node.index() != b->node.index()) return false;
-    if (auto* x = std::get_if<BuiltinExpr>(&a->node)) {
-        const auto& y = std::get<BuiltinExpr>(b->node);
-        if (x->kind != y.kind || x->args.size() != y.args.size()) return false;
-        for (size_t i = 0; i < x->args.size(); ++i) {
-            if (!eq_expr(x->args[i], y.args[i])) return false;
-        }
-        return true;
-    }
-    if (auto* x = std::get_if<SequenceExpr>(&a->node)) {
-        const auto& y = std::get<SequenceExpr>(b->node);
-        if (x->items.size() != y.items.size()) return false;
-        for (size_t i = 0; i < x->items.size(); ++i) {
-            if (!eq_expr(x->items[i], y.items[i])) return false;
-        }
-        return true;
-    }
-    if (auto* x = std::get_if<ValueExpr>(&a->node)) {
-        return eq_value(x->value, std::get<ValueExpr>(b->node).value);
-    }
-    return false;
-}
-
-template <typename Fn>
-void expect_throws(Fn&& fn, const char* label) {
-    bool threw = false;
-    try {
-        fn();
-    } catch (const std::runtime_error&) {
-        threw = true;
-    }
-    if (!threw) {
-        std::cerr << "FAIL: expected std::runtime_error for " << label << "\n";
-        std::abort();
-    }
+    return std::visit(overloaded{
+        [&](const BuiltinExpr& x) { auto& y = std::get<BuiltinExpr>(b->node); return x.kind == y.kind && eq_vec(x.args, y.args, eq_expr); },
+        [&](const SequenceExpr& x) { return eq_vec(x.items, std::get<SequenceExpr>(b->node).items, eq_expr); },
+        [&](const ValueExpr& x) { return eq_value(x.value, std::get<ValueExpr>(b->node).value); },
+    }, a->node);
 }
 
 void test_all_variants_roundtrip() {
