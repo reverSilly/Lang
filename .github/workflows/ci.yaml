@@ -106,5 +106,4 @@ jobs:
         run: python3 scripts/check_arch.py
 
       - name: Check C++ copy-paste duplication (jscpd)
-        continue-on-error: true # 确认存量零重复后可删掉此行转为强门禁
         run: npx --yes jscpd@4 --config .jscpd.json
