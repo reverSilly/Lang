@@ -1,4 +1,5 @@
 #include "AstPrinter.h"
+#include "../utility/Overloaded.h"
 
 #include <cctype>
 #include <cstdio>
@@ -6,17 +7,14 @@
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace reverSilly::Lang::Ast {
 
 namespace {
-
-template <class... Ts>
-struct Overloaded : Ts... { using Ts::operator()...; };
 
 template <typename E, size_t N>
 const char* enum_name(E v, const char* const (&tbl)[N]) {
@@ -126,26 +124,20 @@ std::string fmt_shape(const AstShape& s) {
 }
 
 std::string fmt_intrinsic(const AstIntrinsicSpec& spec) {
-    return "intrinsic " + std::visit(Overloaded{
-        [](const AstIntBinOp& o) {
-            return std::string(enum_name(o.op, kIntBin)) + "(w=" + std::to_string(o.width) +
-                   ", lhs=" + fmt_ident(o.lhs) + ", rhs=" + fmt_ident(o.rhs) + ")";
-        },
+    auto fmt_bin = [](const char* nm, uint8_t w, std::string_view lhs, std::string_view rhs) {
+        return std::string(nm) + "(w=" + std::to_string(w) + ", lhs=" + fmt_ident(lhs) + ", rhs=" + fmt_ident(rhs) + ")";
+    };
+    return "intrinsic " + std::visit(Utility::Overloaded{
+        [&](const AstIntBinOp& o)   { return fmt_bin(enum_name(o.op, kIntBin), o.width, o.lhs, o.rhs); },
+        [&](const AstFloatBinOp& o) { return fmt_bin(enum_name(o.op, kFloatBin), o.width, o.lhs, o.rhs); },
+        [&](const AstCmpOp& o)      { return fmt_bin(enum_name(o.op, kCmp), o.width, o.lhs, o.rhs); },
         [](const AstIntUnaryOp& o) {
             return std::string(enum_name(o.op, kIntUnary)) + "(w=" + std::to_string(o.width) +
                    ", src=" + fmt_ident(o.src) + ")";
         },
-        [](const AstFloatBinOp& o) {
-            return std::string(enum_name(o.op, kFloatBin)) + "(w=" + std::to_string(o.width) +
-                   ", lhs=" + fmt_ident(o.lhs) + ", rhs=" + fmt_ident(o.rhs) + ")";
-        },
         [](const AstCastOp& o) {
             return std::string(enum_name(o.op, kCast)) + "(from=" + std::to_string(o.from_width) +
                    ", to=" + std::to_string(o.to_width) + ", src=" + fmt_ident(o.src) + ")";
-        },
-        [](const AstCmpOp& o) {
-            return std::string(enum_name(o.op, kCmp)) + "(w=" + std::to_string(o.width) +
-                   ", lhs=" + fmt_ident(o.lhs) + ", rhs=" + fmt_ident(o.rhs) + ")";
         },
         [](const AstRuntimeOp& o) { return std::string(enum_name(o.op, kRtIntr)); },
     }, spec);
@@ -212,8 +204,8 @@ private:
 
     void count_expr(const ExprPtr& e) {
         if (!e) return;
-        if (auto eid = idx_->expr_id(e.get())) unique_exprs_.emplace(*eid, true);
-        std::visit(Overloaded{
+        if (auto eid = idx_->expr_id(e.get())) unique_exprs_.insert(*eid);
+        std::visit(Utility::Overloaded{
             [&](const ValueExpr& n) { count_value(n.value); },
             [&](const BuiltinExpr& n) { for (const auto& a : n.args) count_expr(a); },
             [&](const SequenceExpr& n) { for (const auto& x : n.items) count_expr(x); },
@@ -233,7 +225,7 @@ private:
     }
 
     void write_value_body(std::ostringstream& out, const AstValue& av, int indent) {
-        std::visit(Overloaded{
+        std::visit(Utility::Overloaded{
             [&](const RawBytes& v) { out << fmt_raw(v); },
             [&](const SymbolVal& v) { out << "sym(" << fmt_ident(v.name) << ')'; },
             [&](const ShapeVal& v) { out << fmt_shape(v.shape); },
@@ -280,7 +272,7 @@ private:
 
     void write_expr(std::ostringstream& out, const ExprPtr& e, int indent, bool in_arg) {
         if (!e) { if (!in_arg) pad(out, indent); out << "<null>"; return; }
-        std::visit(Overloaded{
+        std::visit(Utility::Overloaded{
             [&](const ValueExpr& n) { if (!in_arg) pad(out, indent); write_value_ref(out, n.value, indent); },
             [&](const BuiltinExpr& n) {
                 if (!in_arg) pad(out, indent);
@@ -334,7 +326,7 @@ private:
 
     const AstPrintOptions& opts_;
     const AstIndex* idx_ = nullptr;
-    std::unordered_map<int32_t, bool> unique_exprs_;
+    std::unordered_set<int32_t> unique_exprs_;
     std::vector<uint32_t> val_refs_;
     std::vector<int32_t> val_order_;
     std::unordered_map<int32_t, uint32_t> pool_id_;

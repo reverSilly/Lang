@@ -1,5 +1,6 @@
 #include "AstInline.h"
 
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -87,17 +88,6 @@ private:
         return &ap->ast;
     }
 
-    // Rewrite StructVal fields in CoW mode (sharing unchanged AstProtoVal environments).
-    bool rewrite_struct_val_cow(StructVal& sv) {
-        bool changed = false;
-        for (AstStructField& field : sv.fields) {
-            if (rewrite_value_cow(field.value)) {
-                changed = true;
-            }
-        }
-        return changed;
-    }
-
     bool rewrite_value_cow(AstValue& av) {
         if (auto* ap = std::get_if<AstProtoVal>(&av.data)) {
             if (!ap->ast) return false;
@@ -109,9 +99,36 @@ private:
             return false;
         }
         if (auto* sv = std::get_if<StructVal>(&av.data)) {
-            return rewrite_struct_val_cow(*sv);
+            bool changed = false;
+            for (AstStructField& field : sv->fields) {
+                changed |= rewrite_value_cow(field.value);
+            }
+            return changed;
         }
         return false;
+    }
+
+    std::optional<std::vector<ExprPtr>> map_exprs_cow(const std::vector<ExprPtr>& in) {
+        bool changed = false;
+        std::vector<ExprPtr> out;
+        out.reserve(in.size());
+        for (const auto& item : in) {
+            ExprPtr next = rewrite_cow(item);
+            if (next.get() != item.get()) changed = true;
+            out.push_back(std::move(next));
+        }
+        return changed ? std::optional(std::move(out)) : std::nullopt;
+    }
+
+    std::vector<ExprPtr> map_exprs_clone(
+        const std::vector<ExprPtr>& in, size_t depth,
+        std::unordered_map<const Expr*, ExprPtr>& clone_map) {
+        std::vector<ExprPtr> out;
+        out.reserve(in.size());
+        for (const auto& item : in) {
+            out.push_back(instantiate_cloned(item, depth, clone_map));
+        }
+        return out;
     }
 
     // Try to inline `#evaluate(AstProtoVal(body))` at `depth`. Returns nullptr if skipped.
@@ -156,28 +173,12 @@ private:
                     return inlined;
                 }
             }
-            bool changed = false;
-            std::vector<ExprPtr> new_args;
-            new_args.reserve(b->args.size());
-            for (const auto& arg : b->args) {
-                ExprPtr next = rewrite_cow(arg);
-                if (next.get() != arg.get()) changed = true;
-                new_args.push_back(std::move(next));
-            }
-            if (changed) {
-                result = Ast::make_expr<BuiltinExpr>(b->kind, std::move(new_args));
+            if (auto new_args = map_exprs_cow(b->args)) {
+                result = Ast::make_expr<BuiltinExpr>(b->kind, std::move(*new_args));
             }
         } else if (const auto* s = std::get_if<SequenceExpr>(&expr->node)) {
-            bool changed = false;
-            std::vector<ExprPtr> new_items;
-            new_items.reserve(s->items.size());
-            for (const auto& item : s->items) {
-                ExprPtr next = rewrite_cow(item);
-                if (next.get() != item.get()) changed = true;
-                new_items.push_back(std::move(next));
-            }
-            if (changed) {
-                result = Ast::make_expr<SequenceExpr>(std::move(new_items));
+            if (auto new_items = map_exprs_cow(s->items)) {
+                result = Ast::make_expr<SequenceExpr>(std::move(*new_items));
             }
         } else if (const auto* v = std::get_if<ValueExpr>(&expr->node)) {
             if (std::holds_alternative<AstProtoVal>(v->value.data) ||
@@ -221,19 +222,9 @@ private:
                 clone_map.emplace(expr.get(), cloned);
                 return cloned;
             }
-            std::vector<ExprPtr> new_args;
-            new_args.reserve(b->args.size());
-            for (const auto& arg : b->args) {
-                new_args.push_back(instantiate_cloned(arg, depth, clone_map));
-            }
-            cloned = Ast::make_expr<BuiltinExpr>(b->kind, std::move(new_args));
+            cloned = Ast::make_expr<BuiltinExpr>(b->kind, map_exprs_clone(b->args, depth, clone_map));
         } else if (const auto* s = std::get_if<SequenceExpr>(&expr->node)) {
-            std::vector<ExprPtr> new_items;
-            new_items.reserve(s->items.size());
-            for (const auto& item : s->items) {
-                new_items.push_back(instantiate_cloned(item, depth, clone_map));
-            }
-            cloned = Ast::make_expr<SequenceExpr>(std::move(new_items));
+            cloned = Ast::make_expr<SequenceExpr>(map_exprs_clone(s->items, depth, clone_map));
         } else if (const auto* v = std::get_if<ValueExpr>(&expr->node)) {
             if (const auto* ap = std::get_if<AstProtoVal>(&v->value.data)) {
                 // Clone direct AstProtoVal bodies (e.g. #block/#branch inside an inlined

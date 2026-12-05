@@ -17,6 +17,10 @@ namespace reverSilly::Lang::Ast {
 
 // 1-based canonical IDs for Core built-in shapes, mirrored in compiler/runtime/Shape.cpp
 // (ShapeArena::bootstrap) and compiler/analysis/static_analysis.dl.
+inline uint64_t align_up(uint64_t v, uint64_t a) noexcept {
+    return (a <= 1) ? v : ((v + a - 1) & ~(a - 1));
+}
+
 enum BuiltinShapeId : int32_t {
     SH_UNIT      = 1,
     SH_RAW1      = 2,
@@ -61,11 +65,6 @@ public:
     const std::vector<AstShape>& all() const noexcept { return shapes_; }
 
 private:
-    static uint64_t align_up(uint64_t v, uint64_t a) noexcept {
-        if (a <= 1) return v;
-        return (v + a - 1) & ~(a - 1);
-    }
-
     static AstShape make_struct_auto(
         std::initializer_list<std::tuple<const char*, AstShape, uint8_t>> specs) {
         AstShape out;
@@ -163,30 +162,26 @@ private:
 
 // Canonical collision-free key for AstIntrinsicSpec, shared by StaticAnalysis and LlvmBackend.
 inline std::string intrinsic_spec_key(const AstIntrinsicSpec& spec) {
+    auto bin_key = [](const char* tag, auto op_enum, uint8_t width, std::string_view lhs, std::string_view rhs) {
+        return std::string(tag) + ":" + std::to_string(static_cast<uint8_t>(op_enum)) + ":" +
+               std::to_string(width) + ":" + std::to_string(Utility::hash_symbol(lhs)) + ":" +
+               std::to_string(Utility::hash_symbol(rhs));
+    };
     return std::visit(
         Utility::Overloaded{
-            [&](const AstIntBinOp& op) -> std::string {
-                return "IB:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":" +
-                       std::to_string(Utility::hash_symbol(op.lhs)) + ":" + std::to_string(Utility::hash_symbol(op.rhs));
-            },
-            [&](const AstIntUnaryOp& op) -> std::string {
+            [&](const AstIntBinOp& op)   { return bin_key("IB", op.op, op.width, op.lhs, op.rhs); },
+            [&](const AstFloatBinOp& op) { return bin_key("FB", op.op, op.width, op.lhs, op.rhs); },
+            [&](const AstCmpOp& op)      { return bin_key("CM", op.op, op.width, op.lhs, op.rhs); },
+            [&](const AstIntUnaryOp& op) {
                 return "IU:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":" +
                        std::to_string(Utility::hash_symbol(op.src));
             },
-            [&](const AstFloatBinOp& op) -> std::string {
-                return "FB:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":" +
-                       std::to_string(Utility::hash_symbol(op.lhs)) + ":" + std::to_string(Utility::hash_symbol(op.rhs));
-            },
-            [&](const AstCastOp& op) -> std::string {
+            [&](const AstCastOp& op) {
                 return "CA:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" +
                        std::to_string(op.from_width) + ":" + std::to_string(op.to_width) + ":" +
                        std::to_string(Utility::hash_symbol(op.src));
             },
-            [&](const AstCmpOp& op) -> std::string {
-                return "CM:" + std::to_string(static_cast<uint8_t>(op.op)) + ":" + std::to_string(op.width) + ":" +
-                       std::to_string(Utility::hash_symbol(op.lhs)) + ":" + std::to_string(Utility::hash_symbol(op.rhs));
-            },
-            [&](const AstRuntimeOp& op) -> std::string {
+            [&](const AstRuntimeOp& op) {
                 return "RT:" + std::to_string(static_cast<uint8_t>(op.op));
             },
         },
