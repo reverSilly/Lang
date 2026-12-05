@@ -141,7 +141,15 @@ uint8_t lang_bc_bytes_at(const uint8_t* data, uint64_t len, uint64_t idx) {
     return data[idx];
 }
 
-void lang_bc_shape_field_of(const void* base_ptr, uint64_t sym, void* out_ptr) {
+uint8_t lang_bc_bytes_at_val(uint64_t shape_addr, const uint8_t* data, uint64_t idx) {
+    const auto* sl = reinterpret_cast<const ShapeLayout*>(shape_addr);
+    if (!sl || !sl->is_leaf()) {
+        pure_trap("intrinsics.bytes_at: field 'bytes' must be a RawBytes leaf value");
+    }
+    return lang_bc_bytes_at(data, sl->size, idx);
+}
+
+void lang_bc_field(const void* base_ptr, uint64_t sym, void* out_ptr) {
     *static_cast<PointerLayout*>(out_ptr) =
         shape_field_of(*static_cast<const PointerLayout*>(base_ptr), sym);
 }

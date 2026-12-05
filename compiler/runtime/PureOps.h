@@ -100,7 +100,8 @@ void lang_bc_field_map_get(const void* fm, uint64_t sym, void* out_ptr);
 void lang_bc_field_map_at(const void* fm, uint64_t idx, void* out_entry);
 void lang_bc_field_map_ptr_shape(const void* ptr, uint64_t shape_meta_addr, void* out_ptr);
 uint8_t lang_bc_bytes_at(const uint8_t* data, uint64_t len, uint64_t idx);
-void lang_bc_shape_field_of(const void* base_ptr, uint64_t sym, void* out_ptr);
+uint8_t lang_bc_bytes_at_val(uint64_t shape_addr, const uint8_t* data, uint64_t idx);
+void lang_bc_field(const void* base_ptr, uint64_t sym, void* out_ptr);
 void lang_bc_make_shape_ptr(uint64_t shape_addr, uint64_t shape_meta_addr, void* out_ptr);
 
 } // extern "C"

@@ -254,10 +254,6 @@ uint64_t lang_rt_symbol_intern_bytes(LangRtCtx* ctx, Value bytes_val) {
     return aot_try([&] { return ctx->rt.symbol_intern_bytes(bytes_val); });
 }
 
-uint8_t lang_rt_bytes_at(LangRtCtx* ctx, Value bytes_val, uint64_t idx) {
-    return aot_try([&] { return ctx->rt.bytes_at(bytes_val, idx); });
-}
-
 Value lang_rt_bytes_slice(LangRtCtx* ctx, Value bytes_val, uint64_t start, uint64_t len) {
     return aot_try([&] { return ctx->rt.bytes_slice(bytes_val, start, len); });
 }
@@ -277,12 +273,6 @@ Value lang_rt_caller(LangRtCtx* ctx) {
 
 Value lang_rt_in(LangRtCtx* ctx) {
     return ctx->rt.make_pointer(ctx->rt.active_coro->in_pointer());
-}
-
-Value lang_rt_field(LangRtCtx* ctx, Value ptr_val, Value sym_val) {
-    const auto p = unbox<PointerLayout>(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#field: arg 0 must be a Pointer");
-    const auto s = unbox<SymbolId>(ctx, sym_val, ctx->rt.shapes.symbol_shape, "#field: arg 1 must be a Symbol");
-    return ctx->rt.make_pointer(ctx->rt.field(p, s));
 }
 
 Value lang_rt_alloc(LangRtCtx* ctx, Value shape_ptr_val, uint8_t is_mut) {

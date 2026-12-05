@@ -248,9 +248,10 @@ LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
                                 {raw->first, llvm::ConstantInt::get(i64_ty_, raw->second), idx});
                             return emit_typed_scalar(Analysis::SH_RAW1, r);
                         }
+                        llvm::Value* bv = emit_read_slot_dyn_val("bytes");
                         llvm::Value* r = builder_.CreateCall(
-                            rt_fn("lang_rt_bytes_at", i8_ty_, {ptr_ty_, lang_val_ty_, i64_ty_}),
-                            {rt_ctx_arg(), emit_read_slot_dyn_val("bytes"), idx});
+                            rt_fn("lang_bc_bytes_at_val", i8_ty_, {i64_ty_, ptr_ty_, i64_ty_}),
+                            {builder_.CreateExtractValue(bv, {0}), builder_.CreateExtractValue(bv, {1}), idx});
                         return emit_typed_scalar(Analysis::SH_RAW1, r);
                     }
                     case K::BytesSlice: {
