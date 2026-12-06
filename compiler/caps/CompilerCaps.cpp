@@ -1,5 +1,7 @@
 #include "Capabilities.h"
 #include "../backend/LlvmBackend.h"
+#include "../opt/AstConstProp.h"
+#include "../opt/AstInline.h"
 #include "../eval/Evaluator.h"
 #include "../runtime/AstValueBridge.h"
 #include "../runtime/Profiler.h"
@@ -451,12 +453,6 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
                     if (opts->try_field_ptr("triple")) {
                         emit_opts.target_triple = opts->string_bytes("triple");
                     }
-                    if (opts->try_field_ptr("inline_small_protos")) {
-                        emit_opts.inline_opts.enabled = opts->flag("inline_small_protos");
-                    }
-                    if (opts->try_field_ptr("inline_max_nodes")) {
-                        emit_opts.inline_opts.max_body_nodes = static_cast<size_t>(opts->u64("inline_max_nodes"));
-                    }
                     read_stack_options(*opts, "capabilities.backends.llvm.emit", emit_opts.frame_bytes, emit_opts.scratch_bytes);
                 }
 
@@ -470,6 +466,65 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
     }
 
     return build_struct(rt, backend_fields);
+}
+
+Runtime::Value build_opt_module(Runtime::RuntimeContext& rt) {
+    return build_struct(rt, {
+        {"inline_small_protos", native_proto(rt, "capabilities.opt.inline_small_protos", [](Runtime::RuntimeContext& r) {
+            auto args = frame_view(r, "capabilities.opt.inline_small_protos");
+            AstArena* arena = load_ast_arena(args);
+            Ast::ExprPtr expr = load_ast_node(args.u64("ast"));
+
+            Opt::InlineOptions opts;
+            if (auto o = args.try_struct("options")) {
+                if (o->try_field_ptr("enabled"))              opts.enabled = o->flag("enabled");
+                if (o->try_field_ptr("max_body_nodes"))       opts.max_body_nodes = static_cast<size_t>(o->u64("max_body_nodes"));
+                if (o->try_field_ptr("max_inline_depth"))     opts.max_inline_depth = static_cast<size_t>(o->u64("max_inline_depth"));
+                if (o->try_field_ptr("max_added_nodes"))      opts.max_added_nodes = static_cast<size_t>(o->u64("max_added_nodes"));
+                if (o->try_field_ptr("max_recursive_unroll")) opts.max_recursive_unroll = static_cast<size_t>(o->u64("max_recursive_unroll"));
+            }
+
+            Opt::InlineResult res = Opt::inline_small_protos(expr, opts);
+            const uint8_t changed = res.stats.inlined_eval_sites > 0 ? 1 : 0;
+            return build_struct(r, {
+                {"ast",     r.make_handle(arena->alloc(std::move(res.root)))},
+                {"changed", r.push<uint8_t>(r.shapes.raw1_shape, changed)},
+            });
+        })},
+        {"const_propagation", native_proto(rt, "capabilities.opt.const_propagation", [](Runtime::RuntimeContext& r) {
+            auto args = frame_view(r, "capabilities.opt.const_propagation");
+            AstArena* arena = load_ast_arena(args);
+            Ast::ExprPtr expr = load_ast_node(args.u64("ast"));
+
+            Opt::ConstPropOptions opts;
+            if (auto o = args.try_struct("options")) {
+                if (o->try_field_ptr("enabled"))           opts.enabled = o->flag("enabled");
+                if (o->try_field_ptr("max_struct_fields")) opts.max_struct_fields = static_cast<size_t>(o->u64("max_struct_fields"));
+                if (o->try_field_ptr("max_struct_depth"))  opts.max_struct_depth = static_cast<size_t>(o->u64("max_struct_depth"));
+                if (auto tp = o->try_symbol_name("trap_policy")) {
+                    if (*tp == "preserve")    opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
+                    else if (*tp == "warn")   opts.trap_policy = Opt::TrapPolicy::WarnOnGuaranteedTrap;
+                    else if (*tp == "reject") opts.trap_policy = Opt::TrapPolicy::RejectUnconditional;
+                    else {
+                        throw std::runtime_error(
+                            "capabilities.opt.const_propagation: unsupported options.trap_policy '" +
+                            std::string(*tp) + "' (expected 'preserve', 'warn', or 'reject')");
+                    }
+                }
+            }
+
+            Opt::ConstPropResult res = Opt::const_propagation(expr, opts);
+            for (const auto& d : res.diagnostics) {
+                if (d.severity == Opt::Diagnostic::Severity::Error) {
+                    throw std::runtime_error("capabilities.opt.const_propagation: " + d.message);
+                }
+            }
+            return build_struct(r, {
+                {"ast",     r.make_handle(arena->alloc(std::move(res.root)))},
+                {"changed", r.push<uint8_t>(r.shapes.raw1_shape, res.changed ? 1 : 0)},
+            });
+        })},
+    });
 }
 
 Runtime::Value build_io_module(Runtime::RuntimeContext& rt) {

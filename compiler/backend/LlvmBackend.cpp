@@ -1256,10 +1256,6 @@ LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast, const LlvmEmitOptions& opts) {
     set_module_triple_compat(mod, triple);
     mod.setDataLayout(tm->createDataLayout());
 
-    Ast::ExprPtr lowered_ast = opts.inline_opts.enabled
-        ? Opt::inline_small_protos(ast, opts.inline_opts).root
-        : ast;
-
     if (opts.frame_bytes == 0 || opts.scratch_bytes == 0) {
         throw std::runtime_error("LlvmBackend: frame_bytes and scratch_bytes must be > 0");
     }
@@ -1272,7 +1268,7 @@ LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast, const LlvmEmitOptions& opts) {
         llvm::ConstantInt::get(i64_ty, opts.scratch_bytes), "lang_root_scratch_bytes");
 
     Detail::HybridLowerer lowerer(ctx, mod);
-    lowerer.emit_entry(lowered_ast);
+    lowerer.emit_entry(ast);
 
     std::string verify_err;
     llvm::raw_string_ostream verify_os(verify_err);

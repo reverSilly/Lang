@@ -291,6 +291,122 @@ void test_sparse_join_fieldmap_alloc_and_dag() {
     Opt::ConstPropOptions off; off.enabled = false;
     auto off_r = Opt::const_propagation(dag, off);
     assert(off_r.root.get() == dag.get() && !off_r.changed);
+
+    // 7e. SymbolicAddr: #shape(x).addr is SymbolicAddr (never leaks host raw8), yet eq_bytes(8) folds to raw1(1/0)
+    auto ptr_addr_read = make_deref(B(BuiltinKind::Field, {make_this_field("s"), make_symbol_expr("addr")}));
+    auto host_ptr_ast = RunBlk({
+        make_bind("s", B(BuiltinKind::Shape, {make_raw8(0)})),
+        make_break(ptr_addr_read),
+    });
+    Opt::ConstPropOptions ao_hp; ao_hp.analyze_only = true;
+    auto hpr_ao = Opt::const_propagation(host_ptr_ast, ao_hp);
+    const auto& addr_sum = hpr_ao.expr_summaries.at(ptr_addr_read.get());
+    assert(!addr_sum.is_const());
+    assert(std::holds_alternative<Opt::SymbolicAddr>(addr_sum.data));
+    assert(std::get<Opt::SymbolicAddr>(addr_sum.data).shape == reinterpret_cast<const Runtime::ShapeLayout*>(hpr_ao.rt->shapes.raw8_shape));
+    assert(eval_snap(Opt::const_propagation(host_ptr_ast).root).size == 8);
+
+    auto eq_same = RunBlk({
+        make_bind("s1", B(BuiltinKind::Shape, {make_raw8(1)})),
+        make_bind("s2", B(BuiltinKind::Shape, {make_raw8(2)})),
+        make_bind("a", make_deref(B(BuiltinKind::Field, {make_this_field("s1"), make_symbol_expr("addr")}))),
+        make_bind("b", make_deref(B(BuiltinKind::Field, {make_this_field("s2"), make_symbol_expr("addr")}))),
+        make_break(I(AstCmpOp{CmpKind::EqBytes, 8, "a", "b"})),
+    });
+    auto eq_same_r = Opt::const_propagation(eq_same);
+    assert(eq_same_r.stats.intrinsic_evals >= 1 && eval_snap(eq_same_r.root).bytes == std::vector<uint8_t>{1});
+
+    auto eq_diff = RunBlk({
+        make_bind("s1", B(BuiltinKind::Shape, {make_raw8(1)})),
+        make_bind("s2", B(BuiltinKind::Shape, {make_raw1(1)})),
+        make_bind("a", make_deref(B(BuiltinKind::Field, {make_this_field("s1"), make_symbol_expr("addr")}))),
+        make_bind("b", make_deref(B(BuiltinKind::Field, {make_this_field("s2"), make_symbol_expr("addr")}))),
+        make_break(I(AstCmpOp{CmpKind::EqBytes, 8, "a", "b"})),
+    });
+    auto eq_diff_r = Opt::const_propagation(eq_diff);
+    assert(eq_diff_r.stats.intrinsic_evals >= 1 && eval_snap(eq_diff_r.root).bytes == std::vector<uint8_t>{0});
+
+    auto eq_nonnull = RunBlk({
+        make_bind("s1", B(BuiltinKind::Shape, {make_raw8(1)})),
+        make_bind("a", make_deref(B(BuiltinKind::Field, {make_this_field("s1"), make_symbol_expr("addr")}))),
+        make_bind("b", make_raw8(0)),
+        make_break(I(AstCmpOp{CmpKind::EqBytes, 8, "a", "b"})),
+    });
+    auto eq_nn_r = Opt::const_propagation(eq_nonnull);
+    assert(eq_nn_r.stats.intrinsic_evals >= 1 && eval_snap(eq_nn_r.root).bytes == std::vector<uint8_t>{0});
+
+    // 7f. Large proto is still fully analyzed (never skipped on max_eval_nodes); escaped proto under unknown call does not specialize
+    auto shared_body = make_deref_field("v");
+    auto shared_proto = P(shared_body);
+    auto big_caller = P(S({
+        make_bind("v", make_raw8(20)),
+        make_raw8(1), make_raw8(2), make_raw8(3), make_raw8(4),
+        make_raw8(5), make_raw8(6), make_raw8(7), make_raw8(8),
+        make_break(B(BuiltinKind::Evaluate, {shared_proto})),
+    }));
+    auto shared_prog = RunBlk({
+        make_bind("r1", make_deref(B(BuiltinKind::Block, {P(make_break(B(BuiltinKind::Evaluate, {shared_proto}))), make_raw1(0), make_symbol_expr("v"), make_raw8(10), make_raw1(0)}))),
+        make_bind("r2", make_deref(B(BuiltinKind::Block, {big_caller, make_raw1(0)}))),
+        make_break(make_deref_field("r2")),
+    });
+    auto shr = Opt::const_propagation(shared_prog);
+    auto snap = eval_snap(shr.root);
+    assert(snap == eval_snap(shared_prog));
+    uint64_t got = 0; std::memcpy(&got, snap.bytes.data(), sizeof(got));
+    assert(got == 20);
+}
+
+void test_ancestor_clobber_and_coro_soundness() {
+    Opt::ConstPropOptions ao;
+    ao.analyze_only = true;
+
+    // 8a. Unknown proto call inside a child block must clobber ancestor mut & imm slots
+    //     (callee may #write mut or #drop imm in ancestor frames via __parent).
+    auto read_imm_a = make_deref_field("imm");
+    auto read_mut_a = make_deref_field("m");
+    auto unk_proto_prog = RunBlk({
+        make_bind("imm", make_raw8(42), false),
+        make_bind("m", make_raw8(10), true),
+        B(BuiltinKind::Block, {P(B(BuiltinKind::Evaluate, {make_deref(B(BuiltinKind::In, {}))})), make_raw1(0)}),
+        read_imm_a,
+        make_break(read_mut_a),
+    });
+    auto r_a = Opt::const_propagation(unk_proto_prog, ao);
+    assert(!r_a.expr_summaries.at(read_imm_a.get()).is_const());
+    assert(!r_a.expr_summaries.at(read_mut_a.get()).is_const());
+
+    // 8b. Unknown #block body must clobber parent/ancestor frame slots (including imm via #drop).
+    auto read_imm_b = make_deref_field("imm");
+    auto read_mut_b = make_deref_field("m");
+    auto unk_blk_prog = RunBlk({
+        make_bind("imm", make_raw8(7), false),
+        make_bind("m", make_raw8(9), true),
+        B(BuiltinKind::Block, {make_deref(B(BuiltinKind::In, {})), make_raw1(0)}),
+        read_imm_b,
+        make_break(read_mut_b),
+    });
+    auto r_b = Opt::const_propagation(unk_blk_prog, ao);
+    assert(!r_b.expr_summaries.at(read_imm_b.get()).is_const());
+    assert(!r_b.expr_summaries.at(read_mut_b.get()).is_const());
+
+    // 8c. #resume weakens mut slots across coroutines but preserves immutable slots
+    //     (Coroutine::drop_in_chain forbids cross-coroutine #drop).
+    auto read_imm_c = make_deref_field("imm");
+    auto read_mut_c = make_deref_field("m");
+    auto resume_prog = RunBlk({
+        make_bind("imm", make_raw8(99), false),
+        make_bind("m", make_raw8(1), true),
+        B(BuiltinKind::Resume, {B(BuiltinKind::Caller, {}), make_raw8(0)}),
+        read_mut_c,
+        make_break(read_imm_c),
+    });
+    auto r_c = Opt::const_propagation(resume_prog, ao);
+    assert(!r_c.expr_summaries.at(read_mut_c.get()).is_const());
+    assert(r_c.expr_summaries.at(read_imm_c.get()).is_const());
+    auto imm_val = std::get<Runtime::Value>(r_c.expr_summaries.at(read_imm_c.get()).data);
+    uint64_t got_imm = 0;
+    std::memcpy(&got_imm, imm_val.ptr, sizeof(got_imm));
+    assert(got_imm == 99);
 }
 
 } // namespace
@@ -303,6 +419,7 @@ int main() {
     test_eval_target_and_self_recursion();
     test_diagnostics_and_trap_policy();
     test_sparse_join_fieldmap_alloc_and_dag();
+    test_ancestor_clobber_and_coro_soundness();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;
 }
