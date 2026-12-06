@@ -478,14 +478,15 @@ Runtime::Value build_opt_module(Runtime::RuntimeContext& rt) {
             Opt::InlineOptions opts;
             if (auto o = args.try_struct("options")) {
                 if (o->try_field_ptr("enabled"))              opts.enabled = o->flag("enabled");
-                if (o->try_field_ptr("max_body_nodes"))       opts.max_body_nodes = static_cast<size_t>(o->u64("max_body_nodes"));
-                if (o->try_field_ptr("max_inline_depth"))     opts.max_inline_depth = static_cast<size_t>(o->u64("max_inline_depth"));
-                if (o->try_field_ptr("max_added_nodes"))      opts.max_added_nodes = static_cast<size_t>(o->u64("max_added_nodes"));
-                if (o->try_field_ptr("max_recursive_unroll")) opts.max_recursive_unroll = static_cast<size_t>(o->u64("max_recursive_unroll"));
+                if (o->try_field_ptr("max_body_nodes"))        opts.max_body_nodes = static_cast<size_t>(o->u64("max_body_nodes"));
+                if (o->try_field_ptr("max_block_clone_nodes")) opts.max_block_clone_nodes = static_cast<size_t>(o->u64("max_block_clone_nodes"));
+                if (o->try_field_ptr("max_inline_depth"))      opts.max_inline_depth = static_cast<size_t>(o->u64("max_inline_depth"));
+                if (o->try_field_ptr("max_added_nodes"))       opts.max_added_nodes = static_cast<size_t>(o->u64("max_added_nodes"));
+                if (o->try_field_ptr("max_recursive_unroll"))  opts.max_recursive_unroll = static_cast<size_t>(o->u64("max_recursive_unroll"));
             }
 
             Opt::InlineResult res = Opt::inline_small_protos(expr, opts);
-            const uint8_t changed = res.stats.inlined_eval_sites > 0 ? 1 : 0;
+            const uint8_t changed = (res.stats.inlined_eval_sites > 0 || res.stats.cloned_block_sites > 0) ? 1 : 0;
             return build_struct(r, {
                 {"ast",     r.make_handle(arena->alloc(std::move(res.root)))},
                 {"changed", r.push<uint8_t>(r.shapes.raw1_shape, changed)},
