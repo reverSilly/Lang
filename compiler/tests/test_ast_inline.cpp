@@ -187,12 +187,64 @@ void test_interpreter_semantic_equivalence() {
     assert(run_eval(inl.root) == 12345);
 }
 
+void test_clone_shared_block_protos() {
+    // Shared `#block(AstProtoVal, ...)` body gets cloned into distinct ExprId/ProtoId per call site,
+    // while single-use `#block` is left untouched and a second pass converges immediately (0 clones).
+    ExprPtr shared_body = make_builtin(BuiltinKind::Break, {TestHelpers::make_deref_field("x")});
+    ExprPtr shared_proto = make_proto_val(shared_body);
+    ExprPtr unique_body = make_builtin(BuiltinKind::Break, {make_raw8(7)});
+
+    ExprPtr b1 = make_builtin(BuiltinKind::Block, {
+        shared_proto, make_raw1(0), make_symbol_expr("x"), make_raw8(10), make_raw1(0),
+    });
+    ExprPtr b2 = make_builtin(BuiltinKind::Block, {
+        shared_proto, make_raw1(0), make_symbol_expr("x"), make_raw8(20), make_raw1(0),
+    });
+    ExprPtr b3 = make_builtin(BuiltinKind::Block, {make_proto_val(unique_body), make_raw1(0)});
+
+    ExprPtr prog = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_builtin(BuiltinKind::Deref, {b1}),
+        make_builtin(BuiltinKind::Deref, {b2}),
+        make_builtin(BuiltinKind::Deref, {b3}),
+    });
+
+    auto r1 = Opt::inline_small_protos(prog);
+    assert(r1.stats.cloned_block_sites == 2);
+
+    const auto& seq = std::get<SequenceExpr>(r1.root->node);
+    const auto& blk1 = std::get<BuiltinExpr>(std::get<BuiltinExpr>(seq.items[0]->node).args[0]->node);
+    const auto& blk2 = std::get<BuiltinExpr>(std::get<BuiltinExpr>(seq.items[1]->node).args[0]->node);
+    const auto& blk3 = std::get<BuiltinExpr>(std::get<BuiltinExpr>(seq.items[2]->node).args[0]->node);
+    const auto& p1 = std::get<AstProtoVal>(std::get<ValueExpr>(blk1.args[0]->node).value.data).ast;
+    const auto& p2 = std::get<AstProtoVal>(std::get<ValueExpr>(blk2.args[0]->node).value.data).ast;
+    const auto& p3 = std::get<AstProtoVal>(std::get<ValueExpr>(blk3.args[0]->node).value.data).ast;
+    assert(p1.get() != p2.get());
+    assert(p3.get() == unique_body.get());
+
+    auto idx = Analysis::AstIndex::build(r1.root);
+    assert(*idx->ast_proto_id(p1.get()) != *idx->ast_proto_id(p2.get()));
+
+    // Fixed-point check: second pass does not re-clone unshared blocks.
+    auto r2 = Opt::inline_small_protos(r1.root);
+    assert(r2.stats.cloned_block_sites == 0);
+
+    // Semantic equivalence in Evaluator.
+    auto run_eval = [](const ExprPtr& ast) -> uint64_t {
+        Runtime::RuntimeContext rt;
+        Eval::Evaluator ev(rt);
+        return rt.as<uint64_t>(ev.run(ast));
+    };
+    assert(run_eval(prog) == 7);
+    assert(run_eval(r1.root) == 7);
+}
+
 } // namespace
 
 int main() {
     test_inline_shared_eval_and_distinct_ids();
     test_size_budget_depth_and_struct_env_sharing();
     test_interpreter_semantic_equivalence();
+    test_clone_shared_block_protos();
     std::cout << "test_ast_inline: ALL PASSED\n";
     return 0;
 }

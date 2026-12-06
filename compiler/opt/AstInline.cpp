@@ -30,6 +30,10 @@ public:
             res.root = root;
             return res;
         }
+        if (opts_.max_block_clone_nodes > 0) {
+            std::unordered_set<const Expr*> seen;
+            count_block_proto_refs(root.get(), seen);
+        }
         res.root = rewrite_cow(root);
         res.stats = stats_;
         return res;
@@ -76,9 +80,43 @@ private:
         return count;
     }
 
+    void count_block_proto_refs_val(const AstValue& av, std::unordered_set<const Expr*>& seen) {
+        if (const auto* ap = std::get_if<AstProtoVal>(&av.data)) {
+            if (ap->ast) count_block_proto_refs(ap->ast.get(), seen);
+        } else if (const auto* sv = std::get_if<StructVal>(&av.data)) {
+            for (const auto& f : sv->fields) count_block_proto_refs_val(f.value, seen);
+        }
+    }
+
+    void count_block_proto_refs(const Expr* e, std::unordered_set<const Expr*>& seen) {
+        if (!e || !seen.insert(e).second) return;
+        if (const auto* b = std::get_if<BuiltinExpr>(&e->node)) {
+            if (const ExprPtr* body = match_direct_block_proto(*b)) {
+                ++block_proto_refs_[body->get()];
+            }
+            for (const auto& arg : b->args) count_block_proto_refs(arg.get(), seen);
+        } else if (const auto* s = std::get_if<SequenceExpr>(&e->node)) {
+            for (const auto& item : s->items) count_block_proto_refs(item.get(), seen);
+        } else if (const auto* v = std::get_if<ValueExpr>(&e->node)) {
+            count_block_proto_refs_val(v->value, seen);
+        }
+    }
+
     // Check if `expr` is `#evaluate(ValueExpr(AstProtoVal(body)))` and return `body`.
     static const ExprPtr* match_direct_eval_proto(const BuiltinExpr& b) noexcept {
         if (b.kind != BuiltinKind::Evaluate || b.args.size() != 1 || !b.args[0]) {
+            return nullptr;
+        }
+        const auto* ve = std::get_if<ValueExpr>(&b.args[0]->node);
+        if (!ve) return nullptr;
+        const auto* ap = std::get_if<AstProtoVal>(&ve->value.data);
+        if (!ap || !ap->ast) return nullptr;
+        return &ap->ast;
+    }
+
+    // Check if `expr` is `#block(ValueExpr(AstProtoVal(body)), ...)` and return `body`.
+    static const ExprPtr* match_direct_block_proto(const BuiltinExpr& b) noexcept {
+        if (b.kind != BuiltinKind::Block || b.args.size() < 2 || !b.args[0]) {
             return nullptr;
         }
         const auto* ve = std::get_if<ValueExpr>(&b.args[0]->node);
@@ -158,6 +196,37 @@ private:
         return inlined;
     }
 
+    // Try to clone the body of a shared `#block(AstProtoVal(body), ...)` call site so each
+    // call site gets independent ExprId/ProtoId without altering #block frame semantics.
+    ExprPtr try_clone_block_body(const ExprPtr& body, size_t depth) {
+        if (opts_.max_block_clone_nodes == 0) return nullptr;
+        auto rit = block_proto_refs_.find(body.get());
+        if (rit == block_proto_refs_.end() || rit->second <= 1) return nullptr;
+        if (depth >= opts_.max_inline_depth ||
+            active_occurrences(body.get()) > opts_.max_recursive_unroll) {
+            ++stats_.skipped_by_depth_or_cycle;
+            return nullptr;
+        }
+        const size_t body_sz = body_node_count(body);
+        if (body_sz > opts_.max_block_clone_nodes) {
+            ++stats_.skipped_by_size;
+            return nullptr;
+        }
+        if (stats_.added_expr_nodes + body_sz > opts_.max_added_nodes) {
+            ++stats_.skipped_by_budget;
+            return nullptr;
+        }
+
+        ++stats_.cloned_block_sites;
+        stats_.added_expr_nodes += body_sz;
+
+        active_stack_.push_back(body.get());
+        std::unordered_map<const Expr*, ExprPtr> clone_map;
+        ExprPtr cloned = instantiate_cloned(body, depth + 1, clone_map);
+        active_stack_.pop_back();
+        return cloned;
+    }
+
     // Top-level Copy-on-Write DAG traversal (depth == 0). Preserves pointer identity
     // for untouched subtrees and avoids redundant rewrites of shared large protos.
     ExprPtr rewrite_cow(const ExprPtr& expr) {
@@ -171,6 +240,17 @@ private:
             if (const ExprPtr* body = match_direct_eval_proto(*b)) {
                 if (ExprPtr inlined = try_inline_eval(*body, /*depth=*/0)) {
                     return inlined;
+                }
+            }
+            if (const ExprPtr* body = match_direct_block_proto(*b)) {
+                if (ExprPtr cloned_body = try_clone_block_body(*body, /*depth=*/0)) {
+                    std::vector<ExprPtr> new_args;
+                    new_args.reserve(b->args.size());
+                    new_args.push_back(Ast::make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(cloned_body)})));
+                    for (size_t i = 1; i < b->args.size(); ++i) {
+                        new_args.push_back(rewrite_cow(b->args[i]));
+                    }
+                    return Ast::make_expr<BuiltinExpr>(b->kind, std::move(new_args));
                 }
             }
             if (auto new_args = map_exprs_cow(b->args)) {
@@ -248,6 +328,7 @@ private:
     InlineOptions opts_;
     InlineStats stats_;
     std::unordered_map<const Expr*, size_t> body_size_cache_;
+    std::unordered_map<const Expr*, size_t> block_proto_refs_;
     std::unordered_map<const Expr*, ExprPtr> cow_cache_;
     std::vector<const Expr*> active_stack_;
 };
