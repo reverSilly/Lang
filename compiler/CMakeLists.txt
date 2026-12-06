@@ -207,7 +207,7 @@ endif()
 add_library(lang_compiler STATIC
     parser/Peg.cpp parser/Layer0.cpp
     caps/Capabilities.cpp caps/CoreCaps.cpp caps/FfiCaps.cpp caps/CompilerCaps.cpp
-    ast/AstPrinter.cpp opt/AstInline.cpp analysis/AstIndex.cpp analysis/StaticAnalysis.cpp
+    ast/AstPrinter.cpp opt/AstInline.cpp opt/AstConstProp.cpp analysis/AstIndex.cpp analysis/StaticAnalysis.cpp
     backend/LlvmBackend.cpp backend/LlvmConstTable.cpp
     backend/LlvmIntrinsics.cpp backend/LlvmStaticFrame.cpp
     "${EMBEDDED_STUB_CPP}" ${EMBEDDED_PURE_OPS_SOURCES}
@@ -273,7 +273,7 @@ lang_add_unit_test(test_virtual_stack lang_rt_core)
 lang_add_unit_test(test_ast_codec lang_interpreter)
 lang_add_unit_test(test_aot_bridge lang_aot_rt)
 
-foreach(t IN ITEMS test_ast_inline test_ast_printer test_step1 test_step2 test_step3
+foreach(t IN ITEMS test_ast_inline test_ast_const_prop test_ast_printer test_step1 test_step2 test_step3
                    test_capabilities test_ffi test_llvm_backend test_static_analysis)
     lang_add_unit_test(${t} lang_compiler)
 endforeach()

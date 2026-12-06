@@ -1,4 +1,5 @@
 #include "StaticAnalysis.h"
+#include "../runtime/Prototype.h"
 #include "../utility/Overloaded.h"
 
 #include <algorithm>
@@ -132,64 +133,17 @@ private:
                 out_.intrinsic_reads_slot.emplace_back(pid, intern_sym(o.rhs));
             },
             [&](const Ast::AstRuntimeOp& o) {
-                using K = Ast::RuntimeIntrinsicKind;
-                auto reads = [&](std::string_view slot) {
-                    out_.intrinsic_reads_slot.emplace_back(pid, intern_sym(slot));
-                };
-                switch (o.op) {
-                    case K::FieldMapEmpty:
-                        break;
-                    case K::FieldMapIsEmpty:
-                        out_.proto_return_shape.emplace_back(pid, SH_RAW1);
-                        reads("map");
-                        break;
-                    case K::FieldMapCount:
-                        out_.proto_return_shape.emplace_back(pid, SH_RAW8);
-                        reads("map");
-                        break;
-                    case K::FieldMapGet:
-                        out_.proto_return_shape.emplace_back(pid, SH_POINTER);
-                        reads("map"); reads("sym");
-                        break;
-                    case K::FieldMapAt:
-                        reads("map"); reads("index");
-                        break;
-                    case K::FieldMapInsert:
-                        reads("map"); reads("sym"); reads("ptr");
-                        break;
-                    case K::FieldMapPtrShape:
-                        out_.proto_return_shape.emplace_back(pid, SH_POINTER);
-                        reads("ptr");
-                        break;
-                    case K::InternShape:
-                        out_.proto_return_shape.emplace_back(pid, SH_POINTER);
-                        reads("shape");
-                        break;
-                    case K::SymbolByteLen:
-                        out_.proto_return_shape.emplace_back(pid, SH_RAW8);
-                        reads("sym");
-                        break;
-                    case K::SymbolByteAt:
-                        out_.proto_return_shape.emplace_back(pid, SH_RAW1);
-                        reads("sym"); reads("index");
-                        break;
-                    case K::SymbolToBytes:
-                        reads("sym");
-                        break;
-                    case K::SymbolInternBytes:
-                        out_.proto_return_shape.emplace_back(pid, SH_SYMBOL);
-                        reads("bytes");
-                        break;
-                    case K::BytesAt:
-                        out_.proto_return_shape.emplace_back(pid, SH_RAW1);
-                        reads("bytes"); reads("index");
-                        break;
-                    case K::BytesSlice:
-                        reads("bytes"); reads("start"); reads("len");
-                        break;
-                    case K::BytesConcat:
-                        reads("lhs"); reads("rhs");
-                        break;
+                const auto sig = Runtime::runtime_intrinsic_signature(o.op);
+                for (const auto& param : sig.params()) {
+                    out_.intrinsic_reads_slot.emplace_back(pid, intern_sym(param.name));
+                }
+                if (sig.ret_shape) {
+                    if (sig.ret_shape == &lang_builtin_shape_raw1) out_.proto_return_shape.emplace_back(pid, SH_RAW1);
+                    else if (sig.ret_shape == &lang_builtin_shape_raw8) out_.proto_return_shape.emplace_back(pid, SH_RAW8);
+                    else if (sig.ret_shape == &lang_builtin_shape_symbol) out_.proto_return_shape.emplace_back(pid, SH_SYMBOL);
+                    else if (sig.ret_shape == &lang_builtin_shape_pointer) out_.proto_return_shape.emplace_back(pid, SH_POINTER);
+                    else if (sig.ret_shape == &lang_builtin_shape_field_map) out_.proto_return_shape.emplace_back(pid, SH_FIELD_MAP);
+                    else if (sig.ret_shape == &lang_builtin_shape_field_entry) out_.proto_return_shape.emplace_back(pid, SH_FIELD_ENTRY);
                 }
             },
         }, spec);

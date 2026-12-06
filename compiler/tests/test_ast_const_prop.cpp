@@ -1,0 +1,308 @@
+#include "../ast/Ast.h"
+#include "../eval/Evaluator.h"
+#include "../opt/AstConstProp.h"
+#include "../runtime/Runtime.h"
+#include "TestHelpers.h"
+
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <iostream>
+#include <unordered_set>
+#include <vector>
+
+using namespace reverSilly::Lang;
+using namespace reverSilly::Lang::Ast;
+using namespace reverSilly::Lang::TestHelpers;
+
+namespace {
+
+ExprPtr B(BuiltinKind k, std::vector<ExprPtr> a = {}) { return make_expr<BuiltinExpr>(k, std::move(a)); }
+ExprPtr S(std::vector<ExprPtr> items) { return make_expr<SequenceExpr>(std::move(items)); }
+ExprPtr P(ExprPtr body) { return make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(body)})); }
+ExprPtr I(AstIntrinsicSpec spec) { return B(BuiltinKind::Evaluate, {make_expr<ValueExpr>(AstValue(IntrinsicVal{std::move(spec)}))}); }
+ExprPtr Bytes(std::string_view sv) { return make_expr<ValueExpr>(AstValue(RawBytes{1, {sv.begin(), sv.end()}})); }
+ExprPtr RunBlk(std::vector<ExprPtr> items) { return make_deref(make_block(S(std::move(items)))); }
+ExprPtr DynCond() { return B(BuiltinKind::Destroy, {B(BuiltinKind::Caller)}); }
+
+struct Snap {
+    uint64_t size = 0;
+    std::vector<std::string> fields;
+    std::vector<uint8_t> bytes;
+    bool operator==(const Snap&) const = default;
+    uint64_t u64() const { assert(bytes.size() == 8); uint64_t v = 0; std::memcpy(&v, bytes.data(), 8); return v; }
+};
+
+Snap eval_snap(const ExprPtr& ast) {
+    Runtime::RuntimeContext rt;
+    Runtime::Value val = Eval::Evaluator(rt).run(ast);
+    const auto* sl = val.shape();
+    assert(sl);
+    Snap s{sl->size, {}, {}};
+    for (uint32_t i = 0; i < sl->fields.count; ++i) s.fields.emplace_back(rt.symbols.name(sl->fields.entries_begin()[i].sym));
+    if (sl->size > 0 && val.ptr) s.bytes.assign(val.ptr, val.ptr + sl->size);
+    return s;
+}
+
+void collect_ptrs(const Expr* e, std::unordered_set<const Expr*>& out);
+void collect_val_ptrs(const AstValue& av, std::unordered_set<const Expr*>& out) {
+    if (const auto* ap = std::get_if<AstProtoVal>(&av.data)) { if (ap->ast) collect_ptrs(ap->ast.get(), out); }
+    else if (const auto* sv = std::get_if<StructVal>(&av.data)) { for (const auto& f : sv->fields) collect_val_ptrs(f.value, out); }
+}
+void collect_ptrs(const Expr* e, std::unordered_set<const Expr*>& out) {
+    if (!e || !out.insert(e).second) return;
+    if (const auto* ve = std::get_if<ValueExpr>(&e->node)) collect_val_ptrs(ve->value, out);
+    else if (const auto* sq = std::get_if<SequenceExpr>(&e->node)) { for (const auto& x : sq->items) collect_ptrs(x.get(), out); }
+    else if (const auto* b = std::get_if<BuiltinExpr>(&e->node)) { for (const auto& x : b->args) collect_ptrs(x.get(), out); }
+}
+
+void assert_summaries_valid(const Opt::ConstPropResult& res) {
+    std::unordered_set<const Expr*> live;
+    collect_ptrs(res.root.get(), live);
+    for (const auto& [ptr, _] : res.expr_summaries) assert(live.contains(ptr));
+}
+
+Opt::ConstPropResult check_equiv(const ExprPtr& root, uint64_t expected_u64, Opt::ConstPropOptions opts = {}) {
+    Snap before = eval_snap(root);
+    assert(before.u64() == expected_u64);
+    auto res = Opt::const_propagation(root, opts);
+    assert(eval_snap(res.root) == before);
+    assert_summaries_valid(res);
+    return res;
+}
+
+// 1. All 6 Intrinsic classes + eval(ast) == eval(opt(ast))
+void test_intrinsics() {
+    auto root = RunBlk({
+        make_bind("lhs", make_raw8(40)),
+        make_bind("rhs", make_raw8(2)),
+        make_bind("sum", I(AstIntBinOp{IntBinKind::Add, 8, "lhs", "rhs"})),
+        make_bind("lt",  I(AstCmpOp{CmpKind::SLt, 8, "lhs", "rhs"})),
+        make_bind("b",   I(AstCastOp{CastKind::Trunc, 8, 1, "lhs"})),
+        make_bind("nb",  I(AstIntUnaryOp{IntUnaryKind::BitNot, 1, "b"})),
+        make_break(make_deref_field("sum")),
+    });
+    auto res = check_equiv(root, 42);
+    assert(res.changed && res.stats.intrinsic_evals >= 4 && res.stats.folded_constants >= 1);
+
+    auto sym_root = RunBlk({
+        make_bind("lhs", Bytes("hel")),
+        make_bind("rhs", Bytes("lo")),
+        make_bind("bytes", I(AstRuntimeOp{RuntimeIntrinsicKind::BytesConcat})),
+        make_bind("sym",   I(AstRuntimeOp{RuntimeIntrinsicKind::SymbolInternBytes})),
+        make_break(I(AstRuntimeOp{RuntimeIntrinsicKind::SymbolByteLen})),
+    });
+    assert(check_equiv(sym_root, 5).changed);
+}
+
+// 2. #block fallthrough closure order via SlotEntry::alloc_seq (with #drop + re-alloc)
+void test_block_alloc_seq_order() {
+    auto root = RunBlk({
+        make_bind("a", make_raw8(1)), make_bind("b", make_raw8(2)), make_bind("c", make_raw8(3)),
+        B(BuiltinKind::Drop, {make_this_field("a")}),
+        make_bind("d", make_raw8(4)),
+        make_raw1(0),
+    });
+    Snap before = eval_snap(root);
+    assert(before.fields == (std::vector<std::string>{"b", "c", "d"}));
+    auto res = Opt::const_propagation(root);
+    assert(eval_snap(res.root) == before);
+    auto it = res.expr_summaries.find(res.root.get());
+    assert(it != res.expr_summaries.end() && it->second.is_const());
+    const auto* sl = it->second.shape_layout(res.rt->shapes);
+    assert(sl && sl->fields.count == 3);
+    assert(res.rt->symbols.name(sl->fields.entries_begin()[0].sym) == "b");
+    assert(res.rt->symbols.name(sl->fields.entries_begin()[1].sym) == "c");
+    assert(res.rt->symbols.name(sl->fields.entries_begin()[2].sym) == "d");
+    assert_summaries_valid(res);
+}
+
+// 3. 0B ZST preserves distinct ShapeLayout* (never collapsed to unit_shape)
+void test_zst_shape_preserved() {
+    auto unit_v = make_expr<ValueExpr>(AstValue(RawBytes{1, {}}));
+    auto tag_blk = RunBlk({make_bind("__my_tag", unit_v), unit_v});
+    assert(eval_snap(tag_blk).size == 0);
+    auto res = Opt::const_propagation(B(BuiltinKind::Shape, {tag_blk}));
+    auto it = res.expr_summaries.find(res.root.get());
+    assert(it != res.expr_summaries.end() && it->second.is_const());
+    Runtime::PointerLayout p{};
+    std::memcpy(&p, std::get<Runtime::Value>(it->second.data).ptr, sizeof(p));
+    assert(res.rt->shapes.is_valid_shape_ptr(p) && p.addr != res.rt->shapes.unit_shape);
+    const auto* sl = reinterpret_cast<const Runtime::ShapeLayout*>(p.addr);
+    assert(sl->size == 0 && sl->fields.count == 1 && res.rt->symbols.name(sl->fields.entries_begin()[0].sym) == "__my_tag");
+}
+
+// 4. Constant #branch pruning, impure cond/arm guards, validation guard, and Diverged join
+void test_branch_pruning_and_guards() {
+    // 4a. Pure branch folds to ValueExpr(42)
+    auto br_pure = B(BuiltinKind::Branch, {make_raw1(1), P(make_raw8(42)), P(make_raw8(99))});
+    auto r_pure = check_equiv(br_pure, 42);
+    assert(std::holds_alternative<ValueExpr>(r_pure.root->node));
+
+    // 4b. Impure cond preserved
+    auto imp_cond = S({B(BuiltinKind::Write, {make_this_field("x"), make_raw8(77)}), make_raw1(1)});
+    check_equiv(RunBlk({
+        make_bind("x", make_raw8(10), 1),
+        B(BuiltinKind::Branch, {imp_cond, P(make_deref_field("x")), P(make_raw8(0))}),
+        make_break(make_deref_field("x")),
+    }), 77);
+
+    // 4c. Impure dead arm preserved
+    auto imp_else = S({B(BuiltinKind::Write, {make_this_field("x"), make_raw8(99)}), P(make_raw8(0))});
+    check_equiv(RunBlk({
+        make_bind("x", make_raw8(1), 1),
+        B(BuiltinKind::Branch, {make_raw1(1), P(make_raw8(42)), imp_else}),
+        make_break(make_deref_field("x")),
+    }), 99);
+
+    // 4d. Both arms impure -> keeps #branch
+    auto imp_then = S({B(BuiltinKind::Write, {make_this_field("x"), make_raw8(10)}), P(make_deref_field("x"))});
+    auto imp_else2 = S({B(BuiltinKind::Write, {make_this_field("x"), make_raw8(20)}), P(make_raw8(0))});
+    auto r_both = check_equiv(RunBlk({
+        make_bind("x", make_raw8(1), 1),
+        make_break(B(BuiltinKind::Branch, {make_raw1(1), imp_then, imp_else2})),
+    }), 20);
+    assert(r_both.stats.folded_branches == 0);
+
+    // 4e. Dead arm not Prototype -> preserves runtime validation trap
+    auto bad_dead = B(BuiltinKind::Branch, {make_raw1(1), P(make_raw8(42)), make_raw8(99)});
+    Opt::ConstPropOptions keep_trap;
+    keep_trap.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
+    auto r_bad = Opt::const_propagation(bad_dead, keep_trap);
+    assert(r_bad.stats.folded_branches == 0);
+    expect_throws([&] { eval_snap(r_bad.root); }, "bad dead arm trap");
+
+    // 4f. Dynamic branch with trapping else arm: ok ⊔ Bottom == ok (silent assertion idiom)
+    auto assert_br = B(BuiltinKind::Branch, {DynCond(), P(make_raw8(123)), P(make_deref(make_this_field("missing")))});
+    Opt::ConstPropOptions ao; ao.analyze_only = true;
+    auto r_div = Opt::const_propagation(assert_br, ao);
+    auto it = r_div.expr_summaries.find(assert_br.get());
+    assert(it != r_div.expr_summaries.end() && it->second.is_const() && r_div.diagnostics.empty());
+    uint64_t v = 0; std::memcpy(&v, std::get<Runtime::Value>(it->second.data).ptr, 8);
+    assert(v == 123);
+}
+
+// 5. #evaluate target constantization + self-recursion pre-degradation & cycle guard
+void test_eval_target_and_self_recursion() {
+    auto fn_body = B(BuiltinKind::Write, {make_this_field("x"), make_raw8(55)});
+    auto r = check_equiv(RunBlk({
+        make_bind("x", make_raw8(1), 1),
+        make_bind("fn", P(fn_body)),
+        B(BuiltinKind::Evaluate, {make_deref_field("fn")}),
+        make_break(make_deref_field("x")),
+    }), 55);
+    assert(r.stats.folded_proto_targets >= 1);
+
+    auto loop_body = B(BuiltinKind::Branch, {
+        DynCond(),
+        P(S({B(BuiltinKind::Write, {make_this_field("cnt"), make_raw8(2)}), B(BuiltinKind::Evaluate, {make_deref_field("loop")})})),
+        P(make_deref_field("cnt")),
+    });
+    auto rec = Opt::const_propagation(RunBlk({
+        make_bind("cnt", make_raw8(0), 1),
+        make_bind("loop", P(loop_body)),
+        make_break(B(BuiltinKind::Evaluate, {make_deref_field("loop")})),
+    }));
+    auto it = rec.expr_summaries.find(rec.root.get());
+    assert(it != rec.expr_summaries.end() && !it->second.is_const());
+    assert(it->second.shape_layout(rec.rt->shapes) == reinterpret_cast<const Runtime::ShapeLayout*>(rec.rt->shapes.raw8_shape));
+    assert_summaries_valid(rec);
+}
+
+// 6. Diagnostics, TrapPolicy, and uncalled #new coroutine body coverage
+void test_diagnostics_and_trap_policy() {
+    auto div0 = RunBlk({
+        make_bind("lhs", make_raw8(10)), make_bind("rhs", make_raw8(0)),
+        make_break(I(AstIntBinOp{IntBinKind::SDiv, 8, "lhs", "rhs"})),
+    });
+    Opt::ConstPropOptions o;
+    o.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
+    assert(Opt::const_propagation(div0, o).diagnostics.empty());
+    o.trap_policy = Opt::TrapPolicy::WarnOnGuaranteedTrap;
+    auto w = Opt::const_propagation(div0, o);
+    assert(w.diagnostics.size() == 1 && w.diagnostics[0].severity == Opt::Diagnostic::Severity::Warning &&
+           w.diagnostics[0].kind == Opt::Diagnostic::Kind::DivByZero);
+    o.trap_policy = Opt::TrapPolicy::RejectUnconditional;
+    auto e = Opt::const_propagation(div0, o);
+    assert(e.diagnostics.size() == 1 && e.diagnostics[0].severity == Opt::Diagnostic::Severity::Error);
+
+    // Uncalled #new body runs at branch_depth=1: warns (not Error) on WriteToImmutable
+    auto coro = B(BuiltinKind::New, {
+        P(S({make_bind("immut", make_raw8(1), 0), B(BuiltinKind::Write, {make_this_field("immut"), make_raw8(2)})})),
+        make_raw8(4096), make_raw8(4096),
+    });
+    auto cr = Opt::const_propagation(coro, o);
+    assert(cr.diagnostics.size() == 1 && cr.diagnostics[0].severity == Opt::Diagnostic::Severity::Warning &&
+           cr.diagnostics[0].kind == Opt::Diagnostic::Kind::WriteToImmutable);
+}
+
+// 7. Sparse ShapedValue known_fields join + FieldMapInsert + #allocate init + shared DAG merge
+void test_sparse_join_fieldmap_alloc_and_dag() {
+    // 7a. Sparse known_fields join: {a:10, b:1} ⊔ {a:10, b:2} -> .a folds to 10
+    auto pair = [](uint64_t a, uint64_t b) { return RunBlk({make_bind("a", make_raw8(a)), make_bind("b", make_raw8(b)), make_raw1(0)}); };
+    auto sparse_root = RunBlk({
+        make_bind("p", B(BuiltinKind::Branch, {DynCond(), P(pair(10, 1)), P(pair(10, 2))})),
+        make_break(make_deref(B(BuiltinKind::Field, {make_this_field("p"), make_symbol_expr("a")}))),
+    });
+    Opt::ConstPropOptions ao; ao.analyze_only = true;
+    auto sr = Opt::const_propagation(sparse_root, ao);
+    auto sit = sr.expr_summaries.find(sparse_root.get());
+    assert(sit != sr.expr_summaries.end() && sit->second.is_const());
+    uint64_t sv = 0; std::memcpy(&sv, std::get<Runtime::Value>(sit->second.data).ptr, 8);
+    assert(sv == 10);
+
+    // 7b. FieldMapEmpty + FieldMapInsert + seeded #block + FieldMapCount
+    auto inner_cnt = B(BuiltinKind::Block, {
+        P(make_break(I(AstRuntimeOp{RuntimeIntrinsicKind::FieldMapCount}))),
+        make_raw1(0), make_symbol_expr("map"), make_deref_field("map2"), make_raw1(0),
+    });
+    check_equiv(RunBlk({
+        make_bind("map", I(AstRuntimeOp{RuntimeIntrinsicKind::FieldMapEmpty})),
+        make_bind("sym", make_symbol_expr("x")),
+        make_bind("ptr", B(BuiltinKind::Shape, {make_raw8(0)})),
+        make_bind("map2", I(AstRuntimeOp{RuntimeIntrinsicKind::FieldMapInsert})),
+        make_break(make_deref(inner_cnt)),
+    }), 1);
+
+    // 7c. #allocate first-write to immutable slot succeeds; WriteShapeMismatch diagnoses
+    auto r_alloc = check_equiv(RunBlk({
+        make_bind("p", B(BuiltinKind::Allocate, {B(BuiltinKind::Shape, {make_raw8(0)}), make_raw1(0)})),
+        B(BuiltinKind::Write, {make_deref_field("p"), make_raw8(88)}),
+        make_break(make_deref(make_deref_field("p"))),
+    }), 88);
+    assert(r_alloc.diagnostics.empty());
+    auto bad_w = Opt::const_propagation(RunBlk({
+        make_bind("x", make_raw8(1), 1),
+        B(BuiltinKind::Write, {make_this_field("x"), make_raw1(1)}),
+        make_break(make_deref_field("x")),
+    }));
+    assert(bad_w.diagnostics.size() == 1 && bad_w.diagnostics[0].kind == Opt::Diagnostic::Kind::WriteShapeMismatch);
+
+    // 7d. Shared DAG #branch visited with both cond=1 and cond=0 -> KeepOriginal + enabled=false
+    auto shared_br = B(BuiltinKind::Branch, {make_deref_field("f"), P(make_raw8(100)), P(make_raw8(200))});
+    auto call = [&](uint8_t flag) {
+        return make_deref(B(BuiltinKind::Block, {P(make_break(shared_br)), make_raw1(0), make_symbol_expr("f"), make_raw1(flag), make_raw1(0)}));
+    };
+    auto dag = RunBlk({make_bind("r1", call(1)), make_bind("r2", call(0)), make_raw1(0)});
+    auto dr = Opt::const_propagation(dag);
+    assert(dr.stats.folded_branches == 0 && eval_snap(dr.root) == eval_snap(dag));
+    assert_summaries_valid(dr);
+
+    Opt::ConstPropOptions off; off.enabled = false;
+    auto off_r = Opt::const_propagation(dag, off);
+    assert(off_r.root.get() == dag.get() && !off_r.changed);
+}
+
+} // namespace
+
+int main() {
+    test_intrinsics();
+    test_block_alloc_seq_order();
+    test_zst_shape_preserved();
+    test_branch_pruning_and_guards();
+    test_eval_target_and_self_recursion();
+    test_diagnostics_and_trap_policy();
+    test_sparse_join_fieldmap_alloc_and_dag();
+    std::cout << "test_ast_const_prop: all tests passed!\n";
+    return 0;
+}
