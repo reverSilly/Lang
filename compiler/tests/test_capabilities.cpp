@@ -251,6 +251,7 @@ void test_install_runtime_isolation() {
     // Tier 3 compiler frontend modules must be absent in runtime-only mode
     assert(rt.field(caps_ptr, rt.symbols.intern("ast")).is_null());
     assert(rt.field(caps_ptr, rt.symbols.intern("syntax")).is_null());
+    assert(rt.field(caps_ptr, rt.symbols.intern("opt")).is_null());
     assert(rt.field(caps_ptr, rt.symbols.intern("backends")).is_null());
     assert(rt.field(caps_ptr, rt.symbols.intern("io")).is_null());
 }
@@ -632,6 +633,112 @@ static void test_backends_interpreter_emit() {
     assert(bad_kind_rejected);
 }
 
+static void test_opt_module_inline_and_const_prop() {
+    RuntimeContext rt;
+    install_all_capabilities(rt);
+    Evaluator ev(rt);
+    Frontend fe;
+
+    auto bind_proto = [&](const char* name, const char* body_src) {
+        uint64_t pid = rt.prototypes.create_ast(fe.parse(body_src));
+        rt.current_frame()->bind(rt.symbols.intern(name), rt.allocate_val(rt.make_proto(pid), false));
+    };
+    bind_proto("p_opt_off",
+        "#bind(enabled, #allocate_val(#deref(#field(#deref(#field(#this, __parent)), F)), #deref(#field(#deref(#field(#this, __parent)), F)))) ; "
+        "#drop(#field(#this, __parent))");
+    bind_proto("p_opt_bad_tp",
+        "#bind(trap_policy, #allocate_val(bogus, #deref(#field(#deref(#field(#this, __parent)), F)))) ; "
+        "#drop(#field(#this, __parent))");
+    bind_proto("p_opt_reject",
+        "#bind(trap_policy, #allocate_val(reject, #deref(#field(#deref(#field(#this, __parent)), F)))) ; "
+        "#drop(#field(#this, __parent))");
+
+    // 1. inline_small_protos: inlines #evaluate(^(hello)), returns { ast, changed=1 }, second pass changed=0
+    Value inl_eval = ev.run(fe.parse(R"(
+        #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
+        #bind(arena, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), new_arena))), #deref(#field(#this, F)))) ;
+        #bind(sym, #allocate_val(hello, #deref(#field(#this, F)))) ;
+        #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), word))), #deref(#field(#this, F)))) ;
+        #drop(#field(#this, sym)) ;
+        #bind(val, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), to_proto))), #deref(#field(#this, F)))) ;
+        #drop(#field(#this, ast)) ;
+        #bind(0, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), value))), #deref(#field(#this, F)))) ;
+        #drop(#field(#this, val)) ;
+        #bind(kind, #allocate_val(evaluate, #deref(#field(#this, F)))) ;
+        #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
+        #drop(#field(#this, 0)) ; #drop(#field(#this, kind)) ;
+        #bind(r1, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), inline_small_protos))), #deref(#field(#this, F)))) ;
+        #drop(#field(#this, ast)) ;
+        #bind(ast, #allocate_val(#deref(#field(#field(#this, r1), ast)), #deref(#field(#this, F)))) ;
+        #bind(r2, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), inline_small_protos))), #deref(#field(#this, F)))) ;
+        #bind(p, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), to_proto))), #deref(#field(#this, F)))) ;
+        #evaluate(#deref(#field(#this, p)))
+    )"));
+    assert(inl_eval.shape_addr == rt.shapes.symbol_shape);
+    assert(rt.symbols.name(rt.as<SymbolId>(inl_eval)) == "hello");
+    assert(rt.as<uint8_t>(rt.deref(rt.field(rt.current_frame()->field(rt.symbols.intern("r1")), rt.symbols.intern("changed")))) == 1);
+    assert(rt.as<uint8_t>(rt.deref(rt.field(rt.current_frame()->field(rt.symbols.intern("r2")), rt.symbols.intern("changed")))) == 0);
+
+    // 2. const_propagation: folds #shape(hello) -> symbol_shape constant, changed=1; enabled=false -> changed=0
+    const std::string src_cp = "#shape(hello)";
+    rt.current_frame()->bind(rt.symbols.intern("src_cp"),
+             rt.allocate_val(rt.make_raw_bytes(src_cp.data(), src_cp.size()), false));
+
+    Value cp_eval = ev.run(fe.parse(R"(
+        #drop(#field(#this, ast)) ; #drop(#field(#this, p)) ;
+        #bind(fe, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), new_layer0))), #deref(#field(#this, F)))) ;
+        #bind(src, #allocate_val(#deref(#field(#this, src_cp)), #deref(#field(#this, F)))) ;
+        #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
+        #bind(options, #block(#deref(#field(#this, p_opt_off)), #deref(#field(#this, F)), __parent, #this, #deref(#field(#this, F)))) ;
+        #bind(cp_off, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), const_propagation))), #deref(#field(#this, F)))) ;
+        #drop(#field(#this, options)) ;
+        #bind(cp_on, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), const_propagation))), #deref(#field(#this, F)))) ;
+        #drop(#field(#this, ast)) ;
+        #bind(ast, #allocate_val(#deref(#field(#field(#this, cp_on), ast)), #deref(#field(#this, F)))) ;
+        #bind(p, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), to_proto))), #deref(#field(#this, F)))) ;
+        #evaluate(#deref(#field(#this, p)))
+    )"));
+    assert(cp_eval.shape_addr == rt.shapes.pointer_shape);
+    assert(rt.as<PointerLayout>(cp_eval).addr == rt.shapes.symbol_shape);
+    assert(rt.as<uint8_t>(rt.deref(rt.field(rt.current_frame()->field(rt.symbols.intern("cp_off")), rt.symbols.intern("changed")))) == 0);
+    assert(rt.as<uint8_t>(rt.deref(rt.field(rt.current_frame()->field(rt.symbols.intern("cp_on")), rt.symbols.intern("changed")))) == 1);
+
+    // 3. Reject invalid options.trap_policy and reject unconditional trap when trap_policy = reject
+    const std::string src_trap = "#deref(#field(#this, missing_slot))";
+    rt.current_frame()->bind(rt.symbols.intern("src_trap"),
+             rt.allocate_val(rt.make_raw_bytes(src_trap.data(), src_trap.size()), false));
+    bool bad_policy_rejected = false;
+    try {
+        (void)ev.run(fe.parse(R"(
+            #drop(#field(#this, src)) ; #drop(#field(#this, ast)) ;
+            #bind(src, #allocate_val(#deref(#field(#this, src_trap)), #deref(#field(#this, F)))) ;
+            #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
+            #bind(options, #block(#deref(#field(#this, p_opt_bad_tp)), #deref(#field(#this, F)), __parent, #this, #deref(#field(#this, F)))) ;
+            #evaluate(#deref(#field(#field(#field(#this, capabilities), opt), const_propagation)))
+        )"));
+    } catch (const std::runtime_error& e) {
+        bad_policy_rejected = std::string(e.what()).find("unsupported options.trap_policy") != std::string::npos;
+    }
+    assert(bad_policy_rejected);
+
+    bool trap_rejected = false;
+    try {
+        (void)ev.run(fe.parse(R"(
+            #drop(#field(#this, options)) ;
+            #bind(options, #block(#deref(#field(#this, p_opt_reject)), #deref(#field(#this, F)), __parent, #this, #deref(#field(#this, F)))) ;
+            #evaluate(#deref(#field(#field(#field(#this, capabilities), opt), const_propagation)))
+        )"));
+    } catch (const std::runtime_error& e) {
+        trap_rejected = std::string(e.what()).find("capabilities.opt.const_propagation:") != std::string::npos;
+    }
+    assert(trap_rejected);
+
+    (void)ev.run(fe.parse(R"(
+        #evaluate(#deref(#field(#field(#field(#this, capabilities), ast), destroy_arena))) ;
+        #evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), destroy_frontend)))
+    )"));
+}
+
 int main() {
     test_io_read_write_and_symbols_intern();
     test_intrinsics_bytes_u8_and_eq_shape();
@@ -641,6 +748,7 @@ int main() {
     test_install_runtime_isolation();
     test_backends_interpreter_run_isolation();
     test_backends_interpreter_emit();
+    test_opt_module_inline_and_const_prop();
     std::cout << "All Capabilities C++ tests passed!" << std::endl;
     return 0;
 }
