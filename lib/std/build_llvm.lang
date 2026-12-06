@@ -5,8 +5,9 @@
 !   1. Stages `lib/std/libc.lang` & reuses pre-staged `raii_mem`               !
 !   2. Reads & parses <program.lang> from `args.1`                             !
 !   3. Lifts `libc` and `mem` into target Ast                                  !
-!   4. Emits relocatable `.o` Artifact via `capabilities.backends.llvm.emit`   !
-!   5. Writes `.o` bytes to `args.2`                                           !
+!   4. Runs Core AST opt loop (`inline_small_protos` <-> `const_propagation`)  !
+!   5. Emits relocatable `.o` Artifact via `capabilities.backends.llvm.emit`   !
+!   6. Writes `.o` bytes to `args.2`                                           !
 ! ============================================================================ !
 
 ! 1. Stage lib/std/libc.lang at compile time -> pure stageable `libc` value !
@@ -39,13 +40,31 @@ a_bind_mem   := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, 
 
 ast := #block($.ev, $.F, f, $.c_ast.seq, $.F, arena, $.arena, $.F, \0, $.a_bind_libc, $.F, \1, $.a_bind_mem, $.F, \2, $.user_ast, $.F) ;
 
-! 5. Emit relocatable object file Artifact from LLVM backend !
+! 5. Run Core AST optimization convergence loop (inline_small_protos <-> const_propagation) !
+c_opt     := $.caps.opt ;
+opt_T     := $.caps.constants.\true ;
+opt_ast   := #allocate_val($.ast, $.opt_T) ;
+opt_round := #allocate_val(0, $.opt_T) ;
+opt_more  := #allocate_val(true, $.opt_T) ;
+(
+    r_inl := #block($.ev, $.F, f, $.c_opt.inline_small_protos, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F) ;
+    r_cp  := #block($.ev, $.F, f, $.c_opt.const_propagation,   $.F, arena, $.arena, $.F, ast, $.r_inl.ast, $.F) ;
+    .opt_ast = $.r_cp.ast ;
+    .opt_round = $.opt_round + 1 ;
+    .opt_more = #branch($.r_cp.changed, ^( $.opt_round < 4 ), ^( false )) ;
+    #drop(.r_inl) ; #drop(.r_cp)
+) while $.opt_more ;
+#drop(.ast) ;
+ast := $.opt_ast ;
+#drop(.opt_ast) ; #drop(.opt_round) ; #drop(.opt_more) ; #drop(.opt_T) ; #drop(.c_opt) ;
+
+! 6. Emit relocatable object file Artifact from LLVM backend !
 options := $#block(^( #this ), $.F, kind, object, $.F, opt_level, O2, $.F) ;
 art := #evaluate($.caps.backends.llvm.emit) ;
 #drop(.options) ;
 #drop(.ast) ;
 
-! 6. Write `.o` bytes to `args.2` !
+! 7. Write `.o` bytes to `args.2` !
 path := $.args.\2 ;
 bytes := $.art.bytes ;
 #evaluate($.c_io.write_file) ;

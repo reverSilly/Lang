@@ -1,8 +1,6 @@
 #pragma once
 
 #include "../ast/Ast.h"
-#include "../opt/AstConstProp.h"
-#include "../opt/AstInline.h"
 #include "../utility/VirtualStack.h"
 
 #include <cstdint>
@@ -20,8 +18,6 @@ struct LlvmEmitOptions {
     LlvmEmitKind kind = LlvmEmitKind::Object;
     std::string target_triple; // Empty means host default target triple.
     uint8_t opt_level = 0;     // 0, 1, 2, or 3.
-    Opt::InlineOptions inline_opts{};
-    Opt::ConstPropOptions const_prop_opts{};
     uint64_t frame_bytes = Utility::VirtualStack::kDefaultReserveBytes;
     uint64_t scratch_bytes = Utility::VirtualStack::kDefaultReserveBytes;
 };
