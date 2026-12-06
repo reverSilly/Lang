@@ -329,6 +329,12 @@ struct FrameStack {
         }
         return nullptr;
     }
+    // Two-tier soundness contract:
+    // - clobber_all_frames: unknown Lang calls/blocks/drops may #write or #drop ancestor frames via __parent.
+    // - weaken_all_mut: #write, FFI, and #resume cannot #drop active coroutine frames (Coroutine::drop_in_chain).
+    void clobber_all_frames() {
+        for (auto& f : frames) f.clobber_all();
+    }
     void weaken_all_mut(const ShapeArena& shapes) {
         for (auto& f : frames) f.weaken_mut_slots(shapes);
     }
@@ -443,22 +449,27 @@ AbstractValue merge_branch_stacks(const ShapeArena& shapes, const ConstPropOptio
 // 4. AST Structural Utilities
 // ============================================================================
 
-struct ScanResult { size_t nodes = 0; bool has_direct_bind = false; };
+struct ScanResult { bool has_direct_bind = false; bool has_drop = false; };
 
-ScanResult scan_expr(const Ast::Expr* root, size_t limit) {
+ScanResult scan_expr(const Ast::Expr* root) {
     ScanResult res;
     if (!root) return res;
-    std::vector<const Ast::Expr*> stk{root};
-    while (!stk.empty() && res.nodes <= limit) {
-        const Ast::Expr* e = stk.back();
+    std::unordered_set<const Ast::Expr*> seen;
+    std::vector<std::pair<const Ast::Expr*, bool>> stk{{root, true}};
+    while (!stk.empty()) {
+        auto [e, direct] = stk.back();
         stk.pop_back();
-        if (!e) continue;
-        ++res.nodes;
-        if (const auto* seq = std::get_if<Ast::SequenceExpr>(&e->node)) {
-            for (const auto& i : seq->items) stk.push_back(i.get());
+        if (!e || !seen.insert(e).second) continue;
+        if (const auto* ve = std::get_if<Ast::ValueExpr>(&e->node)) {
+            if (const auto* ap = std::get_if<Ast::AstProtoVal>(&ve->value.data); ap && ap->ast) {
+                stk.push_back({ap->ast.get(), false});
+            }
+        } else if (const auto* seq = std::get_if<Ast::SequenceExpr>(&e->node)) {
+            for (const auto& i : seq->items) stk.push_back({i.get(), direct});
         } else if (const auto* b = std::get_if<Ast::BuiltinExpr>(&e->node)) {
-            if (b->kind == Ast::BuiltinKind::Bind) res.has_direct_bind = true;
-            for (const auto& a : b->args) stk.push_back(a.get());
+            if (direct && b->kind == Ast::BuiltinKind::Bind) res.has_direct_bind = true;
+            if (b->kind == Ast::BuiltinKind::Drop) res.has_drop = true;
+            for (const auto& a : b->args) stk.push_back({a.get(), direct});
         }
     }
     return res;
@@ -772,7 +783,7 @@ private:
                     if (r.trapped) return {AbstractValue::bottom(), false};
                     if (r.slot) r.frame->drop_slot(ss->slot_id);
                 } else {
-                    for (auto& f : fs.frames) f.clobber_all();
+                    fs.clobber_all_frames();
                 }
                 return {unit_val(), false};
             }
@@ -944,10 +955,10 @@ private:
         const auto* ap = obj ? std::get_if<AstProto>(&obj->payload) : nullptr;
         if (!ap || !ap->ast) {
             has_unknown_call_ = true;
-            fs.cur().mode = FrameEnv::Mode::Dynamic;
-            fs.weaken_all_mut(rt.shapes);
+            fs.clobber_all_frames();
             return {AbstractValue::shaped(ptr_sl), false};
         }
+
         if (std::find(active_protos_.begin(), active_protos_.end(), ap->ast.get()) != active_protos_.end()) {
             self_rec_protos_.insert(ap->ast.get());
             fs.cur().flow = FlowState::Diverged;
@@ -993,7 +1004,7 @@ private:
     EvalRes eval_proto(const Ast::Expr* site, const AbstractValue& pval, FrameStack& fs, size_t depth) {
         auto pid = read_const<uint64_t>(pval, rt.shapes.prototype_shape);
         const PrototypeObject* obj = pid ? rt.prototypes.get(*pid) : nullptr;
-        if (!obj) { has_unknown_call_ = true; fs.cur().clobber_all(); return {AbstractValue::top(), false}; }
+        if (!obj) { has_unknown_call_ = true; fs.clobber_all_frames(); return {AbstractValue::top(), false}; }
 
         return std::visit(Utility::Overloaded{
             [&](const IntrinsicProto& ip) -> EvalRes { return eval_intrinsic_abs(site, ip.spec, fs, depth); },
@@ -1005,14 +1016,18 @@ private:
                     fs.cur().flow = FlowState::Diverged;
                     return {AbstractValue::bottom(), false};
                 }
-                ScanResult sc = scan_expr(body, SIZE_MAX);
+                ScanResult sc = scan_expr(body);
 
                 const bool known_rec = self_rec_protos_.contains(body);
                 FrameStack saved = known_rec ? FrameStack{} : fs;
                 auto run_body = [&](bool pre_degrade) {
                     if (pre_degrade) {
-                        fs.weaken_all_mut(rt.shapes);
-                        if (sc.has_direct_bind) fs.cur().mode = FrameEnv::Mode::Dynamic;
+                        if (sc.has_drop) {
+                            fs.clobber_all_frames();
+                        } else {
+                            fs.weaken_all_mut(rt.shapes);
+                            if (sc.has_direct_bind) fs.cur().mode = FrameEnv::Mode::Dynamic;
+                        }
                     }
                     active_protos_.push_back(body);
                     EvalRes r = eval_expr(body, fs, depth);
@@ -1029,7 +1044,7 @@ private:
             [&](const auto& ffi) -> EvalRes {
                 if constexpr (std::is_same_v<std::decay_t<decltype(ffi)>, NativeProto>) {
                     has_unknown_call_ = true;
-                    fs.cur().clobber_all();
+                    fs.clobber_all_frames();
                     return {AbstractValue::top(), false};
                 } else {
                     fs.weaken_all_mut(rt.shapes);

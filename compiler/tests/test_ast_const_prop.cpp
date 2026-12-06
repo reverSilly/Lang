@@ -356,6 +356,59 @@ void test_sparse_join_fieldmap_alloc_and_dag() {
     assert(got == 20);
 }
 
+void test_ancestor_clobber_and_coro_soundness() {
+    Opt::ConstPropOptions ao;
+    ao.analyze_only = true;
+
+    // 8a. Unknown proto call inside a child block must clobber ancestor mut & imm slots
+    //     (callee may #write mut or #drop imm in ancestor frames via __parent).
+    auto read_imm_a = make_deref_field("imm");
+    auto read_mut_a = make_deref_field("m");
+    auto unk_proto_prog = RunBlk({
+        make_bind("imm", make_raw8(42), false),
+        make_bind("m", make_raw8(10), true),
+        B(BuiltinKind::Block, {P(B(BuiltinKind::Evaluate, {make_deref(B(BuiltinKind::In, {}))})), make_raw1(0)}),
+        read_imm_a,
+        make_break(read_mut_a),
+    });
+    auto r_a = Opt::const_propagation(unk_proto_prog, ao);
+    assert(!r_a.expr_summaries.at(read_imm_a.get()).is_const());
+    assert(!r_a.expr_summaries.at(read_mut_a.get()).is_const());
+
+    // 8b. Unknown #block body must clobber parent/ancestor frame slots (including imm via #drop).
+    auto read_imm_b = make_deref_field("imm");
+    auto read_mut_b = make_deref_field("m");
+    auto unk_blk_prog = RunBlk({
+        make_bind("imm", make_raw8(7), false),
+        make_bind("m", make_raw8(9), true),
+        B(BuiltinKind::Block, {make_deref(B(BuiltinKind::In, {})), make_raw1(0)}),
+        read_imm_b,
+        make_break(read_mut_b),
+    });
+    auto r_b = Opt::const_propagation(unk_blk_prog, ao);
+    assert(!r_b.expr_summaries.at(read_imm_b.get()).is_const());
+    assert(!r_b.expr_summaries.at(read_mut_b.get()).is_const());
+
+    // 8c. #resume weakens mut slots across coroutines but preserves immutable slots
+    //     (Coroutine::drop_in_chain forbids cross-coroutine #drop).
+    auto read_imm_c = make_deref_field("imm");
+    auto read_mut_c = make_deref_field("m");
+    auto resume_prog = RunBlk({
+        make_bind("imm", make_raw8(99), false),
+        make_bind("m", make_raw8(1), true),
+        B(BuiltinKind::Resume, {B(BuiltinKind::Caller, {}), make_raw8(0)}),
+        read_mut_c,
+        make_break(read_imm_c),
+    });
+    auto r_c = Opt::const_propagation(resume_prog, ao);
+    assert(!r_c.expr_summaries.at(read_mut_c.get()).is_const());
+    assert(r_c.expr_summaries.at(read_imm_c.get()).is_const());
+    auto imm_val = std::get<Runtime::Value>(r_c.expr_summaries.at(read_imm_c.get()).data);
+    uint64_t got_imm = 0;
+    std::memcpy(&got_imm, imm_val.ptr, sizeof(got_imm));
+    assert(got_imm == 99);
+}
+
 } // namespace
 
 int main() {
@@ -366,6 +419,7 @@ int main() {
     test_eval_target_and_self_recursion();
     test_diagnostics_and_trap_policy();
     test_sparse_join_fieldmap_alloc_and_dag();
+    test_ancestor_clobber_and_coro_soundness();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;
 }
