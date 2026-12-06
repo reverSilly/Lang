@@ -291,6 +291,41 @@ void test_sparse_join_fieldmap_alloc_and_dag() {
     Opt::ConstPropOptions off; off.enabled = false;
     auto off_r = Opt::const_propagation(dag, off);
     assert(off_r.root.get() == dag.get() && !off_r.changed);
+
+    // 7e. Host PointerLayout.addr / shape_ptr must never fold into a process-local raw8 literal
+    auto ptr_addr_read = make_deref(B(BuiltinKind::Field, {make_this_field("s"), make_symbol_expr("addr")}));
+    auto host_ptr_ast = RunBlk({
+        make_bind("s", B(BuiltinKind::Shape, {make_raw8(0)})),
+        make_break(ptr_addr_read),
+    });
+    Opt::ConstPropOptions ao_hp; ao_hp.analyze_only = true;
+    auto hpr_ao = Opt::const_propagation(host_ptr_ast, ao_hp);
+    const auto& addr_sum = hpr_ao.expr_summaries.at(ptr_addr_read.get());
+    assert(!addr_sum.is_const());
+    assert(addr_sum.shape_layout(hpr_ao.rt->shapes) == reinterpret_cast<const Runtime::ShapeLayout*>(hpr_ao.rt->shapes.raw8_shape));
+    auto hpr = Opt::const_propagation(host_ptr_ast);
+    assert(eval_snap(hpr.root).size == 8);
+
+    // 7f. Shared proto called from both a modeled site and a budget-skipped caller must not specialize
+    auto shared_body = make_deref_field("v");
+    auto shared_proto = P(shared_body);
+    auto big_caller = P(S({
+        make_bind("v", make_raw8(20)),
+        make_raw8(1), make_raw8(2), make_raw8(3), make_raw8(4),
+        make_raw8(5), make_raw8(6), make_raw8(7), make_raw8(8),
+        make_break(B(BuiltinKind::Evaluate, {shared_proto})),
+    }));
+    auto shared_prog = RunBlk({
+        make_bind("r1", make_deref(B(BuiltinKind::Block, {P(make_break(B(BuiltinKind::Evaluate, {shared_proto}))), make_raw1(0), make_symbol_expr("v"), make_raw8(10), make_raw1(0)}))),
+        make_bind("r2", make_deref(B(BuiltinKind::Block, {big_caller, make_raw1(0)}))),
+        make_break(make_deref_field("r2")),
+    });
+    Opt::ConstPropOptions tight; tight.max_eval_nodes = 8;
+    auto shr = Opt::const_propagation(shared_prog, tight);
+    auto snap = eval_snap(shr.root);
+    assert(snap == eval_snap(shared_prog));
+    uint64_t got = 0; std::memcpy(&got, snap.bytes.data(), sizeof(got));
+    assert(got == 20);
 }
 
 } // namespace
