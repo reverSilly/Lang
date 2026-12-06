@@ -43,26 +43,26 @@ Value read_slot_bytes(RuntimeContext& rt, SymbolId sym, uint8_t expected_width) 
     return v;
 }
 
-Value read_named_slot(RuntimeContext& rt, std::string_view name) {
+std::array<Value, 3> read_intrinsic_inputs(RuntimeContext& rt, const IntrinsicSignature& sig) {
     FrameDesc* f = rt.current_frame();
     if (!f) throw std::runtime_error("intrinsic: no active frame");
-    SymbolId sym = rt.symbols.intern(name);
-    PointerLayout p = f->field(sym);
-    if (p.is_null()) {
-        throw std::runtime_error("intrinsic: missing required field '" + std::string(name) + "' in #this");
+    std::array<Value, 3> out{};
+    const auto params = sig.params();
+    for (size_t i = 0; i < params.size(); ++i) {
+        PointerLayout p = f->field(params[i].sym);
+        if (p.is_null()) {
+            throw std::runtime_error(
+                "intrinsic: missing required field '" + std::string(params[i].name) + "' in #this");
+        }
+        Value v = rt.deref(p);
+        if (params[i].shape && v.shape_addr != reinterpret_cast<uint64_t>(params[i].shape)) {
+            throw std::runtime_error(
+                "intrinsic: field '" + std::string(params[i].name) + "' shape mismatch (got " +
+                rt.describe_shape(v.shape_addr) + ")");
+        }
+        out[i] = v;
     }
-    return rt.deref(p);
-}
-
-Value read_typed_slot(
-    RuntimeContext& rt, std::string_view name, uint64_t expected_shape, const char* type_label) {
-    Value v = read_named_slot(rt, name);
-    if (v.shape_addr != expected_shape) {
-        throw std::runtime_error(
-            "intrinsic: field '" + std::string(name) + "' must be " + std::string(type_label) +
-            " (got " + rt.describe_shape(v.shape_addr) + ")");
-    }
-    return v;
+    return out;
 }
 
 } // namespace
@@ -266,6 +266,8 @@ Value eval_intrinsic(RuntimeContext& rt, const IntrinsicSpec& spec) {
 
         [&](const RuntimeOp& op) -> Value {
             Profiler::record_intrinsic(op.op);
+            const auto sig = runtime_intrinsic_signature(op.op);
+            const auto in = read_intrinsic_inputs(rt, sig);
             using K = RuntimeIntrinsicKind;
             switch (op.op) {
                 case K::FieldMapEmpty: {
@@ -274,72 +276,52 @@ Value eval_intrinsic(RuntimeContext& rt, const IntrinsicSpec& spec) {
                     return rt.push(rt.shapes.field_map_shape, fm);
                 }
                 case K::FieldMapIsEmpty: {
-                    auto fm = rt.as<FieldMapInline>(read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap"));
+                    auto fm = rt.as<FieldMapInline>(in[0]);
                     return flag_out(lang_bc_field_map_is_empty(&fm) != 0);
                 }
                 case K::FieldMapCount: {
-                    auto fm = rt.as<FieldMapInline>(read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap"));
+                    auto fm = rt.as<FieldMapInline>(in[0]);
                     return rt.push<uint64_t>(rt.shapes.raw8_shape, lang_bc_field_map_count(&fm));
                 }
                 case K::FieldMapGet: {
-                    auto fm = rt.as<FieldMapInline>(read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap"));
-                    auto sym = rt.as<SymbolId>(read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol"));
+                    auto fm = rt.as<FieldMapInline>(in[0]);
                     PointerLayout out{};
-                    lang_bc_field_map_get(&fm, sym, &out);
+                    lang_bc_field_map_get(&fm, rt.as<SymbolId>(in[1]), &out);
                     return rt.make_pointer(out);
                 }
                 case K::FieldMapAt: {
-                    auto fm = rt.as<FieldMapInline>(read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap"));
-                    auto idx = rt.as<uint64_t>(read_typed_slot(rt, "index", rt.shapes.raw8_shape, "raw8"));
+                    auto fm = rt.as<FieldMapInline>(in[0]);
                     FieldEntry out{};
-                    lang_bc_field_map_at(&fm, idx, &out);
+                    lang_bc_field_map_at(&fm, rt.as<uint64_t>(in[1]), &out);
                     return rt.push(rt.shapes.field_entry_shape, out);
                 }
                 case K::FieldMapInsert: {
-                    auto fm = rt.as<FieldMapInline>(read_typed_slot(rt, "map", rt.shapes.field_map_shape, "FieldMap"));
-                    auto sym = rt.as<SymbolId>(read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol"));
-                    auto ptr = rt.as<PointerLayout>(read_typed_slot(rt, "ptr", rt.shapes.pointer_shape, "Pointer"));
-                    auto next = rt.shapes.field_maps.insert(fm, sym, ptr);
+                    auto next = rt.shapes.field_maps.insert(
+                        rt.as<FieldMapInline>(in[0]), rt.as<SymbolId>(in[1]), rt.as<PointerLayout>(in[2]));
                     return rt.push(rt.shapes.field_map_shape, next);
                 }
                 case K::FieldMapPtrShape: {
-                    auto p = rt.as<PointerLayout>(read_typed_slot(rt, "ptr", rt.shapes.pointer_shape, "Pointer"));
+                    auto ptr = rt.as<PointerLayout>(in[0]);
                     PointerLayout out{};
-                    lang_bc_field_map_ptr_shape(&p, rt.shapes.shape_meta, &out);
+                    lang_bc_field_map_ptr_shape(&ptr, rt.shapes.shape_meta, &out);
                     return rt.make_pointer(out);
                 }
-                case K::InternShape: {
-                    auto sl = rt.as<ShapeLayout>(read_typed_slot(rt, "shape", rt.shapes.shape_meta, "Shape"));
-                    return rt.make_pointer(rt.intern_shape(sl));
-                }
-                case K::SymbolByteLen: {
-                    auto sym = rt.as<SymbolId>(read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol"));
-                    return rt.push<uint64_t>(rt.shapes.raw8_shape, rt.symbols.name(sym).size());
-                }
-                case K::SymbolByteAt: {
-                    auto sym = rt.as<SymbolId>(read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol"));
-                    auto idx = rt.as<uint64_t>(read_typed_slot(rt, "index", rt.shapes.raw8_shape, "raw8"));
-                    return rt.push<uint8_t>(rt.shapes.raw1_shape, rt.symbol_byte_at(sym, idx));
-                }
-                case K::SymbolToBytes: {
-                    auto sym = rt.as<SymbolId>(read_typed_slot(rt, "sym", rt.shapes.symbol_shape, "Symbol"));
-                    return rt.make_raw_bytes(rt.symbols.name(sym));
-                }
-                case K::SymbolInternBytes: {
-                    return rt.make_symbol(rt.symbol_intern_bytes(read_named_slot(rt, "bytes")));
-                }
-                case K::BytesAt: {
-                    auto idx = rt.as<uint64_t>(read_typed_slot(rt, "index", rt.shapes.raw8_shape, "raw8"));
-                    return rt.push<uint8_t>(rt.shapes.raw1_shape, rt.bytes_at(read_named_slot(rt, "bytes"), idx));
-                }
-                case K::BytesSlice: {
-                    auto start = rt.as<uint64_t>(read_typed_slot(rt, "start", rt.shapes.raw8_shape, "raw8"));
-                    auto len = rt.as<uint64_t>(read_typed_slot(rt, "len", rt.shapes.raw8_shape, "raw8"));
-                    return rt.bytes_slice(read_named_slot(rt, "bytes"), start, len);
-                }
-                case K::BytesConcat: {
-                    return rt.bytes_concat(read_named_slot(rt, "lhs"), read_named_slot(rt, "rhs"));
-                }
+                case K::InternShape:
+                    return rt.make_pointer(rt.intern_shape(rt.as<ShapeLayout>(in[0])));
+                case K::SymbolByteLen:
+                    return rt.push<uint64_t>(rt.shapes.raw8_shape, rt.symbols.name(rt.as<SymbolId>(in[0])).size());
+                case K::SymbolByteAt:
+                    return rt.push<uint8_t>(rt.shapes.raw1_shape, rt.symbol_byte_at(rt.as<SymbolId>(in[0]), rt.as<uint64_t>(in[1])));
+                case K::SymbolToBytes:
+                    return rt.make_raw_bytes(rt.symbols.name(rt.as<SymbolId>(in[0])));
+                case K::SymbolInternBytes:
+                    return rt.make_symbol(rt.symbol_intern_bytes(in[0]));
+                case K::BytesAt:
+                    return rt.push<uint8_t>(rt.shapes.raw1_shape, rt.bytes_at(in[0], rt.as<uint64_t>(in[1])));
+                case K::BytesSlice:
+                    return rt.bytes_slice(in[0], rt.as<uint64_t>(in[1]), rt.as<uint64_t>(in[2]));
+                case K::BytesConcat:
+                    return rt.bytes_concat(in[0], in[1]);
             }
             throw std::runtime_error("Runtime::eval_intrinsic: unknown RuntimeIntrinsicKind");
         },
