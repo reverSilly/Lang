@@ -77,11 +77,21 @@ Value slice_field(Value base, const FieldEntry& fe) noexcept {
                                     : Value{fe.sub_shape_addr(), base.ptr + fe.offset()};
 }
 
-AbstractValue field_at_idx(const AbstractValue& av, const ShapeLayout* sl, uint32_t idx) {
+AbstractValue field_at_idx(const AbstractValue& av, const ShapeArena& shapes, const ShapeLayout* sl, uint32_t idx) {
     if (!sl || idx >= sl->fields.count) return AbstractValue::top();
     const FieldEntry& fe = sl->fields.entries_begin()[idx];
     if (const auto* cv = std::get_if<Value>(&av.data)) {
-        return AbstractValue::constant(slice_field(*cv, fe));
+        Value sub_v = slice_field(*cv, fe);
+        const uint64_t sh_addr = addr_of(sl);
+        const bool is_host_ptr_field =
+            (sh_addr == shapes.pointer_shape && (fe.offset() == 0 || fe.offset() == 8)) ||
+            (sh_addr == shapes.field_map_shape && (fe.offset() == 0 || fe.offset() == 16));
+        if (is_host_ptr_field && sub_v.ptr) {
+            uint64_t raw = 0;
+            std::memcpy(&raw, sub_v.ptr, sizeof(raw));
+            if (raw != 0) return AbstractValue::shaped(sl_of(fe.sub_shape_addr()));
+        }
+        return AbstractValue::constant(sub_v);
     }
     if (const auto* sv = std::get_if<ShapedValue>(&av.data)) {
         auto it = std::lower_bound(sv->known_fields.begin(), sv->known_fields.end(), idx,
@@ -97,7 +107,7 @@ AbstractValue read_field_at(const AbstractValue& root, const ShapeArena& shapes,
                             const std::vector<uint32_t>& path) {
     AbstractValue cur = root;
     for (uint32_t idx : path) {
-        cur = field_at_idx(cur, cur.shape_layout(shapes), idx);
+        cur = field_at_idx(cur, shapes, cur.shape_layout(shapes), idx);
         if (cur.is_top()) break;
     }
     return cur;
@@ -126,7 +136,7 @@ AbstractValue write_field_at(Utility::VirtualStack& pool, const ConstPropOptions
     if (!sl || idx >= sl->fields.count) return AbstractValue::top();
 
     const FieldEntry& fe = sl->fields.entries_begin()[idx];
-    AbstractValue sub_next = write_field_at(pool, opts, field_at_idx(root, sl, idx), shapes, path, new_val, depth + 1);
+    AbstractValue sub_next = write_field_at(pool, opts, field_at_idx(root, shapes, sl, idx), shapes, path, new_val, depth + 1);
 
     if (const auto* cv = std::get_if<Value>(&root.data)) {
         if (const auto* sub_cv = std::get_if<Value>(&sub_next.data)) {
@@ -197,7 +207,7 @@ AbstractValue join_values(const ShapeArena& shapes, const ConstPropOptions& opts
     // Unified sparse field-wise intersection across Value / ShapedValue combinations.
     std::vector<std::pair<uint32_t, AbstractValue>> known;
     auto merge_idx = [&](uint32_t idx) {
-        AbstractValue fj = join_values(shapes, opts, field_at_idx(a, sl, idx), field_at_idx(b, sl, idx), depth + 1);
+        AbstractValue fj = join_values(shapes, opts, field_at_idx(a, shapes, sl, idx), field_at_idx(b, shapes, sl, idx), depth + 1);
         if (!is_trivial_unknown(fj)) known.emplace_back(idx, std::move(fj));
     };
     if (sa && sb) {
@@ -497,10 +507,23 @@ public:
         collect_protos(root.get(), protos, seen_e, seen_p);
         for (size_t i = 0; i < protos.size(); ++i) {
             collect_protos(protos[i], protos, seen_e, seen_p);
-            if (auto it = records.find(protos[i]); it == records.end() || !it->second.visited) {
-                FrameStack fs;
-                fs.frames.push_back(FrameEnv{});
-                eval_expr(protos[i], fs, 1);
+        }
+        std::unordered_set<const Ast::Expr*> dyn_done;
+        bool progress = true;
+        while (progress) {
+            progress = false;
+            for (const Ast::Expr* body : protos) {
+                if (dyn_done.contains(body)) continue;
+                const bool visited = records.contains(body) && records[body].visited;
+                if (!visited || has_unknown_call_ || unmodeled_protos_.contains(body)) {
+                    dyn_done.insert(body);
+                    progress = true;
+                    FrameStack fs;
+                    FrameEnv env;
+                    env.mode = FrameEnv::Mode::Dynamic;
+                    fs.frames.push_back(std::move(env));
+                    eval_expr(body, fs, 1);
+                }
             }
         }
     }
@@ -508,6 +531,8 @@ public:
 private:
     std::vector<const Ast::Expr*> active_protos_;
     std::unordered_set<const Ast::Expr*> self_rec_protos_;
+    std::unordered_set<const Ast::Expr*> unmodeled_protos_;
+    bool has_unknown_call_ = false;
 
     AbstractValue unit_val() const noexcept { return AbstractValue::constant(Value{rt.shapes.unit_shape, nullptr}); }
 
@@ -845,7 +870,14 @@ private:
         auto is_mut = read_const<uint8_t>(args[1].val, rt.shapes.raw1_shape);
         const PrototypeObject* obj = pid ? rt.prototypes.get(*pid) : nullptr;
         const auto* ap = obj ? std::get_if<AstProto>(&obj->payload) : nullptr;
-        if (!ap || !ap->ast || scan_expr(ap->ast.get(), opts.max_eval_nodes).nodes > opts.max_eval_nodes) {
+        if (!ap || !ap->ast) {
+            has_unknown_call_ = true;
+            fs.cur().mode = FrameEnv::Mode::Dynamic;
+            fs.weaken_all_mut(rt.shapes);
+            return {AbstractValue::shaped(ptr_sl), false};
+        }
+        if (scan_expr(ap->ast.get(), opts.max_eval_nodes).nodes > opts.max_eval_nodes) {
+            unmodeled_protos_.insert(ap->ast.get());
             fs.cur().mode = FrameEnv::Mode::Dynamic;
             fs.weaken_all_mut(rt.shapes);
             return {AbstractValue::shaped(ptr_sl), false};
@@ -895,7 +927,7 @@ private:
     EvalRes eval_proto(const Ast::Expr* site, const AbstractValue& pval, FrameStack& fs, size_t depth) {
         auto pid = read_const<uint64_t>(pval, rt.shapes.prototype_shape);
         const PrototypeObject* obj = pid ? rt.prototypes.get(*pid) : nullptr;
-        if (!obj) { fs.cur().clobber_all(); return {AbstractValue::top(), false}; }
+        if (!obj) { has_unknown_call_ = true; fs.cur().clobber_all(); return {AbstractValue::top(), false}; }
 
         return std::visit(Utility::Overloaded{
             [&](const IntrinsicProto& ip) -> EvalRes { return eval_intrinsic_abs(site, ip.spec, fs, depth); },
@@ -908,7 +940,7 @@ private:
                     return {AbstractValue::bottom(), false};
                 }
                 ScanResult sc = scan_expr(body, opts.max_eval_nodes);
-                if (sc.nodes > opts.max_eval_nodes) { fs.cur().clobber_all(); return {AbstractValue::top(), false}; }
+                if (sc.nodes > opts.max_eval_nodes) { unmodeled_protos_.insert(body); fs.cur().clobber_all(); return {AbstractValue::top(), false}; }
 
                 const bool known_rec = self_rec_protos_.contains(body);
                 FrameStack saved = known_rec ? FrameStack{} : fs;
@@ -931,6 +963,7 @@ private:
             },
             [&](const auto& ffi) -> EvalRes {
                 if constexpr (std::is_same_v<std::decay_t<decltype(ffi)>, NativeProto>) {
+                    has_unknown_call_ = true;
                     fs.cur().clobber_all();
                     return {AbstractValue::top(), false};
                 } else {
