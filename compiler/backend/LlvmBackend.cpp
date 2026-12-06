@@ -26,7 +26,6 @@
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
 
-#include <algorithm>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -1257,28 +1256,6 @@ LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast, const LlvmEmitOptions& opts) {
     set_module_triple_compat(mod, triple);
     mod.setDataLayout(tm->createDataLayout());
 
-    Ast::ExprPtr lowered_ast = ast;
-    const size_t max_rounds = (opts.inline_opts.enabled && opts.const_prop_opts.enabled)
-        ? std::max<size_t>(1, opts.const_prop_opts.max_opt_rounds)
-        : 1;
-    for (size_t round = 0; round < max_rounds; ++round) {
-        if (opts.inline_opts.enabled) {
-            lowered_ast = Opt::inline_small_protos(lowered_ast, opts.inline_opts).root;
-        }
-        bool folded = false;
-        if (opts.const_prop_opts.enabled) {
-            auto cp = Opt::const_propagation(lowered_ast, opts.const_prop_opts);
-            for (const auto& d : cp.diagnostics) {
-                if (d.severity == Opt::Diagnostic::Severity::Error) {
-                    throw std::runtime_error("LlvmBackend: " + d.message);
-                }
-            }
-            lowered_ast = std::move(cp.root);
-            folded = cp.changed;
-        }
-        if (!folded) break;
-    }
-
     if (opts.frame_bytes == 0 || opts.scratch_bytes == 0) {
         throw std::runtime_error("LlvmBackend: frame_bytes and scratch_bytes must be > 0");
     }
@@ -1291,7 +1268,7 @@ LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast, const LlvmEmitOptions& opts) {
         llvm::ConstantInt::get(i64_ty, opts.scratch_bytes), "lang_root_scratch_bytes");
 
     Detail::HybridLowerer lowerer(ctx, mod);
-    lowerer.emit_entry(lowered_ast);
+    lowerer.emit_entry(ast);
 
     std::string verify_err;
     llvm::raw_string_ostream verify_os(verify_err);
