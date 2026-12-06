@@ -5,6 +5,7 @@
 #include "../utility/Overloaded.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <optional>
 #include <stdexcept>
@@ -78,30 +79,38 @@ Value slice_field(Value base, const FieldEntry& fe) noexcept {
                                     : Value{fe.sub_shape_addr(), base.ptr + fe.offset()};
 }
 
+bool is_host_ptr_field(const ShapeArena& shapes, uint64_t parent_shape, uint64_t offset) noexcept {
+    if (parent_shape == shapes.pointer_shape) {
+        return offset == offsetof(PointerLayout, addr) || offset == offsetof(PointerLayout, shape_ptr);
+    }
+    if (parent_shape == shapes.field_map_shape) {
+        return offset == offsetof(FieldMapInline, entries_ptr) || offset == offsetof(FieldMapInline, buckets_ptr);
+    }
+    return false;
+}
+
 AbstractValue field_at_idx(const AbstractValue& av, const ShapeArena& shapes, const ShapeLayout* sl, uint32_t idx) {
     if (!sl || idx >= sl->fields.count) return AbstractValue::top();
     const FieldEntry& fe = sl->fields.entries_begin()[idx];
     const uint64_t sh_addr = addr_of(sl);
     if (const auto* cv = std::get_if<Value>(&av.data)) {
         Value sub_v = slice_field(*cv, fe);
-        if (sh_addr == shapes.pointer_shape && (fe.offset() == 0 || fe.offset() == 8) && sub_v.ptr) {
+        if (is_host_ptr_field(shapes, sh_addr, fe.offset()) && sub_v.ptr) {
             uint64_t raw = 0;
             std::memcpy(&raw, sub_v.ptr, sizeof(raw));
-            if (raw != 0) return AbstractValue::sym_addr(shapes.owns(raw) ? sl_of(raw) : nullptr);
-        }
-        if (sh_addr == shapes.field_map_shape && (fe.offset() == 0 || fe.offset() == 16) && sub_v.ptr) {
-            uint64_t raw = 0;
-            std::memcpy(&raw, sub_v.ptr, sizeof(raw));
-            if (raw != 0) return AbstractValue::sym_addr(nullptr);
+            if (raw != 0) {
+                const bool is_shape_ptr = (sh_addr == shapes.pointer_shape) && shapes.owns(raw);
+                return AbstractValue::sym_addr(is_shape_ptr ? sl_of(raw) : nullptr);
+            }
         }
         return AbstractValue::constant(sub_v);
     }
     if (sh_addr == shapes.pointer_shape) {
         if (const auto* ss = std::get_if<SymbolicSlot>(&av.data)) {
-            if (fe.offset() == 0) return AbstractValue::sym_addr(nullptr);
-            if (fe.offset() == 8) return AbstractValue::sym_addr(ss->target_shape);
+            if (fe.offset() == offsetof(PointerLayout, addr)) return AbstractValue::sym_addr(nullptr);
+            if (fe.offset() == offsetof(PointerLayout, shape_ptr)) return AbstractValue::sym_addr(ss->target_shape);
         } else if (std::holds_alternative<SymbolicFrame>(av.data)) {
-            if (fe.offset() == 0) return AbstractValue::sym_addr(nullptr);
+            if (fe.offset() == offsetof(PointerLayout, addr)) return AbstractValue::sym_addr(nullptr);
         }
     }
     if (const auto* sv = std::get_if<ShapedValue>(&av.data)) {
@@ -778,7 +787,12 @@ private:
                 auto sym = read_const<SymbolId>(args[1].val, rt.shapes.symbol_shape);
                 if (!sym) return {AbstractValue::shaped(ptr_sl), pure};
                 if (auto p = read_const<PointerLayout>(args[0].val, rt.shapes.pointer_shape)) {
-                    return {push_const(pool, rt.shapes.pointer_shape, shape_field_of(*p, *sym)), pure};
+                    PointerLayout sub = shape_field_of(*p, *sym);
+                    if (!sub.is_null() && sub.addr >= p->addr &&
+                        is_host_ptr_field(rt.shapes, p->shape_ptr, sub.addr - p->addr)) {
+                        return {AbstractValue::shaped(ptr_sl), pure};
+                    }
+                    return {push_const(pool, rt.shapes.pointer_shape, sub), pure};
                 }
                 if (const auto* sf = std::get_if<SymbolicFrame>(&args[0].val.data)) {
                     FrameEnv* f = fs.find(sf->frame_id);
