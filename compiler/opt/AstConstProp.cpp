@@ -21,6 +21,7 @@ const ShapeLayout* AbstractValue::shape_layout(const ShapeArena& shapes) const n
         [](const Value& v) -> const ShapeLayout* { return v.shape(); },
         [&](const SymbolicFrame&) -> const ShapeLayout* { return reinterpret_cast<const ShapeLayout*>(shapes.pointer_shape); },
         [&](const SymbolicSlot&) -> const ShapeLayout* { return reinterpret_cast<const ShapeLayout*>(shapes.pointer_shape); },
+        [&](const SymbolicAddr&) -> const ShapeLayout* { return reinterpret_cast<const ShapeLayout*>(shapes.raw8_shape); },
         [](const ShapedValue& sv) -> const ShapeLayout* { return sv.layout; },
     }, data);
 }
@@ -80,18 +81,28 @@ Value slice_field(Value base, const FieldEntry& fe) noexcept {
 AbstractValue field_at_idx(const AbstractValue& av, const ShapeArena& shapes, const ShapeLayout* sl, uint32_t idx) {
     if (!sl || idx >= sl->fields.count) return AbstractValue::top();
     const FieldEntry& fe = sl->fields.entries_begin()[idx];
+    const uint64_t sh_addr = addr_of(sl);
     if (const auto* cv = std::get_if<Value>(&av.data)) {
         Value sub_v = slice_field(*cv, fe);
-        const uint64_t sh_addr = addr_of(sl);
-        const bool is_host_ptr_field =
-            (sh_addr == shapes.pointer_shape && (fe.offset() == 0 || fe.offset() == 8)) ||
-            (sh_addr == shapes.field_map_shape && (fe.offset() == 0 || fe.offset() == 16));
-        if (is_host_ptr_field && sub_v.ptr) {
+        if (sh_addr == shapes.pointer_shape && (fe.offset() == 0 || fe.offset() == 8) && sub_v.ptr) {
             uint64_t raw = 0;
             std::memcpy(&raw, sub_v.ptr, sizeof(raw));
-            if (raw != 0) return AbstractValue::shaped(sl_of(fe.sub_shape_addr()));
+            if (raw != 0) return AbstractValue::sym_addr(shapes.owns(raw) ? sl_of(raw) : nullptr);
+        }
+        if (sh_addr == shapes.field_map_shape && (fe.offset() == 0 || fe.offset() == 16) && sub_v.ptr) {
+            uint64_t raw = 0;
+            std::memcpy(&raw, sub_v.ptr, sizeof(raw));
+            if (raw != 0) return AbstractValue::sym_addr(nullptr);
         }
         return AbstractValue::constant(sub_v);
+    }
+    if (sh_addr == shapes.pointer_shape) {
+        if (const auto* ss = std::get_if<SymbolicSlot>(&av.data)) {
+            if (fe.offset() == 0) return AbstractValue::sym_addr(nullptr);
+            if (fe.offset() == 8) return AbstractValue::sym_addr(ss->target_shape);
+        } else if (std::holds_alternative<SymbolicFrame>(av.data)) {
+            if (fe.offset() == 0) return AbstractValue::sym_addr(nullptr);
+        }
     }
     if (const auto* sv = std::get_if<ShapedValue>(&av.data)) {
         auto it = std::lower_bound(sv->known_fields.begin(), sv->known_fields.end(), idx,
@@ -189,6 +200,21 @@ AbstractValue join_values(const ShapeArena& shapes, const ConstPropOptions& opts
     if (const auto* pa = std::get_if<SymbolicSlot>(&a.data)) {
         const auto* pb = std::get_if<SymbolicSlot>(&b.data);
         return (pb && *pa == *pb) ? a : AbstractValue::shaped(sl);
+    }
+    if (const auto* aa = std::get_if<SymbolicAddr>(&a.data)) {
+        if (const auto* ab = std::get_if<SymbolicAddr>(&b.data)) {
+            return AbstractValue::sym_addr(aa->shape == ab->shape ? aa->shape : nullptr);
+        }
+        if (auto cv = read_const<uint64_t>(b, shapes.raw8_shape); cv && *cv != 0) {
+            return AbstractValue::sym_addr(nullptr);
+        }
+        return AbstractValue::shaped(sl);
+    }
+    if (std::holds_alternative<SymbolicAddr>(b.data)) {
+        if (auto cv = read_const<uint64_t>(a, shapes.raw8_shape); cv && *cv != 0) {
+            return AbstractValue::sym_addr(nullptr);
+        }
+        return AbstractValue::shaped(sl);
     }
 
     const auto* ca = std::get_if<Value>(&a.data);
@@ -508,6 +534,11 @@ public:
         for (size_t i = 0; i < protos.size(); ++i) {
             collect_protos(protos[i], protos, seen_e, seen_p);
         }
+        // Collect non-callee-position AstProtoVals that may escape into unknown indirect calls.
+        std::unordered_set<const Ast::Expr*> escaped_seen_e;
+        collect_escaped_protos(root.get(), false, escaped_seen_e);
+        for (const Ast::Expr* body : protos) collect_escaped_protos(body, false, escaped_seen_e);
+
         std::unordered_set<const Ast::Expr*> dyn_done;
         bool progress = true;
         while (progress) {
@@ -515,7 +546,7 @@ public:
             for (const Ast::Expr* body : protos) {
                 if (dyn_done.contains(body)) continue;
                 const bool visited = records.contains(body) && records[body].visited;
-                if (!visited || has_unknown_call_ || unmodeled_protos_.contains(body)) {
+                if (!visited || (has_unknown_call_ && escaped_protos_.contains(body))) {
                     dyn_done.insert(body);
                     progress = true;
                     FrameStack fs;
@@ -531,8 +562,35 @@ public:
 private:
     std::vector<const Ast::Expr*> active_protos_;
     std::unordered_set<const Ast::Expr*> self_rec_protos_;
-    std::unordered_set<const Ast::Expr*> unmodeled_protos_;
+    std::unordered_set<const Ast::Expr*> escaped_protos_;
     bool has_unknown_call_ = false;
+
+    void collect_escaped_val(const Ast::AstValue& av) {
+        if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av.data)) {
+            if (ap->ast) escaped_protos_.insert(ap->ast.get());
+        } else if (const auto* sv = std::get_if<Ast::StructVal>(&av.data)) {
+            for (const auto& f : sv->fields) collect_escaped_val(f.value);
+        }
+    }
+
+    void collect_escaped_protos(const Ast::Expr* e, bool is_direct_callee, std::unordered_set<const Ast::Expr*>& seen) {
+        if (!e) return;
+        if (const auto* ve = std::get_if<Ast::ValueExpr>(&e->node)) {
+            if (!is_direct_callee) collect_escaped_val(ve->value);
+            return;
+        }
+        if (!seen.insert(e).second) return;
+        if (const auto* seq = std::get_if<Ast::SequenceExpr>(&e->node)) {
+            for (const auto& i : seq->items) collect_escaped_protos(i.get(), false, seen);
+        } else if (const auto* b = std::get_if<Ast::BuiltinExpr>(&e->node)) {
+            for (size_t i = 0; i < b->args.size(); ++i) {
+                const bool callee =
+                    (i == 0 && (b->kind == Ast::BuiltinKind::Evaluate || b->kind == Ast::BuiltinKind::Block)) ||
+                    ((i == 1 || i == 2) && b->kind == Ast::BuiltinKind::Branch);
+                collect_escaped_protos(b->args[i].get(), callee, seen);
+            }
+        }
+    }
 
     AbstractValue unit_val() const noexcept { return AbstractValue::constant(Value{rt.shapes.unit_shape, nullptr}); }
 
@@ -876,12 +934,6 @@ private:
             fs.weaken_all_mut(rt.shapes);
             return {AbstractValue::shaped(ptr_sl), false};
         }
-        if (scan_expr(ap->ast.get(), opts.max_eval_nodes).nodes > opts.max_eval_nodes) {
-            unmodeled_protos_.insert(ap->ast.get());
-            fs.cur().mode = FrameEnv::Mode::Dynamic;
-            fs.weaken_all_mut(rt.shapes);
-            return {AbstractValue::shaped(ptr_sl), false};
-        }
         if (std::find(active_protos_.begin(), active_protos_.end(), ap->ast.get()) != active_protos_.end()) {
             self_rec_protos_.insert(ap->ast.get());
             fs.cur().flow = FlowState::Diverged;
@@ -939,8 +991,7 @@ private:
                     fs.cur().flow = FlowState::Diverged;
                     return {AbstractValue::bottom(), false};
                 }
-                ScanResult sc = scan_expr(body, opts.max_eval_nodes);
-                if (sc.nodes > opts.max_eval_nodes) { unmodeled_protos_.insert(body); fs.cur().clobber_all(); return {AbstractValue::top(), false}; }
+                ScanResult sc = scan_expr(body, SIZE_MAX);
 
                 const bool known_rec = self_rec_protos_.contains(body);
                 FrameStack saved = known_rec ? FrameStack{} : fs;
@@ -1009,6 +1060,8 @@ private:
         size_t seed_count = 0;
         bool all_const = true;
 
+        std::array<const AbstractValue*, 3> abs_args{};
+        size_t abs_count = 0;
         for (const auto& req : sig.params()) {
             auto fit = cur.field_map.find(req.sym);
             auto sit = (fit != cur.field_map.end()) ? cur.slots.find(fit->second) : cur.slots.end();
@@ -1019,6 +1072,7 @@ private:
                                 "intrinsic: missing or uninit input slot", fs, depth);
                 }
                 all_const = false;
+                abs_args[abs_count++] = nullptr;
                 continue;
             }
             if (const ShapeLayout* sl = sit->second.value.shape_layout(rt.shapes)) {
@@ -1026,10 +1080,26 @@ private:
                     return trap(site, Diagnostic::Kind::InvalidBuiltinArgShape, "intrinsic: input slot shape/width mismatch", fs, depth);
                 }
             }
+            abs_args[abs_count++] = &sit->second.value;
             if (const auto* cv = std::get_if<Value>(&sit->second.value.data)) seeds[seed_count++] = {req.sym, *cv};
             else all_const = false;
         }
         if (!all_const) {
+            if (const auto* cmp = std::get_if<CmpOp>(&spec);
+                cmp && cmp->op == CmpKind::EqBytes && cmp->width == 8 && abs_args[0] && abs_args[1]) {
+                const auto* aa = std::get_if<SymbolicAddr>(&abs_args[0]->data);
+                const auto* ab = std::get_if<SymbolicAddr>(&abs_args[1]->data);
+                if (aa && ab && aa->shape && ab->shape) {
+                    ++stats.intrinsic_evals;
+                    return {push_const<uint8_t>(pool, rt.shapes.raw1_shape, aa->shape == ab->shape ? 1 : 0), true};
+                }
+                auto z0 = read_const<uint64_t>(*abs_args[0], rt.shapes.raw8_shape);
+                auto z1 = read_const<uint64_t>(*abs_args[1], rt.shapes.raw8_shape);
+                if ((aa && z1 && *z1 == 0) || (ab && z0 && *z0 == 0)) {
+                    ++stats.intrinsic_evals;
+                    return {push_const<uint8_t>(pool, rt.shapes.raw1_shape, 0), true};
+                }
+            }
             return {sig.ret_shape ? AbstractValue::shaped(sig.ret_shape) : AbstractValue::top(), false};
         }
         if (const auto* ib = std::get_if<IntBinOp>(&spec)) {
