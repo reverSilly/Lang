@@ -213,6 +213,7 @@ void install_all_capabilities(Runtime::RuntimeContext& rt) {
     mods.emplace_back("ffi", build_ffi_module(rt));
     mods.emplace_back("ast", build_ast_module(rt));
     mods.emplace_back("syntax", build_syntax_module(rt));
+    mods.emplace_back("opt", build_opt_module(rt));
     mods.emplace_back("backends", build_backends_module(rt));
     mods.emplace_back("io", build_io_module(rt));
     mount_capabilities(rt, mods);
