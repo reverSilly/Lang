@@ -3,10 +3,14 @@
 #include "../ast/Ast.h"
 #include "Shape.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -153,6 +157,83 @@ public:
     uint64_t create_intrinsic(IntrinsicSpec spec);
     const PrototypeObject* get(uint64_t addr) const;
 };
+
+
+// Single input slot constraint (pure constexpr data, zero RuntimeContext dependency).
+struct IntrinsicSlotSpec {
+    std::string_view name;              // Literal slot name for RuntimeOp (empty for Int/Float/Cast/Cmp)
+    SymbolId sym = 0;                   // Deterministic SymbolId (constexpr hash_symbol(name) for RuntimeOp)
+    const ShapeLayout* shape = nullptr; // Exact built-in ShapeLayout* (&lang_builtin_shape_*), or nullptr
+    uint8_t width = 0;                  // Non-zero = byte-width check (IntBin / IntUnary / FloatBin / Cast / Cmp)
+};
+
+// Unified static signature SSOT for all 6 Core Intrinsic classes.
+struct IntrinsicSignature {
+    std::string_view name;                     // Qualified name for RuntimeOp (e.g. "field_map.insert")
+    std::array<IntrinsicSlotSpec, 3> inputs{}; // At most 3 input slots (zero heap allocation)
+    uint8_t input_count = 0;
+    const ShapeLayout* ret_shape = nullptr;    // Fixed built-in return layout, or nullptr if variable-length
+    bool may_oob = false;                      // Index-out-of-bounds family (FieldMapAt/SymbolByteAt/BytesAt/BytesSlice)
+
+    constexpr std::span<const IntrinsicSlotSpec> params() const noexcept {
+        return {inputs.data(), input_count};
+    }
+};
+
+constexpr const ShapeLayout* raw_shape_layout(uint8_t width) noexcept {
+    switch (width) {
+        case 1: return &lang_builtin_shape_raw1;
+        case 2: return &lang_builtin_shape_raw2;
+        case 4: return &lang_builtin_shape_raw4;
+        case 8: return &lang_builtin_shape_raw8;
+        default: return nullptr;
+    }
+}
+
+constexpr IntrinsicSignature runtime_intrinsic_signature(RuntimeIntrinsicKind op) noexcept {
+    auto slot = [](std::string_view n, const ShapeLayout* sl) constexpr {
+        return IntrinsicSlotSpec{n, Utility::hash_symbol(n), sl, 0};
+    };
+    using K = RuntimeIntrinsicKind;
+    switch (op) {
+        case K::FieldMapEmpty:     return {"field_map.empty", {}, 0, &lang_builtin_shape_field_map, false};
+        case K::FieldMapIsEmpty:   return {"field_map.is_empty", {slot("map", &lang_builtin_shape_field_map)}, 1, &lang_builtin_shape_raw1, false};
+        case K::FieldMapCount:     return {"field_map.count", {slot("map", &lang_builtin_shape_field_map)}, 1, &lang_builtin_shape_raw8, false};
+        case K::FieldMapGet:       return {"field_map.get", {slot("map", &lang_builtin_shape_field_map), slot("sym", &lang_builtin_shape_symbol)}, 2, &lang_builtin_shape_pointer, false};
+        case K::FieldMapAt:        return {"field_map.at", {slot("map", &lang_builtin_shape_field_map), slot("index", &lang_builtin_shape_raw8)}, 2, &lang_builtin_shape_field_entry, true};
+        case K::FieldMapInsert:    return {"field_map.insert", {slot("map", &lang_builtin_shape_field_map), slot("sym", &lang_builtin_shape_symbol), slot("ptr", &lang_builtin_shape_pointer)}, 3, &lang_builtin_shape_field_map, false};
+        case K::FieldMapPtrShape:  return {"field_map.ptr_shape", {slot("ptr", &lang_builtin_shape_pointer)}, 1, &lang_builtin_shape_pointer, false};
+        case K::InternShape:       return {"shapes.intern_shape", {slot("shape", &lang_builtin_shape_meta)}, 1, &lang_builtin_shape_pointer, false};
+        case K::SymbolByteLen:     return {"symbols.byte_len", {slot("sym", &lang_builtin_shape_symbol)}, 1, &lang_builtin_shape_raw8, false};
+        case K::SymbolByteAt:      return {"symbols.byte_at", {slot("sym", &lang_builtin_shape_symbol), slot("index", &lang_builtin_shape_raw8)}, 2, &lang_builtin_shape_raw1, true};
+        case K::SymbolToBytes:     return {"symbols.to_bytes", {slot("sym", &lang_builtin_shape_symbol)}, 1, nullptr, false};
+        case K::SymbolInternBytes: return {"symbols.intern_bytes", {slot("bytes", nullptr)}, 1, &lang_builtin_shape_symbol, false};
+        case K::BytesAt:           return {"intrinsics.bytes_at", {slot("bytes", nullptr), slot("index", &lang_builtin_shape_raw8)}, 2, &lang_builtin_shape_raw1, true};
+        case K::BytesSlice:        return {"intrinsics.bytes_slice", {slot("bytes", nullptr), slot("start", &lang_builtin_shape_raw8), slot("len", &lang_builtin_shape_raw8)}, 3, nullptr, true};
+        case K::BytesConcat:       return {"intrinsics.bytes_concat", {slot("lhs", nullptr), slot("rhs", nullptr)}, 2, nullptr, false};
+    }
+    return {"unknown", {}, 0, nullptr, false};
+}
+
+constexpr IntrinsicSignature intrinsic_signature(const IntrinsicSpec& spec) noexcept {
+    auto wslot = [](SymbolId sym, uint8_t w) constexpr {
+        return IntrinsicSlotSpec{{}, sym, nullptr, w};
+    };
+    return std::visit([&](const auto& op) constexpr -> IntrinsicSignature {
+        using T = std::decay_t<decltype(op)>;
+        if constexpr (std::is_same_v<T, IntBinOp> || std::is_same_v<T, FloatBinOp>) {
+            return {{}, {wslot(op.lhs, op.width), wslot(op.rhs, op.width)}, 2, raw_shape_layout(op.width), false};
+        } else if constexpr (std::is_same_v<T, IntUnaryOp>) {
+            return {{}, {wslot(op.src, op.width)}, 1, raw_shape_layout(op.width), false};
+        } else if constexpr (std::is_same_v<T, CastOp>) {
+            return {{}, {wslot(op.src, op.from_width)}, 1, raw_shape_layout(op.to_width), false};
+        } else if constexpr (std::is_same_v<T, CmpOp>) {
+            return {{}, {wslot(op.lhs, op.width), wslot(op.rhs, op.width)}, 2, &lang_builtin_shape_raw1, false};
+        } else {
+            return runtime_intrinsic_signature(op.op);
+        }
+    }, spec);
+}
 
 // Shared intrinsic & synchronous prototype dispatch (used by Evaluator, AotBridge, and partial evaluators).
 Value eval_intrinsic(RuntimeContext& rt, const IntrinsicSpec& spec);

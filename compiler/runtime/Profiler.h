@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../ast/Ast.h"
+#include "Prototype.h"
 
 #include <array>
 #include <chrono>
@@ -116,11 +117,13 @@ public:
         bool any = false;
         for (size_t i = 0; i < kNumIntrinsics; ++i) {
             if (intrinsic_counts_[i] > 0) {
+                const auto n = runtime_intrinsic_signature(static_cast<Ast::RuntimeIntrinsicKind>(i)).name;
                 std::fprintf(
                     stderr,
-                    "%s%s=%llu",
+                    "%s%.*s=%llu",
                     any ? ", " : "[profile] intrinsics: ",
-                    intrinsic_name(static_cast<Ast::RuntimeIntrinsicKind>(i)),
+                    static_cast<int>(n.size()),
+                    n.data(),
                     static_cast<unsigned long long>(intrinsic_counts_[i]));
                 any = true;
             }
@@ -137,28 +140,6 @@ public:
     };
 
 private:
-    static const char* intrinsic_name(Ast::RuntimeIntrinsicKind kind) {
-        using K = Ast::RuntimeIntrinsicKind;
-        switch (kind) {
-            case K::FieldMapEmpty:     return "field_map.empty";
-            case K::FieldMapIsEmpty:   return "field_map.is_empty";
-            case K::FieldMapCount:     return "field_map.count";
-            case K::FieldMapGet:       return "field_map.get";
-            case K::FieldMapAt:        return "field_map.at";
-            case K::FieldMapInsert:    return "field_map.insert";
-            case K::FieldMapPtrShape:  return "field_map.ptr_shape";
-            case K::InternShape:       return "shapes.intern_shape";
-            case K::SymbolByteLen:     return "symbols.byte_len";
-            case K::SymbolByteAt:      return "symbols.byte_at";
-            case K::SymbolToBytes:     return "symbols.to_bytes";
-            case K::SymbolInternBytes: return "symbols.intern_bytes";
-            case K::BytesAt:           return "intrinsics.bytes_at";
-            case K::BytesSlice:        return "intrinsics.bytes_slice";
-            case K::BytesConcat:       return "intrinsics.bytes_concat";
-        }
-        return "unknown";
-    }
-
     static inline uint64_t eval_proto_count_ = 0;
     static inline std::array<uint64_t, kNumIntrinsics> intrinsic_counts_{};
 };
