@@ -292,7 +292,7 @@ void test_sparse_join_fieldmap_alloc_and_dag() {
     auto off_r = Opt::const_propagation(dag, off);
     assert(off_r.root.get() == dag.get() && !off_r.changed);
 
-    // 7e. Host PointerLayout.addr / shape_ptr must never fold into a process-local raw8 literal
+    // 7e. SymbolicAddr: #shape(x).addr is SymbolicAddr (never leaks host raw8), yet eq_bytes(8) folds to raw1(1/0)
     auto ptr_addr_read = make_deref(B(BuiltinKind::Field, {make_this_field("s"), make_symbol_expr("addr")}));
     auto host_ptr_ast = RunBlk({
         make_bind("s", B(BuiltinKind::Shape, {make_raw8(0)})),
@@ -302,11 +302,40 @@ void test_sparse_join_fieldmap_alloc_and_dag() {
     auto hpr_ao = Opt::const_propagation(host_ptr_ast, ao_hp);
     const auto& addr_sum = hpr_ao.expr_summaries.at(ptr_addr_read.get());
     assert(!addr_sum.is_const());
-    assert(addr_sum.shape_layout(hpr_ao.rt->shapes) == reinterpret_cast<const Runtime::ShapeLayout*>(hpr_ao.rt->shapes.raw8_shape));
-    auto hpr = Opt::const_propagation(host_ptr_ast);
-    assert(eval_snap(hpr.root).size == 8);
+    assert(std::holds_alternative<Opt::SymbolicAddr>(addr_sum.data));
+    assert(std::get<Opt::SymbolicAddr>(addr_sum.data).shape == reinterpret_cast<const Runtime::ShapeLayout*>(hpr_ao.rt->shapes.raw8_shape));
+    assert(eval_snap(Opt::const_propagation(host_ptr_ast).root).size == 8);
 
-    // 7f. Shared proto called from both a modeled site and a budget-skipped caller must not specialize
+    auto eq_same = RunBlk({
+        make_bind("s1", B(BuiltinKind::Shape, {make_raw8(1)})),
+        make_bind("s2", B(BuiltinKind::Shape, {make_raw8(2)})),
+        make_bind("a", make_deref(B(BuiltinKind::Field, {make_this_field("s1"), make_symbol_expr("addr")}))),
+        make_bind("b", make_deref(B(BuiltinKind::Field, {make_this_field("s2"), make_symbol_expr("addr")}))),
+        make_break(I(AstCmpOp{CmpKind::EqBytes, 8, "a", "b"})),
+    });
+    auto eq_same_r = Opt::const_propagation(eq_same);
+    assert(eq_same_r.stats.intrinsic_evals >= 1 && eval_snap(eq_same_r.root).bytes == std::vector<uint8_t>{1});
+
+    auto eq_diff = RunBlk({
+        make_bind("s1", B(BuiltinKind::Shape, {make_raw8(1)})),
+        make_bind("s2", B(BuiltinKind::Shape, {make_raw1(1)})),
+        make_bind("a", make_deref(B(BuiltinKind::Field, {make_this_field("s1"), make_symbol_expr("addr")}))),
+        make_bind("b", make_deref(B(BuiltinKind::Field, {make_this_field("s2"), make_symbol_expr("addr")}))),
+        make_break(I(AstCmpOp{CmpKind::EqBytes, 8, "a", "b"})),
+    });
+    auto eq_diff_r = Opt::const_propagation(eq_diff);
+    assert(eq_diff_r.stats.intrinsic_evals >= 1 && eval_snap(eq_diff_r.root).bytes == std::vector<uint8_t>{0});
+
+    auto eq_nonnull = RunBlk({
+        make_bind("s1", B(BuiltinKind::Shape, {make_raw8(1)})),
+        make_bind("a", make_deref(B(BuiltinKind::Field, {make_this_field("s1"), make_symbol_expr("addr")}))),
+        make_bind("b", make_raw8(0)),
+        make_break(I(AstCmpOp{CmpKind::EqBytes, 8, "a", "b"})),
+    });
+    auto eq_nn_r = Opt::const_propagation(eq_nonnull);
+    assert(eq_nn_r.stats.intrinsic_evals >= 1 && eval_snap(eq_nn_r.root).bytes == std::vector<uint8_t>{0});
+
+    // 7f. Large proto is still fully analyzed (never skipped on max_eval_nodes); escaped proto under unknown call does not specialize
     auto shared_body = make_deref_field("v");
     auto shared_proto = P(shared_body);
     auto big_caller = P(S({
@@ -320,8 +349,7 @@ void test_sparse_join_fieldmap_alloc_and_dag() {
         make_bind("r2", make_deref(B(BuiltinKind::Block, {big_caller, make_raw1(0)}))),
         make_break(make_deref_field("r2")),
     });
-    Opt::ConstPropOptions tight; tight.max_eval_nodes = 8;
-    auto shr = Opt::const_propagation(shared_prog, tight);
+    auto shr = Opt::const_propagation(shared_prog);
     auto snap = eval_snap(shr.root);
     assert(snap == eval_snap(shared_prog));
     uint64_t got = 0; std::memcpy(&got, snap.bytes.data(), sizeof(got));

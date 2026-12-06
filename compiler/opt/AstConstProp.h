@@ -26,8 +26,6 @@ struct ConstPropOptions {
     bool analyze_only = false;
     size_t max_struct_fields = 32;
     size_t max_struct_depth = 3;
-    size_t max_eval_nodes = 64;
-    size_t max_opt_rounds = 4;
     size_t const_pool_reserve_bytes = 16ULL * 1024ULL * 1024ULL;
     TrapPolicy trap_policy = TrapPolicy::WarnOnGuaranteedTrap;
 };
@@ -48,6 +46,14 @@ struct SymbolicSlot {
     bool operator==(const SymbolicSlot&) const noexcept = default;
 };
 
+// Non-null compile-time address identity (shape = raw8_shape).
+// shape != nullptr: canonical ShapeLayout* identity; shape == nullptr: known non-null address.
+// Supports eq_bytes(8) folding without ever materializing process-local raw8 literals in AST.
+struct SymbolicAddr {
+    const Runtime::ShapeLayout* shape = nullptr;
+    bool operator==(const SymbolicAddr&) const noexcept = default;
+};
+
 // Sparse field_idx-sorted known sub-fields; empty = all unknown (zero heap alloc).
 struct ShapedValue {
     const Runtime::ShapeLayout* layout = nullptr;
@@ -58,13 +64,14 @@ struct AbstractValue {
     struct Bottom {};
     struct Top {};
 
-    std::variant<Bottom, Runtime::Value, SymbolicFrame, SymbolicSlot, ShapedValue, Top> data = Bottom{};
+    std::variant<Bottom, Runtime::Value, SymbolicFrame, SymbolicSlot, SymbolicAddr, ShapedValue, Top> data = Bottom{};
 
     static AbstractValue bottom() noexcept { return {Bottom{}}; }
     static AbstractValue top() noexcept { return {Top{}}; }
     static AbstractValue constant(Runtime::Value v) noexcept { return {v}; }
     static AbstractValue sym_frame(uint32_t fid) noexcept { return {SymbolicFrame{fid}}; }
     static AbstractValue sym_slot(SymbolicSlot s) { return {std::move(s)}; }
+    static AbstractValue sym_addr(const Runtime::ShapeLayout* sl = nullptr) noexcept { return {SymbolicAddr{sl}}; }
     static AbstractValue shaped(const Runtime::ShapeLayout* sl,
                                 std::vector<std::pair<uint32_t, AbstractValue>> f = {}) {
         return {ShapedValue{sl, std::move(f)}};

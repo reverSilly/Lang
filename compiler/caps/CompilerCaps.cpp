@@ -501,7 +501,6 @@ Runtime::Value build_opt_module(Runtime::RuntimeContext& rt) {
                 if (o->try_field_ptr("enabled"))           opts.enabled = o->flag("enabled");
                 if (o->try_field_ptr("max_struct_fields")) opts.max_struct_fields = static_cast<size_t>(o->u64("max_struct_fields"));
                 if (o->try_field_ptr("max_struct_depth"))  opts.max_struct_depth = static_cast<size_t>(o->u64("max_struct_depth"));
-                if (o->try_field_ptr("max_eval_nodes"))    opts.max_eval_nodes = static_cast<size_t>(o->u64("max_eval_nodes"));
                 if (auto tp = o->try_symbol_name("trap_policy")) {
                     if (*tp == "preserve")    opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
                     else if (*tp == "warn")   opts.trap_policy = Opt::TrapPolicy::WarnOnGuaranteedTrap;
