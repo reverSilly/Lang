@@ -945,49 +945,8 @@ private:
     }
 
     // ========================================================================
-    // 6. All 6 Core Intrinsic Classes (Single-Table Metadata + eval_intrinsic)
+    // 6. All 6 Core Intrinsic Classes (SSOT via Runtime::intrinsic_signature)
     // ========================================================================
-
-    struct SlotReq { SymbolId sym = 0; uint64_t shape = 0; uint8_t width = 0; };
-    struct IntrinsicMeta { std::vector<SlotReq> reqs; uint64_t ret_shape = 0; };
-
-    uint64_t raw_shape(uint8_t w) const noexcept {
-        return w == 1 ? rt.shapes.raw1_shape : w == 2 ? rt.shapes.raw2_shape
-             : w == 4 ? rt.shapes.raw4_shape : w == 8 ? rt.shapes.raw8_shape : 0;
-    }
-
-    IntrinsicMeta describe_intrinsic(const IntrinsicSpec& spec) {
-        auto S = [&](const char* n) { return rt.symbols.intern(n); };
-        const auto& sh = rt.shapes;
-        return std::visit(Utility::Overloaded{
-            [&](const IntBinOp& op)   -> IntrinsicMeta { return {{{op.lhs, 0, op.width}, {op.rhs, 0, op.width}}, raw_shape(op.width)}; },
-            [&](const IntUnaryOp& op) -> IntrinsicMeta { return {{{op.src, 0, op.width}}, raw_shape(op.width)}; },
-            [&](const FloatBinOp& op) -> IntrinsicMeta { return {{{op.lhs, 0, op.width}, {op.rhs, 0, op.width}}, raw_shape(op.width)}; },
-            [&](const CastOp& op)     -> IntrinsicMeta { return {{{op.src, 0, op.from_width}}, raw_shape(op.to_width)}; },
-            [&](const CmpOp& op)      -> IntrinsicMeta { return {{{op.lhs, 0, op.width}, {op.rhs, 0, op.width}}, sh.raw1_shape}; },
-            [&](const RuntimeOp& op)  -> IntrinsicMeta {
-                using K = RuntimeIntrinsicKind;
-                switch (op.op) {
-                    case K::FieldMapEmpty:     return {{}, sh.field_map_shape};
-                    case K::FieldMapIsEmpty:   return {{{S("map"), sh.field_map_shape, 0}}, sh.raw1_shape};
-                    case K::FieldMapCount:     return {{{S("map"), sh.field_map_shape, 0}}, sh.raw8_shape};
-                    case K::FieldMapGet:       return {{{S("map"), sh.field_map_shape, 0}, {S("sym"), sh.symbol_shape, 0}}, sh.pointer_shape};
-                    case K::FieldMapAt:        return {{{S("map"), sh.field_map_shape, 0}, {S("index"), sh.raw8_shape, 0}}, sh.field_entry_shape};
-                    case K::FieldMapInsert:    return {{{S("map"), sh.field_map_shape, 0}, {S("sym"), sh.symbol_shape, 0}, {S("ptr"), sh.pointer_shape, 0}}, sh.field_map_shape};
-                    case K::FieldMapPtrShape:  return {{{S("ptr"), sh.pointer_shape, 0}}, sh.pointer_shape};
-                    case K::InternShape:       return {{{S("shape"), sh.shape_meta, 0}}, sh.pointer_shape};
-                    case K::SymbolByteLen:     return {{{S("sym"), sh.symbol_shape, 0}}, sh.raw8_shape};
-                    case K::SymbolByteAt:      return {{{S("sym"), sh.symbol_shape, 0}, {S("index"), sh.raw8_shape, 0}}, sh.raw1_shape};
-                    case K::SymbolToBytes:     return {{{S("sym"), sh.symbol_shape, 0}}, 0};
-                    case K::SymbolInternBytes: return {{{S("bytes"), 0, 0}}, sh.symbol_shape};
-                    case K::BytesAt:           return {{{S("bytes"), 0, 0}, {S("index"), sh.raw8_shape, 0}}, sh.raw1_shape};
-                    case K::BytesSlice:        return {{{S("bytes"), 0, 0}, {S("start"), sh.raw8_shape, 0}, {S("len"), sh.raw8_shape, 0}}, 0};
-                    case K::BytesConcat:       return {{{S("lhs"), 0, 0}, {S("rhs"), 0, 0}}, 0};
-                }
-                return {};
-            },
-        }, spec);
-    }
 
     std::optional<Diagnostic::Kind> check_int_ub(const IntBinOp& op, Value av, Value bv) const noexcept {
         auto run = [&]<typename U>() -> std::optional<Diagnostic::Kind> {
@@ -1012,12 +971,12 @@ private:
 
     EvalRes eval_intrinsic_abs(const Ast::Expr* site, const IntrinsicSpec& spec, FrameStack& fs, size_t depth) {
         const auto& cur = fs.cur();
-        auto meta = describe_intrinsic(spec);
-        std::vector<std::pair<SymbolId, Value>> seeds;
-        seeds.reserve(meta.reqs.size());
+        const auto sig = intrinsic_signature(spec);
+        std::array<std::pair<SymbolId, Value>, 3> seeds{};
+        size_t seed_count = 0;
         bool all_const = true;
 
-        for (const auto& req : meta.reqs) {
+        for (const auto& req : sig.params()) {
             auto fit = cur.field_map.find(req.sym);
             auto sit = (fit != cur.field_map.end()) ? cur.slots.find(fit->second) : cur.slots.end();
             if (sit == cur.slots.end() || !sit->second.is_live) {
@@ -1030,15 +989,15 @@ private:
                 continue;
             }
             if (const ShapeLayout* sl = sit->second.value.shape_layout(rt.shapes)) {
-                if ((req.shape != 0 && addr_of(sl) != req.shape) || (req.width != 0 && sl->size != req.width)) {
+                if ((req.shape && sl != req.shape) || (req.width != 0 && sl->size != req.width)) {
                     return trap(site, Diagnostic::Kind::InvalidBuiltinArgShape, "intrinsic: input slot shape/width mismatch", fs, depth);
                 }
             }
-            if (const auto* cv = std::get_if<Value>(&sit->second.value.data)) seeds.emplace_back(req.sym, *cv);
+            if (const auto* cv = std::get_if<Value>(&sit->second.value.data)) seeds[seed_count++] = {req.sym, *cv};
             else all_const = false;
         }
         if (!all_const) {
-            return {meta.ret_shape ? AbstractValue::shaped(sl_of(meta.ret_shape)) : AbstractValue::top(), false};
+            return {sig.ret_shape ? AbstractValue::shaped(sig.ret_shape) : AbstractValue::top(), false};
         }
         if (const auto* ib = std::get_if<IntBinOp>(&spec)) {
             if (auto ub = check_int_ub(*ib, seeds[0].second, seeds[1].second)) {
@@ -1047,18 +1006,13 @@ private:
         }
         try {
             BlockScope scope(rt);
-            for (const auto& [sym, val] : seeds) scope.bind_seed(sym, val, false);
+            for (size_t i = 0; i < seed_count; ++i) scope.bind_seed(seeds[i].first, seeds[i].second, false);
             Value out = eval_intrinsic(rt, spec);
             ++stats.intrinsic_evals;
             return {persist_val(rt, pool, out), true};
         } catch (const std::runtime_error& ex) {
-            auto kind = Diagnostic::Kind::InvalidBuiltinArgShape;
-            if (const auto* ro = std::get_if<RuntimeOp>(&spec);
-                ro && (ro->op == RuntimeIntrinsicKind::FieldMapAt || ro->op == RuntimeIntrinsicKind::SymbolByteAt ||
-                       ro->op == RuntimeIntrinsicKind::BytesAt || ro->op == RuntimeIntrinsicKind::BytesSlice)) {
-                kind = Diagnostic::Kind::IndexOutOfBounds;
-            }
-            return trap(site, kind, ex.what(), fs, depth);
+            return trap(site, sig.may_oob ? Diagnostic::Kind::IndexOutOfBounds : Diagnostic::Kind::InvalidBuiltinArgShape,
+                        ex.what(), fs, depth);
         }
     }
 };
