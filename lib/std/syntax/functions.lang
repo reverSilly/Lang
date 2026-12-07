@@ -348,7 +348,7 @@ raw_h := ^(
     w_op    := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := __op ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
     v_op    := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).env.lookup_sym ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
     blk_lp  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).v_ex ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_par ; \3 := $#deref(#field(#this, __parent)).a_this ; \4 := $#deref(#field(#this, __parent)).n_F ; \5 := $#deref(#field(#this, __parent)).w_sym ; \6 := $#deref(#field(#this, __parent)).sym_ast ; \7 := $#deref(#field(#this, __parent)).n_F ; \8 := $#deref(#field(#this, __parent)).w_op ; \9 := $#deref(#field(#this, __parent)).v_op ; \10 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-    kind := deref ; \0 := $.blk_lp ;
+    kind := move ; \0 := $.blk_lp ;
     #evaluate($.caps.ast.builtin)
 ) ;
 h_selffield_up := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
