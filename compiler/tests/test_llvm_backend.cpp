@@ -788,7 +788,7 @@ static void test_unified_frame_stack_and_orthogonality() {
     // Dynamic child inside static parent MUST call @lang_rt_block_fn (direct) and MUST NOT call @lang_rt_register_live_slot inside parent!
     size_t sf_pos = ir0.find("define internal void @lang_sf_proto_");
     size_t sf_end = ir0.find("\n}\n", sf_pos);
-    std::string sf_ir = ir0.substr(pos, sf_end - pos + 3);
+    std::string sf_ir = ir0.substr(sf_pos, sf_end - sf_pos + 3);
     assert(sf_ir.find("@lang_rt_block_fn") != std::string::npos);
     assert(sf_ir.find("@lang_rt_register_live_slot") == std::string::npos);
     assert(sf_ir.find("@lang_rt_alloc_val") == std::string::npos);
