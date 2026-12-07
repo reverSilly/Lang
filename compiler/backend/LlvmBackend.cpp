@@ -138,6 +138,29 @@ llvm::Value* HybridLowerer::get_or_create_sub_brk_slot() {
     return fn_ctx_.sub_brk_slot;
 }
 
+HybridLowerer::ScratchScope::ScratchScope(HybridLowerer& s)
+    : self(s),
+      before_ops(s.fn_ctx_.scratch_ops_counter),
+      start_bb(s.builder_.GetInsertBlock()),
+      before_inst(start_bb->empty() ? nullptr : &start_bb->back()) {}
+
+void HybridLowerer::ScratchScope::reset_now() {
+    if (!active) return;
+    active = false;
+    if (self.fn_ctx_.scratch_ops_counter == before_ops) return;
+    llvm::IRBuilder<> mark_builder(self.ctx_);
+    if (before_inst) {
+        mark_builder.SetInsertPoint(start_bb, std::next(before_inst->getIterator()));
+    } else {
+        mark_builder.SetInsertPoint(start_bb, start_bb->begin());
+    }
+    llvm::Value* stmt_mark = mark_builder.CreateCall(
+        self.rt_fn("lang_rt_scratch_mark", self.ptr_ty_, {self.ptr_ty_}), {self.rt_ctx_arg()});
+    self.builder_.CreateCall(
+        self.rt_fn("lang_rt_scratch_reset", self.void_ty_, {self.ptr_ty_, self.ptr_ty_}),
+        {self.rt_ctx_arg(), stmt_mark});
+}
+
 llvm::Value* HybridLowerer::get_or_create_entry_mark() {
     if (!fn_ctx_.entry_mark) {
         llvm::BasicBlock& entry_bb = current_fn()->getEntryBlock();
@@ -714,12 +737,16 @@ std::optional<LoweredVal> HybridLowerer::emit_eval_proto_expr(
             ? analysis_.monomorphic_eval_proto(call_expr)
             : analysis_.monomorphic_branch_proto(call_expr, branch_idx);
         if (pid) {
+            ScratchScope sc(*this);
             if (!lower_expr(proto_expr)) return std::nullopt;
+            sc.reset_now();
             return emit_monomorphic_proto_in_static_frame(*pid, call_expr);
         }
     }
     if (llvm::Function* direct_fn = try_monomorphic_target(call_expr, branch_idx)) {
+        ScratchScope sc(*this);
         if (!lower_expr(proto_expr)) return std::nullopt;
+        sc.reset_now();
         return emit_direct_proto_and_check_break(direct_fn);
     }
     auto pv = lower_expr(proto_expr);
@@ -852,6 +879,16 @@ std::optional<LoweredVal> HybridLowerer::lower_memory_builtin(const Ast::Builtin
 
     auto ptr_val = lower_expr(b.args[0]);
     if (!ptr_val) return std::nullopt;
+    if (b.kind == K::Move) {
+        if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val);
+            sp && !sp->is_frame && !sp->is_subfield) {
+            return emit_load_static_place(*sp);
+        }
+        ++fn_ctx_.scratch_ops_counter;
+        return DynVal{builder_.CreateCall(
+            rt_fn("lang_rt_move", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
+            {rt_ctx_arg(), materialize_dyn(*ptr_val)})};
+    }
     if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val);
         sp && !sp->is_frame && !sp->is_subfield) {
         return ConstAstVal{&unit_ast_val_};
@@ -879,6 +916,7 @@ std::optional<LoweredVal> HybridLowerer::lower_control_builtin(
 
     if (b.kind == K::Branch) {
         handled = true;
+        ScratchScope cond_sc(*this);
         auto cond_val = lower_expr(b.args[0]);
         if (!cond_val) return std::nullopt;
         std::optional<uint8_t> const_cond = try_const_raw1(*cond_val);
@@ -893,11 +931,13 @@ std::optional<LoweredVal> HybridLowerer::lower_control_builtin(
             }
         }
         if (const_cond) {
+            cond_sc.reset_now();
             const int live_arm = (*const_cond != 0) ? 1 : 2;
             return emit_eval_proto_expr(b.args[static_cast<size_t>(live_arm)], expr, live_arm);
         }
         llvm::Value* cond_i8 = emit_read_i8(*cond_val);
         llvm::Value* cond_i1 = builder_.CreateICmpNE(cond_i8, llvm::ConstantInt::get(i8_ty_, 0), "br.cond");
+        cond_sc.reset_now();
 
         auto* then_bb = llvm::BasicBlock::Create(ctx_, "br.then", current_fn());
         auto* else_bb = llvm::BasicBlock::Create(ctx_, "br.else", current_fn());
@@ -1041,6 +1081,7 @@ std::optional<LoweredVal> HybridLowerer::lower_dynamic_builtin(const Ast::Builti
         case K::Deref:
         case K::Write:
         case K::Drop:
+        case K::Move:
         case K::Branch:
         case K::Break:
             break;
@@ -1054,7 +1095,7 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
     if (auto res = try_lower_static_frame_builtin(b, expr, handled); handled) {
         return res;
     }
-    if (b.kind == K::Deref || b.kind == K::Write || b.kind == K::Drop) {
+    if (b.kind == K::Deref || b.kind == K::Write || b.kind == K::Drop || b.kind == K::Move) {
         return lower_memory_builtin(b, expr);
     }
     if (auto res = lower_control_builtin(b, expr, handled); handled) {
@@ -1092,28 +1133,13 @@ std::optional<LoweredVal> HybridLowerer::lower_expr(const Ast::ExprPtr& expr) {
                 std::optional<LoweredVal> last;
                 for (size_t i = 0; i < node.items.size(); ++i) {
                     const bool is_last = (i + 1 == node.items.size());
-                    const uint64_t before_scratch_ops = fn_ctx_.scratch_ops_counter;
-                    llvm::BasicBlock* start_bb = builder_.GetInsertBlock();
-                    llvm::Instruction* before_inst = start_bb->empty() ? nullptr : &start_bb->back();
-
+                    ScratchScope stmt_sc(*this);
                     auto v = lower_expr(node.items[i]);
                     if (!v) {
                         return std::nullopt;
                     }
                     if (!is_last) {
-                        if (fn_ctx_.scratch_ops_counter != before_scratch_ops) {
-                            llvm::IRBuilder<> mark_builder(ctx_);
-                            if (before_inst) {
-                                mark_builder.SetInsertPoint(start_bb, std::next(before_inst->getIterator()));
-                            } else {
-                                mark_builder.SetInsertPoint(start_bb, start_bb->begin());
-                            }
-                            llvm::Value* stmt_mark = mark_builder.CreateCall(
-                                rt_fn("lang_rt_scratch_mark", ptr_ty_, {ptr_ty_}), {rt_ctx_arg()});
-                            builder_.CreateCall(
-                                rt_fn("lang_rt_scratch_reset", void_ty_, {ptr_ty_, ptr_ty_}),
-                                {rt_ctx_arg(), stmt_mark});
-                        }
+                        stmt_sc.reset_now();
                     } else {
                         last = std::move(*v);
                     }
