@@ -348,16 +348,16 @@ static void test_phase0_intern_shape_dynamic_frame_and_this_snapshot() {
     const auto* cs = reinterpret_cast<const ShapeLayout*>(sh1);
     assert(cs->size == 24 && cs->fields.at(0).offset() == 0 && cs->fields.at(1).offset() == 16);
 
-    // 2. DynamicFrame: stackless allocate_virtual, middle+tail Tail-Reclaim, Rule-of-5 copy/move with >8 buckets
+    // 2. DynamicFrame: pure shape state machine, middle+tail Tail-Reclaim, Rule-of-5 copy/move with >8 buckets
     DynamicFrame df;
-    uint64_t o0 = df.allocate_virtual(rt.shapes.raw8_shape, SlotState::Live, false);
-    uint64_t o1 = df.allocate_virtual(rt.shapes.raw8_shape, SlotState::Live, true);
-    assert(o0 == 0 && o1 == 8 && df.open_shape.size == 16 && df.peak_size == 16);
-    assert(df.drop_direct(o0, rt.shapes.raw8_shape) && df.open_shape.size == 16);
-    assert(df.drop_direct(o1, rt.shapes.raw8_shape) && df.open_shape.size == 0 && df.peak_size == 16);
-    for (int i = 0; i < 10; ++i) {
-        uint64_t o = df.allocate_virtual(rt.shapes.raw8_shape, SlotState::Live, false);
-        assert(df.bind(rt.symbols.intern("f_" + std::to_string(i)), o, rt.shapes.raw8_shape));
+    df.append_slot(0, rt.shapes.raw8_shape, 8, 8, SlotState::Live, false);
+    df.append_slot(8, rt.shapes.raw8_shape, 8, 16, SlotState::Live, true);
+    assert(df.open_shape.size == 16 && df.peak_size == 16);
+    assert(df.drop_direct(0, rt.shapes.raw8_shape) && df.open_shape.size == 16);
+    assert(df.drop_direct(8, rt.shapes.raw8_shape) && df.open_shape.size == 0 && df.peak_size == 16);
+    for (uint64_t i = 0; i < 10; ++i) {
+        df.append_slot(i * 8, rt.shapes.raw8_shape, 8, (i + 1) * 8, SlotState::Live, false);
+        assert(df.bind(rt.symbols.intern("f_" + std::to_string(i)), i * 8, rt.shapes.raw8_shape));
     }
     DynamicFrame cp(df);
     assert(cp.open_shape.fields.entries_ptr == reinterpret_cast<uint64_t>(cp.entries.data()));

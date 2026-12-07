@@ -16,11 +16,9 @@
 
 namespace reverSilly::Lang::Runtime {
 
-// Open frame shape & slot state machine shared between runtime DynamicFrame (with VirtualStack)
-// and compile-time abstract interpretation (stackless mode, frame_stack == nullptr).
+// Pure open-frame shape & slot state machine (decoupled from memory allocation).
 // Embeds ShapeLayout by value; Rule-of-5 copy/move keeps open_shape.fields views valid.
 struct DynamicFrameData {
-    Utility::VirtualStack* frame_stack = nullptr;
     ShapeLayout open_shape{};
     std::vector<FieldEntry> entries;
     std::vector<uint32_t> buckets;
@@ -58,20 +56,13 @@ struct DynamicFrame : DynamicFrameData {
         SlotState state,
         bool is_mut);
 
-    // Stackless allocation (frame_stack == nullptr): advances open_shape.size using align_up + ZST +1.
-    // When shape_addr == 0 (unknown shape placeholder), advances cursor by 1 without adding an entry.
-    uint64_t allocate_virtual(uint64_t shape_addr, SlotState state, bool is_mut);
-
     bool bind(SymbolId sym, uint64_t offset, uint64_t expected_shape_addr);
     const FieldEntry* field(SymbolId sym) const noexcept { return open_shape.fields.find(sym); }
     FieldEntry* find_direct_slot(uint64_t offset) noexcept;
     const FieldEntry* find_direct_slot(uint64_t offset) const noexcept;
     void mark_slot_live(uint64_t offset) noexcept;
     void touch(uint64_t offset, uint64_t expected_shape_addr);
-    bool drop_direct(uint64_t offset, uint64_t expected_shape_addr, uint8_t* base_ptr = nullptr);
-
-    // Clears tracked slots while preserving open_shape.size/align cursor (for unknown #drop degradation).
-    void clear_slots_keep_cursor() noexcept;
+    bool drop_direct(uint64_t offset, uint64_t expected_shape_addr);
 
     uint64_t intern_open_shape(ShapeArena& shapes) const { return shapes.intern_shape(open_shape); }
     ClosedLayout intern_closed_shape(ShapeArena& shapes) const;
@@ -82,6 +73,7 @@ struct DynamicFrame : DynamicFrameData {
 struct FrameDesc {
     uint8_t* base_ptr = nullptr;
     uint8_t* saved_sp = nullptr;
+    Utility::VirtualStack* frame_stack = nullptr;
     std::variant<const ShapeLayout*, std::unique_ptr<DynamicFrame>> meta;
 
     DynamicFrame* dynamic() noexcept {
