@@ -1,12 +1,12 @@
 #include "StaticAnalysis.h"
+#include "../runtime/AstValueBridge.h"
 #include "../runtime/Prototype.h"
 #include "../utility/Overloaded.h"
 
-#include <algorithm>
+#include <cstring>
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -23,19 +23,9 @@ uint64_t pack_u64(int32_t hi, int32_t lo) noexcept {
     return (static_cast<uint64_t>(static_cast<uint32_t>(hi)) << 32) | static_cast<uint32_t>(lo);
 }
 
-int32_t raw_width_shape(uint8_t width) {
-    switch (width) {
-        case 1: return SH_RAW1;
-        case 2: return SH_RAW2;
-        case 4: return SH_RAW4;
-        case 8: return SH_RAW8;
-        default: return 0;
-    }
-}
-
 class FactExtractor {
 public:
-    ExtractedFacts run(const Ast::ExprPtr& root) {
+    ExtractedFacts run(const Ast::ExprPtr& root, const Opt::ConstPropResult& cp) {
         out_.index = AstIndex::build(root);
         if (!root) return std::move(out_);
 
@@ -46,41 +36,13 @@ public:
             const int32_t vid = static_cast<int32_t>(vid_sz);
             const Ast::AstValue* av = idx.value(vid);
             if (!av) continue;
-            out_.val_type_shape.emplace_back(vid, idx.value_shape(vid));
-
-            std::visit(Utility::Overloaded{
-                [&](const Ast::RawBytes& rb) {
-                    if (rb.bytes.size() == 1) out_.val_raw1.emplace_back(vid, rb.bytes[0] ? 1 : 0);
-                },
-                [&](const Ast::SymbolVal& sv) {
-                    out_.val_sym.emplace_back(vid, intern_sym(sv.name));
-                },
-                [&](const Ast::ShapeVal& sv) {
-                    out_.val_shape.emplace_back(vid, intern_shape(sv.shape));
-                },
-                [&](const Ast::AstProtoVal&) {
-                    out_.val_proto.emplace_back(vid, vid);
-                },
-                [&](const Ast::IntrinsicVal& iv) {
-                    out_.val_proto.emplace_back(vid, vid);
-                    emit_intrinsic_meta(vid, iv.spec);
-                },
-                [&](const Ast::FfiExternVal& fv) {
-                    out_.val_proto.emplace_back(vid, vid);
-                    out_.proto_return_shape.emplace_back(vid, intern_shape(fv.ret));
-                    out_.proto_may_escape_this.push_back(vid);
-                },
-                [&](const Ast::FfiBindPtrVal&) {
-                    out_.val_proto.emplace_back(vid, vid);
-                    out_.proto_return_shape.emplace_back(vid, SH_PROTOTYPE);
-                    out_.proto_may_escape_this.push_back(vid);
-                },
-                [&](const Ast::StructVal& st) {
-                    for (const auto& f : st.fields) {
-                        out_.struct_field.emplace_back(vid, intern_sym(f.name), idx.value_id(f.value).value_or(0));
-                    }
-                },
-            }, av->data);
+            if (std::holds_alternative<Ast::IntrinsicVal>(av->data)) {
+                out_.is_non_ast_proto.push_back(vid);
+            } else if (std::holds_alternative<Ast::FfiExternVal>(av->data) ||
+                       std::holds_alternative<Ast::FfiBindPtrVal>(av->data)) {
+                out_.is_non_ast_proto.push_back(vid);
+                out_.proto_may_escape_this.push_back(vid);
+            }
         }
 
         for (int32_t pid : idx.ast_proto_ids()) {
@@ -89,64 +51,99 @@ public:
             out_.proto_root.emplace_back(pid, visit_expr(proot, pid));
         }
 
-        for (size_t sid = 1; sid <= idx.shape_count(); ++sid) {
-            const auto fields = idx.shape_layout(static_cast<int32_t>(sid))->fields;
-            for (const auto& f : fields) {
-                out_.shape_field.emplace_back(static_cast<int32_t>(sid), intern_sym(f.name), intern_shape(f.shape));
-            }
-        }
+        emit_constprop_facts(idx, cp);
         return std::move(out_);
     }
 
 private:
-    int32_t intern_sym(std::string_view name) {
-        return out_.index->intern_sym_index(name);
+    std::optional<int32_t> resolve_cp_proto(
+        const AstIndex& idx, const Opt::ConstPropResult& cp, const Ast::Expr* arg_e) const {
+        if (!arg_e || !cp.rt) return std::nullopt;
+        auto it = cp.expr_summaries.find(arg_e);
+        if (it == cp.expr_summaries.end()) return std::nullopt;
+        const auto* cv = std::get_if<Runtime::Value>(&it->second.data);
+        if (!cv || cv->shape_addr != cp.rt->shapes.prototype_shape || !cv->ptr) return std::nullopt;
+        uint64_t pid = 0;
+        std::memcpy(&pid, cv->ptr, sizeof(pid));
+        const Runtime::PrototypeObject* obj = cp.rt->prototypes.get(pid);
+        if (!obj) return std::nullopt;
+        if (const auto* ap = std::get_if<Runtime::AstProto>(&obj->payload)) {
+            return ap->ast ? idx.ast_proto_id(ap->ast.get()) : std::nullopt;
+        }
+        try {
+            return idx.value_id(Runtime::reify_ast_value(*cp.rt, *cv));
+        } catch (const std::runtime_error&) {
+            return std::nullopt;
+        }
     }
 
-    int32_t intern_shape(const Ast::AstShape& s) {
-        return out_.index->intern_shape(s);
-    }
+    void emit_constprop_facts(const AstIndex& idx, const Opt::ConstPropResult& cp) {
+        std::unordered_map<uint32_t, int32_t> cp_fid_to_eid;
+        cp_fid_to_eid.emplace(0u, 0);
+        for (const auto& [blk_expr, fsum] : cp.frame_summaries) {
+            auto eid = idx.expr_id(blk_expr);
+            if (!eid) continue;
+            cp_fid_to_eid.emplace(fsum.frame_id, *eid);
+            if (fsum.is_static_layout) out_.cp_frame_layout_ok.push_back(*eid);
+        }
 
-    void emit_intrinsic_meta(int32_t pid, const Ast::AstIntrinsicSpec& spec) {
-        std::visit(Utility::Overloaded{
-            [&](const Ast::AstIntBinOp& o) {
-                if (int32_t sh = raw_width_shape(o.width)) out_.proto_return_shape.emplace_back(pid, sh);
-                out_.intrinsic_reads_slot.emplace_back(pid, intern_sym(o.lhs));
-                out_.intrinsic_reads_slot.emplace_back(pid, intern_sym(o.rhs));
-            },
-            [&](const Ast::AstIntUnaryOp& o) {
-                if (int32_t sh = raw_width_shape(o.width)) out_.proto_return_shape.emplace_back(pid, sh);
-                out_.intrinsic_reads_slot.emplace_back(pid, intern_sym(o.src));
-            },
-            [&](const Ast::AstFloatBinOp& o) {
-                if (int32_t sh = raw_width_shape(o.width)) out_.proto_return_shape.emplace_back(pid, sh);
-                out_.intrinsic_reads_slot.emplace_back(pid, intern_sym(o.lhs));
-                out_.intrinsic_reads_slot.emplace_back(pid, intern_sym(o.rhs));
-            },
-            [&](const Ast::AstCastOp& o) {
-                if (int32_t sh = raw_width_shape(o.to_width)) out_.proto_return_shape.emplace_back(pid, sh);
-                out_.intrinsic_reads_slot.emplace_back(pid, intern_sym(o.src));
-            },
-            [&](const Ast::AstCmpOp& o) {
-                out_.proto_return_shape.emplace_back(pid, SH_RAW1);
-                out_.intrinsic_reads_slot.emplace_back(pid, intern_sym(o.lhs));
-                out_.intrinsic_reads_slot.emplace_back(pid, intern_sym(o.rhs));
-            },
-            [&](const Ast::AstRuntimeOp& o) {
-                const auto sig = Runtime::runtime_intrinsic_signature(o.op);
-                for (const auto& param : sig.params()) {
-                    out_.intrinsic_reads_slot.emplace_back(pid, intern_sym(param.name));
+        const auto* ptr_sl = cp.rt
+            ? reinterpret_cast<const Runtime::ShapeLayout*>(cp.rt->shapes.pointer_shape)
+            : nullptr;
+
+        for (size_t eid_sz = 1; eid_sz <= idx.expr_count(); ++eid_sz) {
+            const int32_t eid = static_cast<int32_t>(eid_sz);
+            const Ast::Expr* e = idx.expr(eid);
+            if (!e) continue;
+
+            // Pointer target facts for escape / cross-frame #drop guards
+            if (auto sit = cp.expr_summaries.find(e); sit != cp.expr_summaries.end()) {
+                if (const auto* sf = std::get_if<Opt::SymbolicFrame>(&sit->second.data)) {
+                    if (auto fit = cp_fid_to_eid.find(sf->frame_id); fit != cp_fid_to_eid.end()) {
+                        out_.cp_expr_ptr_frame.emplace_back(eid, fit->second);
+                    } else {
+                        out_.cp_expr_ptr_unknown.push_back(eid);
+                    }
+                } else if (const auto* ss = std::get_if<Opt::SymbolicSlot>(&sit->second.data)) {
+                    if (auto fit = cp_fid_to_eid.find(ss->frame_id); fit != cp_fid_to_eid.end()) {
+                        out_.cp_expr_ptr_slot.emplace_back(eid, fit->second);
+                    } else {
+                        out_.cp_expr_ptr_unknown.push_back(eid);
+                    }
+                } else if (sit->second.is_top() ||
+                           (cp.rt && sit->second.shape_layout(cp.rt->shapes) == ptr_sl)) {
+                    out_.cp_expr_ptr_unknown.push_back(eid);
                 }
-                if (sig.ret_shape) {
-                    if (sig.ret_shape == &lang_builtin_shape_raw1) out_.proto_return_shape.emplace_back(pid, SH_RAW1);
-                    else if (sig.ret_shape == &lang_builtin_shape_raw8) out_.proto_return_shape.emplace_back(pid, SH_RAW8);
-                    else if (sig.ret_shape == &lang_builtin_shape_symbol) out_.proto_return_shape.emplace_back(pid, SH_SYMBOL);
-                    else if (sig.ret_shape == &lang_builtin_shape_pointer) out_.proto_return_shape.emplace_back(pid, SH_POINTER);
-                    else if (sig.ret_shape == &lang_builtin_shape_field_map) out_.proto_return_shape.emplace_back(pid, SH_FIELD_MAP);
-                    else if (sig.ret_shape == &lang_builtin_shape_field_entry) out_.proto_return_shape.emplace_back(pid, SH_FIELD_ENTRY);
+            } else {
+                out_.cp_expr_ptr_unknown.push_back(eid);
+            }
+
+            // Call target facts (#evaluate / #block / #branch)
+            const auto* b = std::get_if<Ast::BuiltinExpr>(&e->node);
+            if (!b) continue;
+            using K = Ast::BuiltinKind;
+            if (b->kind == K::Evaluate && !b->args.empty()) {
+                if (auto pid = resolve_cp_proto(idx, cp, b->args[0].get())) {
+                    out_.cp_eval_target.emplace_back(eid, *pid);
+                } else {
+                    out_.cp_eval_unknown.push_back(eid);
                 }
-            },
-        }, spec);
+            } else if (b->kind == K::Block && !b->args.empty()) {
+                if (auto pid = resolve_cp_proto(idx, cp, b->args[0].get())) {
+                    out_.cp_block_target.emplace_back(eid, *pid);
+                } else {
+                    out_.cp_block_unknown.push_back(eid);
+                }
+            } else if (b->kind == K::Branch && b->args.size() == 3) {
+                for (int32_t arm = 1; arm <= 2; ++arm) {
+                    if (auto pid = resolve_cp_proto(idx, cp, b->args[static_cast<size_t>(arm)].get())) {
+                        out_.cp_branch_target.emplace_back(eid, arm, *pid);
+                    } else {
+                        out_.cp_branch_unknown.emplace_back(eid, arm);
+                    }
+                }
+            }
+        }
     }
 
     int32_t visit_expr(const Ast::Expr* expr, int32_t owner_proto) {
@@ -168,9 +165,7 @@ private:
         }
 
         std::visit(Utility::Overloaded{
-            [&](const Ast::ValueExpr& v) {
-                out_.expr_const_val.emplace_back(eid, out_.index->value_id(v.value).value_or(0));
-            },
+            [&](const Ast::ValueExpr&) { out_.expr_is_value.push_back(eid); },
             [&](const Ast::BuiltinExpr& b) {
                 out_.expr_builtin.emplace_back(eid, static_cast<int32_t>(b.kind));
                 out_.expr_arg_count.emplace_back(eid, static_cast<int32_t>(b.args.size()));
@@ -182,12 +177,9 @@ private:
             },
             [&](const Ast::SequenceExpr& s) {
                 out_.expr_seq_len.emplace_back(eid, static_cast<int32_t>(s.items.size()));
-                int32_t last_id = -1;
                 for (size_t i = 0; i < s.items.size(); ++i) {
-                    last_id = visit_expr(s.items[i].get(), owner_proto);
-                    out_.expr_seq_item.emplace_back(eid, static_cast<int32_t>(i), last_id);
+                    out_.expr_seq_item.emplace_back(eid, static_cast<int32_t>(i), visit_expr(s.items[i].get(), owner_proto));
                 }
-                if (last_id >= 0) out_.expr_seq_last.emplace_back(eid, last_id);
             },
         }, expr->node);
         return eid;
@@ -218,18 +210,8 @@ bool static_analysis_available() noexcept {
 #endif
 }
 
-ExtractedFacts extract_facts(const Ast::ExprPtr& root) {
-    return FactExtractor().run(root);
-}
-
-int32_t AnalysisResult::proto_sret_shape(int32_t frame_id, int32_t proto_id) const noexcept {
-    auto it = proto_sret_shapes.find(pack_u64(frame_id, proto_id));
-    return (it != proto_sret_shapes.end()) ? it->second : 0;
-}
-
-int32_t AnalysisResult::frame_break_sret_shape(int32_t frame_id) const noexcept {
-    auto it = frame_break_sret_shapes.find(frame_id);
-    return (it != frame_break_sret_shapes.end()) ? it->second : 0;
+ExtractedFacts extract_facts(const Ast::ExprPtr& root, const Opt::ConstPropResult& cp) {
+    return FactExtractor().run(root, cp);
 }
 
 bool AnalysisResult::is_static_frame(const Ast::Expr* block_expr) const {
@@ -239,17 +221,6 @@ bool AnalysisResult::is_static_frame(const Ast::Expr* block_expr) const {
 
 bool AnalysisResult::frame_always_breaks_by_id(int32_t frame_id) const {
     return frame_always_breaks.contains(frame_id);
-}
-
-const AnalysisResult::StaticFallthroughPlan* AnalysisResult::frame_fallthrough_plan(int32_t frame_id) const {
-    auto it = frame_fallthrough_plans.find(frame_id);
-    return (it != frame_fallthrough_plans.end()) ? &it->second : nullptr;
-}
-
-std::span<const AnalysisResult::StaticAnonSlot> AnalysisResult::frame_anon_slots(int32_t frame_id) const {
-    auto it = frame_anon_slots_map.find(frame_id);
-    if (it == frame_anon_slots_map.end()) return {};
-    return it->second;
 }
 
 std::optional<int32_t> AnalysisResult::monomorphic_eval_proto(const Ast::Expr* eval_expr) const {
@@ -263,28 +234,6 @@ std::optional<int32_t> AnalysisResult::monomorphic_block_proto(const Ast::Expr* 
 std::optional<int32_t> AnalysisResult::monomorphic_branch_proto(const Ast::Expr* branch_expr, int32_t branch_idx) const {
     if (branch_idx != 1 && branch_idx != 2) return std::nullopt;
     return lookup_by_expr(index, branch_idx == 1 ? monomorphic_branch_then : monomorphic_branch_else, branch_expr);
-}
-
-std::optional<std::string_view> AnalysisResult::expr_const_symbol(const Ast::Expr* expr) const {
-    auto sid = lookup_by_expr(index, expr_const_syms, expr);
-    if (!sid || *sid <= 0 || static_cast<size_t>(*sid) > index->sym_count()) return std::nullopt;
-    return index->sym_name(*sid);
-}
-
-std::optional<int32_t> AnalysisResult::expr_static_shape(const Ast::Expr* expr) const {
-    return lookup_by_expr(index, expr_static_shapes, expr);
-}
-
-std::optional<int32_t> AnalysisResult::expr_const_shape_val(const Ast::Expr* expr) const {
-    return lookup_by_expr(index, expr_const_shape_vals, expr);
-}
-
-std::optional<int32_t> AnalysisResult::expr_static_frame(const Ast::Expr* expr) const {
-    return lookup_by_expr(index, expr_static_frames, expr);
-}
-
-std::optional<std::pair<int32_t, int32_t>> AnalysisResult::expr_static_slot(const Ast::Expr* expr) const {
-    return lookup_by_expr(index, expr_static_slots, expr);
 }
 
 const Ast::AstShape* AnalysisResult::shape_layout(int32_t shape_id) const noexcept {
@@ -301,11 +250,11 @@ std::string AnalysisResult::describe_expr(const Ast::Expr* expr) const {
     return oss.str();
 }
 
-AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
+AnalysisResult analyze_ast(const Ast::ExprPtr& root, const Opt::ConstPropResult& cp) {
     AnalysisResult res;
     if (!root) return res;
 
-    ExtractedFacts facts = extract_facts(root);
+    ExtractedFacts facts = extract_facts(root, cp);
     res.index = facts.index;
     res.stats.unique_exprs = res.index->expr_count();
     res.stats.unique_values = res.index->value_count();
@@ -356,254 +305,52 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
             fn(static_cast<int32_t>(a), static_cast<int32_t>(b), static_cast<int32_t>(c));
         }
     };
-    auto read_set = [&](const char* name, std::unordered_set<int32_t>& dst) {
-        read_rel1(name, [&](int32_t a) { dst.insert(a); });
-    };
-    auto read_map = [&](const char* name, std::unordered_map<int32_t, int32_t>& dst) {
-        read_rel2(name, [&](int32_t a, int32_t b) { dst.emplace(a, b); });
-    };
 
     insert_rel("in_proto", facts.in_proto);
     insert_rel("proto_root", facts.proto_root);
     insert_rel("expr_builtin", facts.expr_builtin);
     insert_rel("expr_arg", facts.expr_arg);
-    insert_rel("expr_seq_last", facts.expr_seq_last);
     insert_rel("expr_seq_item", facts.expr_seq_item);
     insert_rel("expr_seq_len", facts.expr_seq_len);
     insert_rel("expr_arg_count", facts.expr_arg_count);
-    insert_rel("expr_const_val", facts.expr_const_val);
-    insert_rel("val_type_shape", facts.val_type_shape);
-    insert_rel("val_sym", facts.val_sym);
-    insert_rel("val_proto", facts.val_proto);
-    insert_rel("val_shape", facts.val_shape);
-    insert_rel("val_raw1", facts.val_raw1);
-    insert_rel("struct_field", facts.struct_field);
-    insert_rel("shape_field", facts.shape_field);
+    insert_rel("expr_is_value", facts.expr_is_value);
     insert_rel("is_ast_proto", facts.is_ast_proto);
-    insert_rel("proto_return_shape", facts.proto_return_shape);
+    insert_rel("is_non_ast_proto", facts.is_non_ast_proto);
     insert_rel("proto_may_escape_this", facts.proto_may_escape_this);
-    insert_rel("intrinsic_reads_slot", facts.intrinsic_reads_slot);
+    insert_rel("cp_eval_target", facts.cp_eval_target);
+    insert_rel("cp_eval_unknown", facts.cp_eval_unknown);
+    insert_rel("cp_block_target", facts.cp_block_target);
+    insert_rel("cp_block_unknown", facts.cp_block_unknown);
+    insert_rel("cp_branch_target", facts.cp_branch_target);
+    insert_rel("cp_branch_unknown", facts.cp_branch_unknown);
+    insert_rel("cp_frame_layout_ok", facts.cp_frame_layout_ok);
+    insert_rel("cp_expr_ptr_frame", facts.cp_expr_ptr_frame);
+    insert_rel("cp_expr_ptr_slot", facts.cp_expr_ptr_slot);
+    insert_rel("cp_expr_ptr_unknown", facts.cp_expr_ptr_unknown);
 
     prog->run();
 
-    read_set("static_frame", res.static_frames);
-    read_set("frame_always_breaks", res.frame_always_breaks);
-    read_map("monomorphic_eval", res.monomorphic_evals);
-    read_map("monomorphic_block", res.monomorphic_blocks);
-    read_map("expr_const_sym", res.expr_const_syms);
-    read_map("expr_static_shape", res.expr_static_shapes);
-    read_map("expr_const_shape_val", res.expr_const_shape_vals);
-    read_map("expr_static_frame", res.expr_static_frames);
-
+    read_rel1("static_frame", [&](int32_t f) { res.static_frames.insert(f); });
+    read_rel1("frame_always_breaks", [&](int32_t f) { res.frame_always_breaks.insert(f); });
+    read_rel2("monomorphic_eval", [&](int32_t e, int32_t p) { res.monomorphic_evals.emplace(e, p); });
+    read_rel2("monomorphic_block", [&](int32_t e, int32_t p) { res.monomorphic_blocks.emplace(e, p); });
     read_rel3("monomorphic_branch", [&](int32_t br, int32_t idx, int32_t p) {
         if (idx == 1) res.monomorphic_branch_then.emplace(br, p);
         else if (idx == 2) res.monomorphic_branch_else.emplace(br, p);
     });
-    read_rel3("expr_static_slot", [&](int32_t e, int32_t tf, int32_t sym) {
-        res.expr_static_slots.emplace(e, std::make_pair(tf, sym));
-    });
-    read_rel3("frame_static_slot", [&](int32_t f, int32_t sym, int32_t sh) {
-        res.frame_static_slots[f].emplace_back(sym, sh);
-    });
-    read_rel3("proto_sret_shape", [&](int32_t f, int32_t p, int32_t sh) {
-        if (res.shape_layout(sh)) res.proto_sret_shapes.emplace(pack_u64(f, p), sh);
-    });
-    read_rel2("frame_break_sret_shape", [&](int32_t f, int32_t sh) {
-        if (res.shape_layout(sh)) res.frame_break_sret_shapes.emplace(f, sh);
-    });
-
-    std::unordered_map<int32_t, uint8_t> expr_const_raw1s;
-    read_rel2("expr_const_raw1", [&](int32_t e, int32_t b) {
-        expr_const_raw1s.emplace(e, static_cast<uint8_t>(b ? 1 : 0));
-    });
-    std::vector<int32_t> all_block_frames;
-    read_rel1("is_block_frame", [&](int32_t f) { all_block_frames.push_back(f); });
-    std::unordered_map<int32_t, std::unordered_map<int32_t, int32_t>> all_frame_slot_shapes;
-    read_rel3("frame_slot_unique_shape", [&](int32_t f, int32_t sym, int32_t sh) {
-        all_frame_slot_shapes[f].emplace(sym, sh);
-    });
-    std::unordered_set<int32_t> frames_with_break;
-    read_set("frame_has_break", frames_with_break);
-    std::unordered_map<int32_t, int32_t> frame_break_unique_shapes;
-    read_map("frame_break_unique_shape", frame_break_unique_shapes);
-    std::unordered_map<int32_t, std::vector<std::pair<int32_t, int32_t>>> raw_anon_slot_exprs;
-    read_rel3("frame_anon_slot_expr", [&](int32_t f, int32_t e, int32_t k) {
-        raw_anon_slot_exprs[f].emplace_back(e, k);
-    });
-
-    // Build deterministic fallthrough closure plans & frame_eval_shapes for ALL block frames.
-    std::unordered_map<int32_t, int32_t> frame_eval_shapes;
-    for (int32_t fid : all_block_frames) {
-        if (res.frame_always_breaks.contains(fid)) {
-            if (auto bit = frame_break_unique_shapes.find(fid); bit != frame_break_unique_shapes.end()) {
-                frame_eval_shapes.emplace(fid, bit->second);
-            }
-            continue;
-        }
-        auto mbit = res.monomorphic_blocks.find(fid);
-        const Ast::Expr* body_root = (mbit != res.monomorphic_blocks.end())
-            ? res.index->proto_root(mbit->second)
-            : nullptr;
-        if (!body_root) continue;
-
-        const auto* slot_shapes = all_frame_slot_shapes.contains(fid)
-            ? &all_frame_slot_shapes.at(fid)
-            : nullptr;
-
-        struct LiveBind { int32_t sym_id; int32_t shape_id; uint8_t mut; };
-        std::vector<LiveBind> live_binds;
-        bool ok = true;
-        std::unordered_set<int32_t> visiting_evals;
-
-        auto try_append_bind = [&](const Ast::Expr* sym_expr, const Ast::Expr* mut_expr) -> bool {
-            auto sym_id = lookup_by_expr(res.index, res.expr_const_syms, sym_expr);
-            auto mut = lookup_by_expr(res.index, expr_const_raw1s, mut_expr);
-            if (!sym_id || !mut || !slot_shapes) return false;
-            auto shit = slot_shapes->find(*sym_id);
-            if (shit == slot_shapes->end()) return false;
-            for (const auto& lb : live_binds) {
-                if (lb.sym_id == *sym_id) return false;
-            }
-            live_binds.push_back(LiveBind{*sym_id, shit->second, *mut});
-            return true;
-        };
-
-        // Pre-populate live_binds with #block(proto, is_mut, [sym, val, mut]...) initial seeds in order.
-        if (const Ast::Expr* blk_expr = res.index->expr(fid)) {
-            if (const auto* blk_b = std::get_if<Ast::BuiltinExpr>(&blk_expr->node);
-                blk_b && blk_b->kind == Ast::BuiltinKind::Block) {
-                for (size_t i = 2; i + 2 < blk_b->args.size(); i += 3) {
-                    if (!try_append_bind(blk_b->args[i].get(), blk_b->args[i + 2].get())) {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-        }
-
-        auto walk = [&](auto& self, const Ast::Expr* e) -> void {
-            if (!e || !ok) return;
-            if (const auto* seq = std::get_if<Ast::SequenceExpr>(&e->node)) {
-                for (const auto& item : seq->items) self(self, item.get());
-                return;
-            }
-            const auto* b = std::get_if<Ast::BuiltinExpr>(&e->node);
-            if (!b) return;
-            using K = Ast::BuiltinKind;
-            if (b->kind == K::Block) return;
-            if (b->kind == K::Branch) { self(self, b->args[0].get()); return; }
-            if (b->kind == K::Bind) {
-                self(self, b->args[0].get());
-                self(self, b->args[1].get());
-                const auto* rhs_b = std::get_if<Ast::BuiltinExpr>(&b->args[1]->node);
-                if (!rhs_b || (rhs_b->kind != K::AllocateVal && rhs_b->kind != K::Allocate && rhs_b->kind != K::Block) ||
-                    !try_append_bind(b->args[0].get(), rhs_b->args[1].get())) {
-                    ok = false;
-                }
-                return;
-            }
-            if (b->kind == K::Drop) {
-                self(self, b->args[0].get());
-                if (auto slot = res.expr_static_slot(b->args[0].get()); slot && slot->first == fid) {
-                    std::erase_if(live_binds, [&](const LiveBind& lb) { return lb.sym_id == slot->second; });
-                }
-                return;
-            }
-            if (b->kind == K::Evaluate) {
-                self(self, b->args[0].get());
-                if (auto epid = res.monomorphic_eval_proto(e)) {
-                    if (const Ast::Expr* eroot = res.index->proto_root(*epid)) {
-                        if (visiting_evals.insert(*epid).second) {
-                            self(self, eroot);
-                            visiting_evals.erase(*epid);
-                        }
-                    }
-                } else {
-                    ok = false;
-                }
-                return;
-            }
-            for (const auto& arg : b->args) self(self, arg.get());
-        };
-
-        walk(walk, body_root);
-        if (!ok) continue;
-
-        AnalysisResult::StaticFallthroughPlan plan;
-        Ast::AstShape closed_sh;
-        uint64_t cur_off = 0;
-        uint64_t max_align = 1;
-        for (const auto& lb : live_binds) {
-            const Ast::AstShape* sh = res.shape_layout(lb.shape_id);
-            if (!sh) { ok = false; break; }
-            const uint64_t f_align = sh->align ? sh->align : 1;
-            cur_off = Runtime::align_up(cur_off, f_align);
-            std::string fname(res.index->sym_name(lb.sym_id));
-            plan.fields.push_back(AnalysisResult::StaticFallthroughField{lb.sym_id, lb.shape_id, fname, lb.mut});
-            closed_sh.fields.push_back(Ast::AstField{std::move(fname), cur_off, *sh, lb.mut});
-            cur_off += sh->size;
-            if (f_align > max_align) max_align = f_align;
-        }
-        if (!ok) continue;
-        closed_sh.size = Runtime::align_up(cur_off, max_align);
-        closed_sh.align = max_align;
-        plan.closed_shape_id = res.index->intern_shape(closed_sh);
-
-        if (!frames_with_break.contains(fid)) {
-            frame_eval_shapes.emplace(fid, plan.closed_shape_id);
-        } else if (auto bit = frame_break_unique_shapes.find(fid);
-                   bit != frame_break_unique_shapes.end() && bit->second == plan.closed_shape_id) {
-            frame_eval_shapes.emplace(fid, plan.closed_shape_id);
-        }
-        res.frame_fallthrough_plans.emplace(fid, std::move(plan));
-    }
-
-    // Validate open-static frames independently: fallthrough plan + anonymous slot shapes.
-    std::vector<int32_t> bad_static_frames;
-    for (int32_t fid : res.static_frames) {
-        if (!res.frame_always_breaks.contains(fid) && !res.frame_fallthrough_plan(fid)) {
-            bad_static_frames.push_back(fid);
-            continue;
-        }
-        auto ait = raw_anon_slot_exprs.find(fid);
-        if (ait == raw_anon_slot_exprs.end()) continue;
-        std::vector<AnalysisResult::StaticAnonSlot> anon_slots;
-        anon_slots.reserve(ait->second.size());
-        bool anon_ok = true;
-        for (auto [eid, kind_i] : ait->second) {
-            const auto kind = static_cast<Ast::BuiltinKind>(kind_i);
-            std::optional<int32_t> sh_id;
-            if (kind == Ast::BuiltinKind::Block) {
-                if (auto fit = frame_eval_shapes.find(eid); fit != frame_eval_shapes.end()) sh_id = fit->second;
-            } else if (const Ast::Expr* ex = res.index->expr(eid)) {
-                if (const auto* b = std::get_if<Ast::BuiltinExpr>(&ex->node); b && !b->args.empty()) {
-                    sh_id = (kind == Ast::BuiltinKind::Allocate)
-                        ? res.expr_const_shape_val(b->args[0].get())
-                        : res.expr_static_shape(b->args[0].get());
-                }
-            }
-            if (!sh_id) { anon_ok = false; break; }
-            anon_slots.push_back(AnalysisResult::StaticAnonSlot{eid, *sh_id});
-        }
-        if (!anon_ok) {
-            bad_static_frames.push_back(fid);
-            continue;
-        }
-        std::sort(anon_slots.begin(), anon_slots.end(), [](const auto& a, const auto& b) {
-            return a.expr_id < b.expr_id;
-        });
-        res.frame_anon_slots_map.emplace(fid, std::move(anon_slots));
-    }
-    for (int32_t bad : bad_static_frames) {
-        res.static_frames.erase(bad);
-        res.frame_anon_slots_map.erase(bad);
-    }
 
     res.stats.static_frames = res.static_frames.size();
     res.stats.monomorphic_blocks = res.monomorphic_blocks.size();
     res.stats.monomorphic_evals = res.monomorphic_evals.size();
     return res;
 #endif
+}
+
+AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
+    Opt::ConstPropOptions opts;
+    opts.analyze_only = true;
+    opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
+    return analyze_ast(root, Opt::const_propagation(root, opts));
 }
 
 } // namespace reverSilly::Lang::Analysis
