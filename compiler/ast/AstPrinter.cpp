@@ -26,7 +26,7 @@ const char* enum_name(E v, const char* const (&tbl)[N]) {
 constexpr const char* kBuiltins[] = {
     "this", "caller", "in", "evaluate", "block", "new", "destroy", "coro_root_frame",
     "allocate", "allocate_val", "touch", "bind", "drop", "deref", "write",
-    "field", "shape", "branch", "break", "resume",
+    "field", "shape", "branch", "break", "resume", "move",
 };
 constexpr const char* kIntBin[] = {
     "add", "sub", "mul", "sdiv", "udiv", "srem", "urem",
@@ -40,7 +40,7 @@ constexpr const char* kCast[] = {
 constexpr const char* kCmp[] = {"eq_bytes", "slt", "ult", "sle", "ule", "feq", "flt", "fle"};
 constexpr const char* kRtIntr[] = {
     "field_map.empty", "field_map.is_empty", "field_map.count", "field_map.get",
-    "field_map.at", "field_map.insert", "field_map.ptr_shape", "shapes.intern_shape",
+    "field_map.at", "field_map.insert", "shapes.intern_shape",
     "symbols.byte_len", "symbols.byte_at", "symbols.to_bytes", "symbols.intern_bytes",
     "bytes.at", "bytes.slice", "bytes.concat",
 };

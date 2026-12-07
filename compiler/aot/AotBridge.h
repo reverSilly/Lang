@@ -96,6 +96,7 @@ void lang_rt_touch(LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val);
 reverSilly::Lang::Runtime::Value lang_rt_bind(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value sym_val, reverSilly::Lang::Runtime::Value ptr_val);
 void lang_rt_drop(LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val);
+reverSilly::Lang::Runtime::Value lang_rt_move(LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val);
 
 reverSilly::Lang::Runtime::Value lang_rt_deref(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val);

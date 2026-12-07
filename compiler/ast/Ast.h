@@ -41,6 +41,9 @@ enum class BuiltinKind : uint8_t {
     Branch,
     Break,
     Resume,
+
+    // Destructive move-out (deref + drop)
+    Move,
 };
 
 // Signedness is encoded directly into LLVM-aligned opcodes — zero redundant fields across all 5 variants.
@@ -72,7 +75,6 @@ enum class RuntimeIntrinsicKind : uint8_t {
     FieldMapGet,
     FieldMapAt,
     FieldMapInsert,
-    FieldMapPtrShape,
     InternShape,
     SymbolByteLen,
     SymbolByteAt,

@@ -29,6 +29,7 @@ const std::unordered_map<std::string_view, BuiltinSpec>& builtin_table() {
         // 2 raw bit read/write primitives
         {"deref", {K::Deref, 1}},
         {"write", {K::Write, 2}},
+        {"move", {K::Move, 1}},
 
         // 2 navigation & reflection primitives
         {"field", {K::Field, 2}},

@@ -27,6 +27,7 @@
 #define K_BRANCH          17
 #define K_BREAK           18
 #define K_RESUME          19
+#define K_MOVE            20
 
 // ============================================================================
 // EDB: Structural AST + AstConstProp Facts
@@ -217,17 +218,18 @@ frame_has_non_mono_call(f) :-
 frame_disqualified(f) :- is_block_frame(f), !cp_frame_layout_ok(f).
 frame_disqualified(f) :- active_builtin(f, t, K_THIS), cp_expr_ptr_unknown(t).
 frame_disqualified(f) :- active_builtin(f, t, K_THIS), cp_expr_ptr_frame(t, tf), tf != f.
+frame_disqualified(f) :- (active_builtin(f, a, K_BLOCK) ; active_builtin(f, a, K_ALLOCATE) ; active_builtin(f, a, K_ALLOCATE_VAL)), !cp_expr_ptr_slot(a, f).
 frame_disqualified(f) :- frame_escapes(f).
 frame_disqualified(f) :- frame_may_suspend(f).
 frame_disqualified(f) :- frame_has_non_mono_call(f).
 frame_disqualified(f) :- is_block_frame(f), !monomorphic_block(f, _).
 frame_disqualified(f) :- is_block_frame(f), monomorphic_block(f, bp), !is_ast_proto(bp).
-// Cross-frame #drop guard: same-frame static #drop is allowed; ancestor #drop disqualifies target/ancestors.
+// Cross-frame #drop/#move guard: same-frame static #drop/#move is allowed; ancestor #drop/#move disqualifies target/ancestors.
 frame_disqualified(target_f) :-
-    active_builtin(f, d, K_DROP), expr_arg(d, 0, ptr_e),
+    (active_builtin(f, d, K_DROP) ; active_builtin(f, d, K_MOVE)), expr_arg(d, 0, ptr_e),
     cp_expr_ptr_slot(ptr_e, target_f), target_f != f.
 frame_disqualified(anc) :-
-    active_builtin(f, d, K_DROP), expr_arg(d, 0, ptr_e),
+    (active_builtin(f, d, K_DROP) ; active_builtin(f, d, K_MOVE)), expr_arg(d, 0, ptr_e),
     cp_expr_ptr_unknown(ptr_e), frame_ancestor(f, anc).
 
 .decl static_frame(f: number)
