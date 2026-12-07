@@ -89,7 +89,7 @@ bool is_host_ptr_field(const ShapeArena& shapes, uint64_t parent_shape, uint64_t
     return false;
 }
 
-AbstractValue field_at_idx(const AbstractValue& av, const ShapeArena& shapes, const ShapeLayout* sl, uint32_t idx) {
+AbstractValue field_at_idx(const AbstractValue& av, ShapeArena& shapes, const ShapeLayout* sl, uint32_t idx) {
     if (!sl || idx >= sl->fields.count) return AbstractValue::top();
     const FieldEntry& fe = sl->fields.entries_begin()[idx];
     const uint64_t sh_addr = addr_of(sl);
@@ -111,9 +111,7 @@ AbstractValue field_at_idx(const AbstractValue& av, const ShapeArena& shapes, co
             if (fe.offset() == offsetof(PointerLayout, shape_ptr)) return AbstractValue::sym_addr(ss->target_shape);
         } else if (const auto* sf = std::get_if<SymbolicFrame>(&av.data)) {
             if (fe.offset() == offsetof(PointerLayout, addr)) return AbstractValue::sym_addr(nullptr);
-            if (fe.offset() == offsetof(PointerLayout, shape_ptr) && sf->open_shape) {
-                return AbstractValue::sym_addr(sf->open_shape);
-            }
+            if (fe.offset() == offsetof(PointerLayout, shape_ptr)) return AbstractValue::sym_addr(sf->intern_open_shape(shapes));
         }
     }
     if (const auto* sv = std::get_if<ShapedValue>(&av.data)) {
@@ -126,7 +124,7 @@ AbstractValue field_at_idx(const AbstractValue& av, const ShapeArena& shapes, co
                                    : AbstractValue::shaped(sub);
 }
 
-AbstractValue read_field_at(const AbstractValue& root, const ShapeArena& shapes,
+AbstractValue read_field_at(const AbstractValue& root, ShapeArena& shapes,
                             const std::vector<uint32_t>& path) {
     AbstractValue cur = root;
     for (uint32_t idx : path) {
@@ -150,7 +148,7 @@ void set_sparse_field(std::vector<std::pair<uint32_t, AbstractValue>>& known,
 }
 
 AbstractValue write_field_at(Utility::VirtualStack& pool, const ConstPropOptions& opts,
-                             const AbstractValue& root, const ShapeArena& shapes,
+                             const AbstractValue& root, ShapeArena& shapes,
                              const std::vector<uint32_t>& path, const AbstractValue& new_val,
                              size_t depth = 0) {
     if (depth >= path.size()) return new_val;
@@ -195,7 +193,7 @@ AbstractValue write_field_at(Utility::VirtualStack& pool, const ConstPropOptions
 // 2. Lattice Join
 // ============================================================================
 
-AbstractValue join_values(const ShapeArena& shapes, const ConstPropOptions& opts,
+AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
                           const AbstractValue& a, const AbstractValue& b, size_t depth = 0) {
     if (a.is_bottom()) return b;
     if (b.is_bottom()) return a;
@@ -208,9 +206,42 @@ AbstractValue join_values(const ShapeArena& shapes, const ConstPropOptions& opts
     if (const auto* fa = std::get_if<SymbolicFrame>(&a.data)) {
         const auto* fb = std::get_if<SymbolicFrame>(&b.data);
         if (!fb || fa->frame_id != fb->frame_id) return AbstractValue::shaped(sl);
-        const ShapeLayout* open_sh = (fa->open_shape == fb->open_shape) ? fa->open_shape : nullptr;
-        const uint32_t ver = (fa->frame_version == fb->frame_version) ? fa->frame_version : 0;
-        return AbstractValue::sym_frame(fa->frame_id, open_sh, ver);
+        if (fa->shape == fb->shape) return a;
+        if (!fa->shape || !fb->shape) return AbstractValue::sym_frame(fa->frame_id);
+        const auto& sa = *fa->shape;
+        const auto& sb = *fb->shape;
+        if (sa.is_complete() && sb.is_complete() &&
+            sa.dyn.open_shape.size == sb.dyn.open_shape.size &&
+            sa.dyn.open_shape.align == sb.dyn.open_shape.align &&
+            sa.dyn.entries.size() == sb.dyn.entries.size()) {
+            bool all_eq = true;
+            for (const FieldEntry& fe : sa.dyn.entries) {
+                const FieldEntry* oe = sb.dyn.find_direct_slot(fe.offset());
+                if (!oe || oe->sym != fe.sym || oe->state != fe.state ||
+                    oe->sub_shape_addr() != fe.sub_shape_addr() || oe->mutability() != fe.mutability()) {
+                    all_eq = false;
+                    break;
+                }
+            }
+            if (all_eq) return a;
+        }
+        auto out = std::make_shared<AbstractFrameShape>();
+        out->has_untracked_layout = true;
+        for (const FieldEntry& fe : sa.dyn.entries) {
+            if (!fe.is_bound()) continue;
+            const FieldEntry* oe = sb.dyn.field(fe.sym);
+            if (!oe || oe->offset() != fe.offset() || oe->state != fe.state ||
+                oe->sub_shape_addr() != fe.sub_shape_addr() || oe->mutability() != fe.mutability()) continue;
+            const ShapeLayout* fsl = sl_of(fe.sub_shape_addr());
+            const uint64_t al = (fsl && fsl->align) ? fsl->align : 1;
+            const uint64_t end = fe.offset() + ((fsl && fsl->size) ? fsl->size : 1);
+            out->dyn.append_slot(fe.offset(), fe.sub_shape_addr(), al, std::max(out->dyn.open_shape.size, end),
+                                 fe.slot_state(), fe.mutability() != 0);
+            (void)out->dyn.bind(fe.sym, fe.offset(), fe.sub_shape_addr());
+        }
+        out->has_untracked_binds = sa.has_untracked_binds || sb.has_untracked_binds ||
+            out->dyn.bound_count != sa.dyn.bound_count || out->dyn.bound_count != sb.dyn.bound_count;
+        return AbstractValue::sym_frame(fa->frame_id, std::move(out));
     }
     if (const auto* pa = std::get_if<SymbolicSlot>(&a.data)) {
         const auto* pb = std::get_if<SymbolicSlot>(&b.data);
@@ -278,29 +309,31 @@ struct AbstractSlot {
     AbstractValue value = AbstractValue::bottom();
 };
 
-struct FrameEnv {
+struct FrameEnv : AbstractFrameShape {
     uint32_t frame_id = 0;
     uint32_t next_alloc_id = 1;
-    uint32_t version = 1;
-    bool has_untracked_layout = false;
-    bool has_untracked_binds = false;
-    DynamicFrame dyn;
     std::unordered_map<uint64_t, AbstractSlot> slot_vals;
     FlowState flow = FlowState::Normal;
     AbstractValue break_acc = AbstractValue::bottom();
 
-    FrameEnv() { dyn.open_shape.size = 0; dyn.open_shape.align = 1; }
-    bool is_closed_world() const noexcept { return !has_untracked_layout && !has_untracked_binds; }
+    bool is_closed_world() const noexcept { return is_complete(); }
 
     uint64_t alloc_slot(uint64_t shape_addr, SlotState state, bool is_mut,
                         AbstractValue val, uint32_t& out_alloc_id) {
-        const uint64_t off = dyn.allocate_virtual(shape_addr, state, is_mut);
+        const ShapeLayout* s = sl_of(shape_addr);
+        const uint64_t al = (s && s->align) ? s->align : 1;
+        const uint64_t off = align_up(dyn.open_shape.size, al);
+        dyn.append_slot(off, shape_addr, al, off + ((s && s->size) ? s->size : 1), state, is_mut);
         out_alloc_id = next_alloc_id++;
         slot_vals.insert_or_assign(off, AbstractSlot{out_alloc_id, std::move(val)});
         return off;
     }
 
-    void alloc_unknown_placeholder() { has_untracked_layout = true; (void)dyn.allocate_virtual(0, SlotState::Live, false); }
+    void alloc_unknown_placeholder() {
+        has_untracked_layout = true;
+        dyn.open_shape.size += 1;
+        dyn.peak_size = std::max(dyn.peak_size, dyn.open_shape.size);
+    }
 
     bool drop_slot(uint64_t offset, uint64_t expected_shape_addr) {
         const uint64_t saved_size = dyn.open_shape.size;
@@ -310,13 +343,15 @@ struct FrameEnv {
             dyn.open_shape.size = saved_size;
         }
         slot_vals.erase(offset);
-        ++version;
         return true;
     }
 
     void clobber_all() {
         has_untracked_layout = has_untracked_binds = true;
-        dyn.clear_slots_keep_cursor(); slot_vals.clear(); ++version;
+        const uint64_t sz = dyn.open_shape.size, pk = dyn.peak_size, al = dyn.open_shape.align;
+        dyn = DynamicFrame{};
+        dyn.open_shape.size = sz; dyn.peak_size = pk; dyn.open_shape.align = al;
+        slot_vals.clear();
     }
 
     void weaken_mut_slots(const ShapeArena&) {
@@ -411,7 +446,7 @@ void merge_non_fallthrough_meta(FrameStack& dst, const FrameStack& other) {
     }
 }
 
-AbstractValue merge_branch_stacks(const ShapeArena& shapes, const ConstPropOptions& opts,
+AbstractValue merge_branch_stacks(ShapeArena& shapes, const ConstPropOptions& opts,
                                   FrameStack& dst, const FrameStack& t_fs, const FrameStack& e_fs,
                                   const AbstractValue& t_val, const AbstractValue& e_val) {
     const auto tf_flow = t_fs.cur().flow, ef_flow = e_fs.cur().flow;
@@ -443,7 +478,6 @@ AbstractValue merge_branch_stacks(const ShapeArena& shapes, const ConstPropOptio
         out.dyn.open_shape.align = std::max(tf.dyn.open_shape.align, ef.dyn.open_shape.align);
         out.break_acc = (fi + 1 == n) ? merged_brk : join_values(shapes, opts, tf.break_acc, ef.break_acc);
 
-        bool mismatch = false;
         for (const FieldEntry& tfe : tf.dyn.entries) {
             const uint64_t off = tfe.offset();
             const FieldEntry* efe = ef.dyn.find_direct_slot(off);
@@ -454,7 +488,7 @@ AbstractValue merge_branch_stacks(const ShapeArena& shapes, const ConstPropOptio
                 out.slot_vals[off] = {std::min(ts->second.alloc_id, es->second.alloc_id),
                                       join_values(shapes, opts, ts->second.value, es->second.value)};
             } else {
-                mismatch = out.has_untracked_layout = out.has_untracked_binds = true;
+                out.has_untracked_layout = out.has_untracked_binds = true;
                 out.drop_slot(off, tfe.sub_shape_addr());
                 if (ts != tf.slot_vals.end() && ts->second.alloc_id >= pre_alloc_id)
                     bad_new_slots.insert((uint64_t(out.frame_id) << 32) | ts->second.alloc_id);
@@ -462,11 +496,10 @@ AbstractValue merge_branch_stacks(const ShapeArena& shapes, const ConstPropOptio
         }
         for (const FieldEntry& efe : ef.dyn.entries) {
             if (tf.dyn.find_direct_slot(efe.offset())) continue;
-            mismatch = out.has_untracked_layout = out.has_untracked_binds = true;
+            out.has_untracked_layout = out.has_untracked_binds = true;
             if (auto es = ef.slot_vals.find(efe.offset()); es != ef.slot_vals.end() && es->second.alloc_id >= pre_alloc_id)
                 bad_new_slots.insert((uint64_t(out.frame_id) << 32) | es->second.alloc_id);
         }
-        out.version = (!mismatch && tf.version == ef.version) ? tf.version : (std::max(tf.version, ef.version) + 1);
         dst.frames[fi] = std::move(out);
     }
 
@@ -766,11 +799,8 @@ private:
 
         using K = Ast::BuiltinKind;
         switch (b.kind) {
-            case K::This: {
-                const auto& cur = fs.cur();
-                const ShapeLayout* osh = cur.is_closed_world() ? sl_of(cur.dyn.intern_open_shape(rt.shapes)) : nullptr;
-                return {AbstractValue::sym_frame(cur.frame_id, osh, cur.version), args_pure};
-            }
+            case K::This:
+                return {AbstractValue::sym_frame(fs.cur().frame_id, std::make_shared<const AbstractFrameShape>(fs.cur())), args_pure};
             case K::Caller:        return {AbstractValue::shaped(sl_of(rt.shapes.handle_shape)), args_pure};
             case K::In:            return {AbstractValue::shaped(ptr_sl), args_pure};
             case K::New: {
@@ -851,12 +881,10 @@ private:
                     }
                     if (cur.has_untracked_binds) return {AbstractValue::shaped(raw1_sl), false};
                     const bool ok = cur.dyn.bind(*sym, ss->offset, addr_of(ss->target_shape));
-                    if (ok) ++cur.version;
                     return {push_const<uint8_t>(pool, rt.shapes.raw1_shape, ok ? 1 : 0), false};
                 }
                 if (sym && cur.dyn.field(*sym)) return {push_const<uint8_t>(pool, rt.shapes.raw1_shape, 0), false};
                 cur.has_untracked_layout = cur.has_untracked_binds = true;
-                ++cur.version;
                 return {AbstractValue::shaped(raw1_sl), false};
             }
 
@@ -890,14 +918,15 @@ private:
                 }
                 if (const auto* sf = std::get_if<SymbolicFrame>(&args[0].val.data)) {
                     FrameEnv* f = fs.find(sf->frame_id);
-                    if (!f || (!sf->open_shape && (sf->frame_version == 0 || sf->frame_version != f->version)))
-                        return {AbstractValue::shaped(ptr_sl), pure};
-                    const FieldEntry* fe = sf->open_shape ? sf->open_shape->fields.find(*sym) : f->dyn.field(*sym);
+                    if (!f || !sf->shape) return {AbstractValue::shaped(ptr_sl), pure};
+                    const FieldEntry* fe = sf->shape->dyn.field(*sym);
                     if (!fe) {
-                        const bool def_null = sf->open_shape != nullptr || !f->has_untracked_binds;
-                        return {def_null ? push_const(pool, rt.shapes.pointer_shape, PointerLayout{}) : AbstractValue::shaped(ptr_sl), pure};
+                        return {!sf->shape->has_untracked_binds
+                                    ? push_const(pool, rt.shapes.pointer_shape, PointerLayout{})
+                                    : AbstractValue::shaped(ptr_sl),
+                                pure};
                     }
-                    const FieldEntry* live = sf->open_shape ? f->dyn.find_direct_slot(fe->offset()) : fe;
+                    const FieldEntry* live = f->dyn.find_direct_slot(fe->offset());
                     auto sit = f->slot_vals.find(fe->offset());
                     if (live && sit != f->slot_vals.end() && live->sub_shape_addr() == fe->sub_shape_addr() && live->mutability() == fe->mutability())
                         return {AbstractValue::sym_slot({sf->frame_id, fe->offset(), sit->second.alloc_id, {}, sl_of(fe->sub_shape_addr()), fe->mutability()}), pure};
@@ -1135,7 +1164,6 @@ private:
                             if (sc.has_direct_bind) {
                                 fs.cur().has_untracked_layout = true;
                                 fs.cur().has_untracked_binds = true;
-                                ++fs.cur().version;
                             }
                         }
                     }

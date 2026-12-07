@@ -32,10 +32,22 @@ struct ConstPropOptions {
 
 struct AbstractValue;
 
+struct AbstractFrameShape {
+    Runtime::DynamicFrame dyn;
+    bool has_untracked_layout = false;
+    bool has_untracked_binds = false;
+    AbstractFrameShape() { dyn.open_shape.size = 0; dyn.open_shape.align = 1; }
+    bool is_complete() const noexcept { return !has_untracked_layout && !has_untracked_binds; }
+};
+
 struct SymbolicFrame {
     uint32_t frame_id = 0;
-    const Runtime::ShapeLayout* open_shape = nullptr;
-    uint32_t frame_version = 0;
+    std::shared_ptr<const AbstractFrameShape> shape;
+    const Runtime::ShapeLayout* intern_open_shape(Runtime::ShapeArena& shapes) const {
+        return (shape && shape->is_complete())
+            ? reinterpret_cast<const Runtime::ShapeLayout*>(shape->dyn.intern_open_shape(shapes))
+            : nullptr;
+    }
     bool operator==(const SymbolicFrame&) const noexcept = default;
 };
 
@@ -72,9 +84,8 @@ struct AbstractValue {
     static AbstractValue bottom() noexcept { return {Bottom{}}; }
     static AbstractValue top() noexcept { return {Top{}}; }
     static AbstractValue constant(Runtime::Value v) noexcept { return {v}; }
-    static AbstractValue sym_frame(uint32_t fid, const Runtime::ShapeLayout* open_sh = nullptr,
-                                   uint32_t ver = 0) noexcept {
-        return {SymbolicFrame{fid, open_sh, ver}};
+    static AbstractValue sym_frame(uint32_t fid, std::shared_ptr<const AbstractFrameShape> sh = nullptr) noexcept {
+        return {SymbolicFrame{fid, std::move(sh)}};
     }
     static AbstractValue sym_slot(SymbolicSlot s) { return {std::move(s)}; }
     static AbstractValue sym_addr(const Runtime::ShapeLayout* sl = nullptr) noexcept { return {SymbolicAddr{sl}}; }

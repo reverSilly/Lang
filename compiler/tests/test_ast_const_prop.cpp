@@ -471,10 +471,11 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
     assert(r_wl.frame_summaries.at(blk_wl.get()).is_static_layout && !r_wl.expr_summaries.at(read_m.get()).is_const());
 
     // 9d. Dynamic #allocate / #bind / #drop preserve local tracked-slot folding
-    auto rx = make_deref_field("x");
-    auto blk_da = make_block(S({B(BuiltinKind::Allocate, {B(BuiltinKind::In), make_raw1(0)}), make_bind("x", make_raw8(99)), make_break(rx)}));
+    auto rx = make_deref(B(BuiltinKind::Field, {make_deref_field("ts"), make_symbol_expr("x")})), fy_miss = B(BuiltinKind::Field, {make_deref_field("ts"), make_symbol_expr("y")});
+    auto blk_da = make_block(S({B(BuiltinKind::Allocate, {B(BuiltinKind::In), make_raw1(0)}), make_bind("x", make_raw8(99)), make_bind("ts", B(BuiltinKind::This)), make_bind("y", make_raw8(1)), fy_miss, make_break(rx)}));
     auto r_da = Opt::const_propagation(make_deref(blk_da), ao);
-    assert(!r_da.frame_summaries.at(blk_da.get()).is_static_layout && as_u64(r_da.expr_summaries.at(rx.get())) == 99);
+    Runtime::PointerLayout miss_p{}; std::memcpy(&miss_p, std::get<Runtime::Value>(r_da.expr_summaries.at(fy_miss.get()).data).ptr, sizeof(miss_p));
+    assert(!r_da.frame_summaries.at(blk_da.get()).is_static_layout && as_u64(r_da.expr_summaries.at(rx.get())) == 99 && miss_p.is_null());
 
     auto ra_f = make_deref_field("a"), dp_b = make_deref(B(BuiltinKind::AllocateVal, {make_raw8(55), make_raw1(0)}));
     auto blk_db = make_block(S({make_bind("a", make_raw8(10)), B(BuiltinKind::Bind, {make_deref(B(BuiltinKind::In)), B(BuiltinKind::AllocateVal, {make_raw8(1), make_raw1(0)})}), ra_f, make_break(dp_b)}));
@@ -493,7 +494,8 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
     auto blk_th = make_block(S({make_bind("a", make_raw8(10)), make_bind("t1", th1), make_bind("b", make_raw8(20)), B(BuiltinKind::Drop, {make_this_field("a")}), make_bind("t2", th2), fb1, make_break(db2)}));
     auto r_th = Opt::const_propagation(make_deref(blk_th), ao);
     const auto &sf1 = std::get<Opt::SymbolicFrame>(r_th.expr_summaries.at(th1.get()).data), &sf2 = std::get<Opt::SymbolicFrame>(r_th.expr_summaries.at(th2.get()).data);
-    assert(sf1.open_shape && sf2.open_shape && sf1.open_shape != sf2.open_shape && !sf1.open_shape->fields.find(r_th.rt->symbols.intern("b")) && sf2.open_shape->fields.find(r_th.rt->symbols.intern("b")));
+    const auto *os1 = sf1.intern_open_shape(r_th.rt->shapes), *os2 = sf2.intern_open_shape(r_th.rt->shapes);
+    assert(os1 && os2 && os1 != os2 && !os1->fields.find(r_th.rt->symbols.intern("b")) && os2->fields.find(r_th.rt->symbols.intern("b")));
     Runtime::PointerLayout np{}; std::memcpy(&np, std::get<Runtime::Value>(r_th.expr_summaries.at(fb1.get()).data).ptr, sizeof(np));
     assert(np.is_null() && as_u64(r_th.expr_summaries.at(db2.get())) == 20 && eval_snap(make_deref(blk_th)).u64() == 20);
 
