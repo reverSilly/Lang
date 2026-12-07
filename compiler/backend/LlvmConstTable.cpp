@@ -483,24 +483,6 @@ uint32_t HybridLowerer::intern_const_value(const Ast::AstValue& av) {
         av.data);
 }
 
-llvm::GlobalVariable* HybridLowerer::emit_sf_shape_gv(int32_t frame_id) {
-    const StaticFrameLayout& layout = get_or_create_static_frame_layout(frame_id);
-    Ast::AstShape sh;
-    sh.size = layout.body_size;
-    sh.align = layout.max_align;
-    sh.fields.reserve(layout.slots.size());
-    for (const auto& sl : layout.slots) {
-        const Ast::AstShape* fsh = analysis_.shape_layout(sl.shape_id);
-        sh.fields.push_back(Ast::AstField{
-            sl.name, sl.offset, fsh ? *fsh : Ast::AstShape{}, sl.mutability});
-    }
-    return emit_static_shape_gv(sh);
-}
-
-llvm::Value* HybridLowerer::emit_sf_shape_addr(int32_t frame_id) {
-    return llvm::ConstantExpr::getPtrToInt(emit_sf_shape_gv(frame_id), i64_ty_);
-}
-
 llvm::Value* HybridLowerer::emit_u64_array_global(llvm::ArrayRef<uint64_t> vals, const char* prefix) {
     if (vals.empty()) {
         return llvm::ConstantPointerNull::get(ptr_ty_);

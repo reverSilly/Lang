@@ -55,10 +55,10 @@ LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
     };
     auto try_static_raw_bytes_slot = [&](std::string_view slot_name)
         -> std::optional<std::pair<llvm::Value*, uint64_t>> {
-        if (const StaticSlotLayout* slot = find_current_static_slot_by_name(slot_name)) {
-            const Ast::AstShape* sh = analysis_.shape_layout(slot->shape_id);
+        if (auto sp = find_current_intrinsic_slot(slot_name)) {
+            const Ast::AstShape* sh = analysis_.shape_layout(sp->target_shape_id);
             if (sh && sh->fields.empty() && sh->align == 1) {
-                return std::pair{emit_sf_slot_ptr(fn_ctx_.cur_sf_ptr, *slot), sh->size};
+                return std::pair{emit_static_place_ptr(*sp), sh->size};
             }
         }
         return std::nullopt;

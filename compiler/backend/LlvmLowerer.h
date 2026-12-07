@@ -41,6 +41,7 @@ struct StaticPlace {
     bool is_frame = false;
     bool is_subfield = false;
     llvm::Value* frame_ptr = nullptr;
+    const Runtime::ShapeLayout* open_shape = nullptr; // snapshot at #this when is_frame == true
 
     bool operator==(const StaticPlace&) const = default;
 };
@@ -78,34 +79,6 @@ private:
         Handle,
     };
 
-    struct TransparentStringHash {
-        using is_transparent = void;
-        size_t operator()(std::string_view sv) const noexcept {
-            return std::hash<std::string_view>{}(sv);
-        }
-    };
-    using SymNameMap = std::unordered_map<std::string, int32_t, TransparentStringHash, std::equal_to<>>;
-
-    struct StaticSlotLayout {
-        int32_t sym_id = 0;
-        int32_t shape_id = 0;
-        std::string name;
-        uint64_t offset = 0; // byte offset relative to this.addr
-        uint64_t size = 0;
-        uint64_t align = 1;
-        uint8_t mutability = 1;
-        llvm::Type* scalar_ty = nullptr;
-    };
-
-    struct StaticFrameLayout {
-        uint64_t max_align = 1;
-        uint64_t body_size = 1;    // >= 1 so ShapeLayout::size > 0
-        std::vector<StaticSlotLayout> slots;
-        std::unordered_map<int32_t, size_t> sym_id_to_idx;
-        std::unordered_map<int32_t, size_t> anon_expr_to_idx;
-        SymNameMap sym_name_to_idx;
-    };
-
     // Function-scoped lowering state (current_fn / rt_ctx_arg / out_is_break_arg
     // are derived directly from builder_.GetInsertBlock()->getParent()).
     struct FnContext {
@@ -114,8 +87,10 @@ private:
         uint64_t scratch_ops_counter = 0;
         int32_t sret_shape_id = 0;           // >0 iff current_fn() returns void via ptr %out_val (arg 2)
         int32_t cur_sf_id = 0;               // >0 iff lowering inside a static-frame proto
+        const Ast::Expr* cur_sf_block_expr = nullptr;
+        uint32_t cur_sf_cp_fid = 0;
         llvm::Value* cur_sf_ptr = nullptr;   // this.addr (flat 0-offset open frame)
-        std::unordered_map<int32_t, uint8_t> cur_sf_slot_mut; // sym_id -> mutability set by #bind
+        const Opt::AbstractFrameShape* cur_intr_shape = nullptr;
     };
 
     struct FnScopeGuard {
@@ -206,7 +181,6 @@ private:
     LoweredVal emit_direct_proto_and_check_break(llvm::Function* fn);
     LoweredVal emit_eval_proto_and_check_break(llvm::Value* proto_val);
     llvm::Function* try_monomorphic_target(const Ast::Expr* expr, int branch_idx = 0);
-    std::optional<uint8_t> emit_init_static_slot(const StaticSlotLayout& slot, const Ast::BuiltinExpr& alloc_b);
     std::optional<LoweredVal> emit_eval_proto_expr(
         const Ast::ExprPtr& proto_expr, const Ast::Expr* call_expr, int branch_idx = 0);
     std::optional<LoweredVal> try_lower_static_frame_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled);
@@ -250,8 +224,6 @@ private:
     uint32_t intern_const_sym(std::string_view text);
     llvm::Value* emit_make_sym(std::string_view text);
     uint32_t intern_const_value(const Ast::AstValue& av);
-    llvm::GlobalVariable* emit_sf_shape_gv(int32_t frame_id);
-    llvm::Value* emit_sf_shape_addr(int32_t frame_id);
     llvm::Value* emit_u64_array_global(llvm::ArrayRef<uint64_t> vals, const char* prefix);
     void finalize_const_table_and_emit_init();
 
@@ -260,22 +232,24 @@ private:
     llvm::Function* get_or_emit_intrinsic_fn(const Ast::IntrinsicVal& iv);
 
     // Unified static-frame proto lowering, StaticPlace & sret (LlvmStaticFrame.cpp)
-    const StaticFrameLayout& get_or_create_static_frame_layout(int32_t frame_id);
-    const StaticSlotLayout* find_static_slot(int32_t frame_id, int32_t sym_id);
-    const StaticSlotLayout* find_static_anon_slot(int32_t frame_id, int32_t expr_id);
-    const StaticSlotLayout* find_current_static_slot_by_name(std::string_view slot_name);
-    StaticPlace make_slot_place(const StaticSlotLayout& sl, uint8_t mut) const;
-    llvm::Value* emit_sf_slot_ptr(llvm::Value* frame_ptr, const StaticSlotLayout& sl);
+    int32_t intern_cp_shape(const Runtime::ShapeLayout* sl);
+    llvm::Value* emit_cp_shape_addr(const Runtime::ShapeLayout* sl);
+    std::optional<std::string_view> cp_const_symbol(const Ast::Expr* expr) const;
+    int32_t compute_proto_sret_shape(const Ast::Expr* blk_expr, const Ast::Expr* proto_root);
+    llvm::Value* emit_sf_offset_ptr(llvm::Value* frame_ptr, uint64_t offset, const char* name = "sf.slot");
     llvm::Value* emit_static_place_ptr(const StaticPlace& place);
     TypedVal emit_load_static_place(const StaticPlace& place);
     void emit_store_static_place(const StaticPlace& place, const LoweredVal& val);
     std::optional<StaticPlace> try_step_static_field(const StaticPlace& base, std::string_view field_name);
+    std::optional<StaticPlace> find_current_intrinsic_slot(std::string_view slot_name);
     llvm::Value* emit_read_slot_scalar(std::string_view slot_name, llvm::Type* ty);
     llvm::Value* emit_read_slot_data_ptr(std::string_view slot_name);
     llvm::Value* emit_read_slot_dyn_val(std::string_view slot_name);
     const Ast::AstValue* lookup_proto_val(int32_t proto_id) const;
     llvm::Function* get_or_emit_sf_proto_fn(
         int32_t frame_id,
+        const Ast::Expr* block_expr,
+        uint32_t cp_fid,
         const Ast::ExprPtr& body,
         int32_t sret_shape_id,
         bool is_block_body = false);
@@ -292,9 +266,8 @@ private:
         llvm::Value* dst_ptr);
     std::optional<LoweredVal> emit_block_unified(
         const Ast::BuiltinExpr& b,
-        const Ast::Expr* expr,
-        const StaticSlotLayout* bound_slot = nullptr);
-    std::optional<LoweredVal> emit_monomorphic_proto_in_static_frame(int32_t proto_id);
+        const Ast::Expr* expr);
+    std::optional<LoweredVal> emit_monomorphic_proto_in_static_frame(int32_t proto_id, const Ast::Expr* call_expr);
 
     llvm::LLVMContext& ctx_;
     llvm::Module& mod_;
@@ -316,9 +289,14 @@ private:
 
     Ast::AstValue unit_ast_val_{Ast::RawBytes{1, {}}};
     Ast::AstValue true_raw1_ast_val_{Ast::RawBytes{1, {1}}};
+    Ast::AstValue false_raw1_ast_val_{Ast::RawBytes{1, {0}}};
 
     FnContext fn_ctx_;
+    Opt::ConstPropResult cp_;
     Analysis::AnalysisResult analysis_;
+    std::unordered_map<const Runtime::ShapeLayout*, int32_t> cp_shape_id_cache_;
+    std::unordered_map<uint32_t, int32_t> cp_fid_to_eid_;
+    std::vector<std::unique_ptr<Ast::AstValue>> cp_folded_vals_;
     uint64_t synth_fn_counter_ = 0;
     uint64_t const_data_size_ = 0;
     uint64_t const_data_max_align_ = 8;
@@ -335,7 +313,6 @@ private:
     std::unordered_map<int32_t, llvm::Function*> ast_proto_fn_cache_;
     std::unordered_map<int32_t, uint32_t> sf_proto_name_count_;
     std::unordered_map<std::string, llvm::Function*> sf_proto_fn_cache_;
-    std::unordered_map<int32_t, StaticFrameLayout> sf_layout_cache_;
     std::unordered_map<std::string, llvm::Function*> intrinsic_fn_cache_;
     std::unordered_map<std::string, llvm::GlobalVariable*> bytes_global_cache_;
     std::unordered_map<std::string, llvm::GlobalVariable*> cstr_global_cache_;

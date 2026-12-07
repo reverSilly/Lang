@@ -603,6 +603,7 @@ public:
     std::vector<Diagnostic>& diagnostics;
     std::unordered_map<const Ast::Expr*, ExprRecord> records;
     std::unordered_map<const Ast::Expr*, FrameSummary> frame_summaries;
+    std::unordered_map<const Ast::Expr*, std::shared_ptr<const AbstractFrameShape>> intrinsic_frame_shapes;
 
     Analyzer(RuntimeContext& r, Utility::VirtualStack& p, const ConstPropOptions& o,
              ConstPropStats& st, std::vector<Diagnostic>& diags)
@@ -665,7 +666,8 @@ private:
         if (ins) return;
         FrameSummary& c = it->second;
         if (c.is_static_layout && s.is_static_layout && c.frame_id == s.frame_id && c.body_size == s.body_size &&
-            c.body_align == s.body_align && c.closed_shape == s.closed_shape && c.closed_src_offsets == s.closed_src_offsets) {
+            c.body_align == s.body_align && c.closed_shape == s.closed_shape && c.closed_src_offsets == s.closed_src_offsets &&
+            c.break_shape == s.break_shape) {
             return;
         }
         c.is_static_layout = false;
@@ -673,6 +675,7 @@ private:
         c.body_align = std::max(c.body_align, s.body_align);
         c.closed_shape = nullptr;
         c.closed_src_offsets.clear();
+        if (c.break_shape != s.break_shape) c.break_shape = nullptr;
     }
 
     void collect_escaped_val(const Ast::AstValue& av) {
@@ -1073,7 +1076,7 @@ private:
             has_unknown_call_ = true;
             fs.clobber_all_frames();
             fs.cur().alloc_unknown_placeholder();
-            record_frame_summary(block_expr, FrameSummary{block_expr, child_fid, false, 0, 1, nullptr, {}});
+            record_frame_summary(block_expr, FrameSummary{block_expr, child_fid, false, 0, 1, nullptr, {}, nullptr});
             return {AbstractValue::shaped(ptr_sl), false};
         }
 
@@ -1108,7 +1111,8 @@ private:
         fs.frames.pop_back();
 
         FrameSummary fsum{block_expr, done.frame_id, done.is_closed_world(), done.dyn.peak_size,
-                          done.dyn.open_shape.align ? done.dyn.open_shape.align : 1, nullptr, {}};
+                          done.dyn.open_shape.align ? done.dyn.open_shape.align : 1, nullptr, {},
+                          done.break_acc.shape_layout(rt.shapes)};
 
         if (done.flow == FlowState::Diverged && done.break_acc.is_bottom()) {
             record_frame_summary(block_expr, std::move(fsum));
@@ -1222,6 +1226,11 @@ private:
 
     EvalRes eval_intrinsic_abs(const Ast::Expr* site, const IntrinsicSpec& spec, FrameStack& fs, size_t depth) {
         const auto& cur = fs.cur();
+        if (site && cur.is_closed_world()) {
+            auto snap = std::make_shared<const AbstractFrameShape>(cur);
+            auto [it, ins] = intrinsic_frame_shapes.emplace(site, snap);
+            if (!ins) it->second = nullptr; // multi-site call with potentially differing frame layout
+        }
         const auto sig = intrinsic_signature(spec);
         std::array<std::pair<SymbolId, Value>, 3> seeds{};
         size_t seed_count = 0;
@@ -1448,6 +1457,7 @@ ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptio
             res.expr_is_pure.emplace(e, rec.pure);
         }
         res.frame_summaries = std::move(analyzer.frame_summaries);
+        res.intrinsic_frame_shapes = std::move(analyzer.intrinsic_frame_shapes);
         return res;
     }
 
@@ -1470,6 +1480,13 @@ ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptio
         if (const auto* b = std::get_if<Ast::BuiltinExpr>(&mit->second->node); b && b->kind == Ast::BuiltinKind::Block) {
             fsum.block_expr = mit->second.get();
             res.frame_summaries.emplace(mit->second.get(), std::move(fsum));
+        }
+    }
+    for (auto& [old_site, snap] : analyzer.intrinsic_frame_shapes) {
+        if (!snap) continue;
+        if (auto mit = rw.memo.find(old_site); mit != rw.memo.end() && mit->second) {
+            auto [it, ins] = res.intrinsic_frame_shapes.emplace(mit->second.get(), snap);
+            if (!ins) it->second = nullptr;
         }
     }
     return res;
