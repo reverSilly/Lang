@@ -478,7 +478,6 @@ static void test_lowered_val_boundary_and_zst_ir() {
 
     // 2. Homogeneous static #branch (both arms Raw8): merges via typed alloca, zero scratch_alloc in arms.
     auto hom_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        make_bind("c", make_raw1(1), 0),
         make_bind("r", Ast::make_expr<Ast::BuiltinExpr>(K::Branch, std::vector<Ast::ExprPtr>{
             make_deref_field("c"),
             Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(10)})),
@@ -490,6 +489,7 @@ static void test_lowered_val_boundary_and_zst_ir() {
         Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
             Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{hom_body})),
             make_raw1(0),
+            Ast::make_symbol_expr("c"), Ast::make_expr<Ast::BuiltinExpr>(K::Destroy, std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::BuiltinExpr>(K::Caller, std::vector<Ast::ExprPtr>{})}), make_raw1(0),
         }),
     });
     Backend::LlvmEmitResult hom_res = Backend::emit_llvm(hom_blk, o0_opts);
@@ -501,7 +501,7 @@ static void test_lowered_val_boundary_and_zst_ir() {
 
     // 3. Heterogeneous StaticPlace merge (cond ? &a : &b): cleanly falls back to DynVal PointerLayout at boundary.
     auto het_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        make_bind("c", make_raw1(1), 0),
+        make_bind("c", Ast::make_expr<Ast::BuiltinExpr>(K::Destroy, std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::BuiltinExpr>(K::Caller, std::vector<Ast::ExprPtr>{})}), 0),
         make_bind("a", make_raw8(111), 0),
         make_bind("b", make_raw8(222), 0),
         Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{
@@ -748,11 +748,14 @@ static void test_unified_frame_stack_and_orthogonality() {
     }
     using K = Ast::BuiltinKind;
 
-    // Case A: Static parent + dynamic child (#touch(#this()) inside child) with #break ->
+    // Case A: Static parent + dynamic child (#allocate(#deref(#in()), 0) inside child) with #break ->
     // parent remains a StaticFrame (transitive_from_child removed), child places into parent's static slot.
     auto dyn_child_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        Ast::make_expr<Ast::BuiltinExpr>(K::Touch, std::vector<Ast::ExprPtr>{
-            Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{}),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Allocate, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
+                Ast::make_expr<Ast::BuiltinExpr>(K::In, std::vector<Ast::ExprPtr>{}),
+            }),
+            make_raw1(0),
         }),
         Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw8(123)}),
     });

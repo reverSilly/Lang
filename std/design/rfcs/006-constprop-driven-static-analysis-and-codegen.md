@@ -1,6 +1,6 @@
 # RFC-006: `AstConstProp` 驱动的 Soufflé 静态分析与 LLVM Codegen 统一架构（Breaking Change）
 
-- **状态**：Proposed
+- **状态**：Implemented（PR #94 / #95 / #96）
 - **日期**：2026-12-06
 - **关联文档**：`std/design/CORE_SPEC.md`、`std/design/STATIC_ANALYSIS.md`、`std/design/rfcs/002-unified-frame-stack-and-return-protocol.md`、`std/design/rfcs/004-core-ast-constant-propagation.md`、`std/design/rfcs/005-unified-eval-substrate-and-module-architecture.md`
 - **关联 Issue / PR**：#54（放宽 `#bind` 与静态帧统一）、#75（`#block` Body Cloning，PR #93）、#76（`AstConstProp`）、#82（LLVM `-O2` 常量传播与查表折叠）
@@ -223,3 +223,25 @@ std::unordered_map<const Ast::Expr*, bool> expr_is_pure;            // 供 codeg
 - **保持 RFC-002 统一 `frame_stack` ABI**：不引入 C 栈 `alloca` 静态帧，不破坏静态/动态帧统一内存模型。
 - **不修改 `lib/std/` 标准库**：所有静态化收益完全来自编译器分析与降级统一，不靠改写标准库语法糖绕路。
 - **不保留兼容旧路径**：彻底删除 `static_analysis.dl` 中被 `AstConstProp` 取代的重复推导，保证单一事实源（SSOT）。
+
+---
+
+## 5. 实施记录与验收实测
+
+- **PR #94（Phase 0）**：`ShapeArena` 零拷贝序无关 `intern_shape`、`DynamicFrame` 5-3-0 拷贝/移动与纯形状状态机解耦、动态帧 `#this` 只读快照。
+- **PR #95（Phase 1）**：`AstConstProp` 引入 `AbstractFrameShape = {DynamicFrame dyn, has_untracked_layout, has_untracked_binds}` 统一表达完整/部分帧快照，完全消除 `frame_version`。
+- **PR #96（Phase 2 + Phase 3 合并）**：
+  - `analysis -> opt` 单向依赖生效，`static_analysis.dl` 从 768 行精简至 ~235 行，仅保留 5 张 `.output` 关系（`static_frame`、`frame_always_breaks`、`monomorphic_block`、`monomorphic_eval`、`monomorphic_branch`）；
+  - 演进调整：
+    - 移除冗余的 `frame_has_conditional_bind_or_drop`（分支布局分歧已由 `AstConstProp::merge_branch_stacks` 置 `has_untracked_layout` 精确捕获），将 `frame_has_coro_or_unknown_write` 收敛为 `frame_may_suspend`（仅 `#resume` 沿 `frame_ancestor` 向上传播）；
+    - 将 `AstConstProp.cpp` 拆分为 `AstConstPropInternal.h` / `AstConstPropLattice.cpp` / `AstConstPropRewriter.cpp` / `AstConstProp.cpp`；
+    - 保持 `AstConstProp` 与 Soufflé 干净的 `Expr*` 索引，由 `AstInline` 负责拆分共享零参 Builtin（`#this`/`#caller`/`#in`）并隔离嵌套 `AstProtoVal` 的 `clone_map`；
+    - 新增 `cp_branch_dead(br_e, idx)` 将 `AstConstProp` 常量 `#branch` 条件接入 Soufflé 与 `LlvmBackend`，移除后端 `|| !fsum.closed_shape` 补丁；
+    - 在 `AstConstProp` 中实现递归不动点迭代与 widening（`join_loop_stacks` / `frame_stacks_equal` / `ActiveProto` + 递归 `#block` 种子 widening），彻底删除 `scan_expr` / `self_rec_protos_` 与 `sc.has_drop -> clobber_all_frames()`；
+    - `StaticPlace` 直接持有 `const Opt::AbstractFrameShape*` 支持部分快照静态步进与惰性 `#this` `.rodata` 物化。
+  - **Soufflé 2.5 + LLVM 19 全量验证**：`ctest` 22/22、`check_arch.py` 5/5、6 个 Layer 1 AOT E2E（`test_literals` / `test_ops` / `test_blocks_and_bindings` / `test_functions` / `test_tuples` / `test_raii_mem`）与 `test_pack_exe` AOT 全绿。
+  - **AOT Benchmark 实测（Soufflé 2.5 + LLVM 19 `-O2`）**：
+    - `bench_loop`：`static_blocks = 19`（`dyn_block_fn = 23`），中位运行 3.61s（min 3.26s）；
+    - `bench_calls`：`static_blocks = 41`（`dyn_block_fn = 42`），中位运行 14.90s（min 14.15s）；
+    - `bench_mem_struct`：`static_blocks = 15`（`dyn_block_fn = 15`），中位运行 6.75s（min 6.71s）；
+    - **实测暴露的标准库瓶颈**：`lib/std/syntax/ops.lang` 中 `p_if_bool` 将 `if`/`while` 包装成 `#evaluate(${ __p := __if_t if __if_c.__raw else __if_e ; #drop(__parent.__if_*); #break($.__p) })`，一方面跨帧 `#drop` 否决父帧静态化，另一方面把两个分支原型 join 成未知 `Prototype` 后再 `#evaluate`，导致所有非常量条件 `if`/`while` 退化为 `@lang_rt_eval_proto` 间接调用（无法进入 `AstConstProp` 递归不动点）；此外被多个 `#block` 共享的运算符原型尚未按调用点克隆，共享 `#this` 导致跨帧冲突。这两项属于 Layer 1 标准库与 `#block` 克隆的后续优化方向。
