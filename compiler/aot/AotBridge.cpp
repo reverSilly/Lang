@@ -303,6 +303,15 @@ void lang_rt_drop(LangRtCtx* ctx, Value ptr_val) {
     aot_try([&] { ctx->rt.active_coro->drop_in_chain(p); return 0; });
 }
 
+Value lang_rt_move(LangRtCtx* ctx, Value ptr_val) {
+    const auto p = unbox<PointerLayout>(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#move: argument must be a Pointer");
+    return aot_try([&] {
+        Value val = ctx->rt.deref(p);
+        ctx->rt.active_coro->drop_in_chain(p);
+        return val;
+    });
+}
+
 Value lang_rt_deref(LangRtCtx* ctx, Value ptr_val) {
     const auto p = unbox<PointerLayout>(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#deref: argument must be a Pointer");
     return aot_try([&] { return ctx->rt.deref(p); });

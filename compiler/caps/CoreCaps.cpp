@@ -96,7 +96,6 @@ Runtime::Value build_field_map_module(Runtime::RuntimeContext& rt) {
         {"get", runtime_intrinsic(rt, RK::FieldMapGet)},
         {"at", runtime_intrinsic(rt, RK::FieldMapAt)},
         {"insert", runtime_intrinsic(rt, RK::FieldMapInsert)},
-        {"ptr_shape", runtime_intrinsic(rt, RK::FieldMapPtrShape)},
     });
 }
 

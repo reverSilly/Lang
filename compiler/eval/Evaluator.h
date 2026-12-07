@@ -140,7 +140,7 @@ private:
     CoroEntry run_proto_entry(uint64_t proto_addr, bool* out_is_break);
     CoroEntry run_block_entry(uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr);
     CoroEntry run_child_coro(Runtime::Coroutine* self, uint64_t proto_addr);
-    EvalTask eval_block_into(uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr);
+    EvalTask eval_block_into(uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr, uint8_t* scratch_mark = nullptr);
     EvalTask eval_proto(uint64_t proto_addr);
     EvalTask eval_expr(const Ast::ExprPtr& expr);
     EvalTask eval_builtin(const Ast::BuiltinExpr& b);
