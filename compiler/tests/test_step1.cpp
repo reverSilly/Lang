@@ -107,7 +107,7 @@ static void test_unified_open_frame_shape_and_flatten() {
     // Unified #field on open frame pointer (indexes all bound slots, including Uninitialized):
     // Uninitialized bound slot IS addressable via #field for deferred #write(.x, val),
     // while #deref still rejects reading it until initialized.
-    PointerLayout px_uninit = rt.field(frame->frame_pointer(), sym_x);
+    PointerLayout px_uninit = rt.field(frame->frame_pointer(rt.shapes), sym_x);
     assert(!px_uninit.is_null() && px_uninit.addr == slot_x.addr);
     bool deref_uninit_threw = false;
     try { (void)rt.deref(px_uninit); } catch (...) { deref_uninit_threw = true; }
@@ -115,7 +115,7 @@ static void test_unified_open_frame_shape_and_flatten() {
 
     uint32_t v42 = 42;
     rt.write(px_uninit, rt.push(rt.shapes.raw4_shape, v42));
-    PointerLayout px = rt.field(frame->frame_pointer(), sym_x);
+    PointerLayout px = rt.field(frame->frame_pointer(rt.shapes), sym_x);
     assert(!px.is_null() && rt.as<uint32_t>(rt.deref(px)) == 42);
 
     bool threw = false;
@@ -135,7 +135,7 @@ static void test_unified_open_frame_shape_and_flatten() {
     assert(ok_tmp);
     (void)ok_tmp;
     rt.active_coro->drop_in_chain(slot_tmp);
-    assert(rt.field(frame->frame_pointer(), sym_tmp).is_null());
+    assert(rt.field(frame->frame_pointer(rt.shapes), sym_tmp).is_null());
 
     PointerLayout slot_u = frame->allocate(rt.shapes.raw8_shape, false);
     bool ok_uninit = frame->bind(sym_uninit, slot_u);
@@ -198,14 +198,14 @@ static void test_frame_stack_zst_large_frame_and_loop_reclaim() {
             PointerLayout p = f->allocate_val(rt.shapes.raw8_shape, rt.bytes(rt.push(rt.shapes.raw8_shape, v)), false);
             assert(f->bind(rt.symbols.intern("k_" + std::to_string(i)), p));
         }
-        PointerLayout fp = f->frame_pointer();
+        PointerLayout fp = f->frame_pointer(rt.shapes);
         assert(fp.shape_ptr != 0 && reinterpret_cast<const ShapeLayout*>(fp.shape_ptr)->fields.buckets_ptr != 0);
         for (int i = 0; i < 20; ++i) {
             PointerLayout p = rt.field(fp, rt.symbols.intern("k_" + std::to_string(i)));
             assert(!p.is_null() && rt.as<uint64_t>(rt.deref(p)) == static_cast<uint64_t>(i * 10));
         }
         rt.active_coro->drop_in_chain(f->field(rt.symbols.intern("k_7")));
-        assert(rt.field(f->frame_pointer(), rt.symbols.intern("k_7")).is_null());
+        assert(rt.field(f->frame_pointer(rt.shapes), rt.symbols.intern("k_7")).is_null());
         PointerLayout closed = rt.active_coro->close_current_frame(rt.shapes, false);
         const auto* cs = reinterpret_cast<const ShapeLayout*>(closed.shape_ptr);
         assert(cs->fields.count == 19 && cs->size == 19 * 8);
@@ -288,7 +288,7 @@ static void test_o1_drop_backward_shift_parent_drop_and_alloc_order_close() {
         // #drop(#this) must fail (active_child is not in parent's addr_to_idx).
         bool threw = false;
         try {
-            rt.active_coro->drop_in_chain(child->frame_pointer());
+            rt.active_coro->drop_in_chain(child->frame_pointer(rt.shapes));
         } catch (...) {
             threw = true;
         }
@@ -332,6 +332,107 @@ static void test_o1_drop_backward_shift_parent_drop_and_alloc_order_close() {
     }
 }
 
+
+static void test_phase0_intern_shape_dynamic_frame_and_this_snapshot() {
+    RuntimeContext rt;
+    SymbolId sa = rt.symbols.intern("a");
+    SymbolId sb = rt.symbols.intern("b");
+
+    // 1. ShapeArena::intern_shape: zero-copy holed offsets + order-independent deduplication + state/mut sensitivity.
+    {
+        FieldEntry e1{sa, static_cast<uint8_t>(SlotState::Live), {}, PointerLayout{0, rt.shapes.raw1_shape, 0}};
+        FieldEntry e2{sb, static_cast<uint8_t>(SlotState::Live), {}, PointerLayout{16, rt.shapes.raw8_shape, 1}};
+        FieldEntry arr1[2] = {e1, e2};
+        FieldEntry arr2[2] = {e2, e1};
+        ShapeLayout sl1{24, 8, FieldMapInline{reinterpret_cast<uint64_t>(arr1), 2, 0, 0}};
+        ShapeLayout sl2{24, 8, FieldMapInline{reinterpret_cast<uint64_t>(arr2), 2, 0, 0}};
+
+        uint64_t sh1 = rt.shapes.intern_shape(sl1);
+        uint64_t sh2 = rt.shapes.intern_shape(sl2);
+        assert(sh1 == sh2); // Order-independent deduplication
+        const auto* cs = reinterpret_cast<const ShapeLayout*>(sh1);
+        assert(cs->size == 24 && cs->align == 8 && cs->fields.count == 2);
+        // Miss preserves first-seen order and exact holed offsets
+        assert(cs->fields.at(0).sym == sa && cs->fields.at(0).offset() == 0);
+        assert(cs->fields.at(1).sym == sb && cs->fields.at(1).offset() == 16);
+
+        // Uninitialized vs Live must NOT collide
+        FieldEntry e2_uninit{sb, static_cast<uint8_t>(SlotState::Uninitialized), {}, PointerLayout{16, rt.shapes.raw8_shape, 1}};
+        FieldEntry arr3[2] = {e1, e2_uninit};
+        ShapeLayout sl3{24, 8, FieldMapInline{reinterpret_cast<uint64_t>(arr3), 2, 0, 0}};
+        assert(rt.shapes.intern_shape(sl3) != sh1);
+    }
+
+    // 2. DynamicFrame: Rule-of-5 copy/move (with hash buckets > 8), stackless allocate_virtual, and Tail-Reclaim.
+    {
+        DynamicFrame df;
+        uint64_t off0 = df.allocate_virtual(rt.shapes.raw8_shape, SlotState::Live, false);
+        uint64_t off1 = df.allocate_virtual(rt.shapes.raw8_shape, SlotState::Live, true);
+        assert(off0 == 0 && off1 == 8 && df.open_shape.size == 16 && df.peak_size == 16);
+        assert(df.bind(sa, off0, rt.shapes.raw8_shape));
+        assert(df.bind(sb, off1, rt.shapes.raw8_shape));
+
+        // Middle-drop keeps open_shape.size at 16; subsequent tail-drop rolls all the way back to 0!
+        assert(df.drop_direct(off0, rt.shapes.raw8_shape));
+        assert(df.open_shape.size == 16 && df.peak_size == 16);
+        assert(df.drop_direct(off1, rt.shapes.raw8_shape));
+        assert(df.open_shape.size == 0 && df.peak_size == 16);
+        off0 = df.allocate_virtual(rt.shapes.raw8_shape, SlotState::Live, false);
+        assert(off0 == 0 && df.open_shape.size == 8);
+        assert(df.bind(sa, off0, rt.shapes.raw8_shape));
+        uint64_t off1_reused = df.allocate_virtual(rt.shapes.raw8_shape, SlotState::Live, true);
+        assert(off1_reused == 8 && df.open_shape.size == 16);
+        assert(df.bind(sb, off1_reused, rt.shapes.raw8_shape));
+
+        // Add > 8 slots to exercise buckets_ptr rebinding on copy & move.
+        for (int i = 0; i < 10; ++i) {
+            uint64_t o = df.allocate_virtual(rt.shapes.raw8_shape, SlotState::Live, false);
+            assert(df.bind(rt.symbols.intern("f_" + std::to_string(i)), o, rt.shapes.raw8_shape));
+        }
+        assert(df.open_shape.fields.buckets_ptr != 0);
+
+        DynamicFrame df_copy(df);
+        assert(df_copy.open_shape.fields.entries_ptr == reinterpret_cast<uint64_t>(df_copy.entries.data()));
+        assert(df_copy.open_shape.fields.buckets_ptr == reinterpret_cast<uint64_t>(df_copy.buckets.data()));
+        assert(df_copy.open_shape.fields.entries_ptr != df.open_shape.fields.entries_ptr);
+        assert(df_copy.field(rt.symbols.intern("f_9")) != nullptr);
+        assert(df_copy.intern_open_shape(rt.shapes) == df.intern_open_shape(rt.shapes));
+
+        DynamicFrame df_moved(std::move(df_copy));
+        assert(df_copy.open_shape.fields.entries_ptr == 0 && df_copy.open_shape.fields.count == 0);
+        assert(df_moved.open_shape.fields.entries_ptr == reinterpret_cast<uint64_t>(df_moved.entries.data()));
+        assert(df_moved.field(rt.symbols.intern("f_9")) != nullptr);
+    }
+
+    // 3. Dynamic #this read-only snapshot immutability: mutations after capturing #this must not mutate p_snap.
+    {
+        FrameDesc* f = rt.active_coro->push_frame();
+        uint64_t va = 111, vb = 222;
+        PointerLayout pa = f->allocate_val(rt.shapes.raw8_shape, rt.bytes(rt.push(rt.shapes.raw8_shape, va)), false);
+        assert(f->bind(sa, pa));
+
+        PointerLayout snap1 = f->frame_pointer(rt.shapes);
+        assert(rt.shapes.owns(snap1.shape_ptr));
+        assert(!rt.field(snap1, sa).is_null());
+        assert(rt.field(snap1, sb).is_null());
+
+        PointerLayout pb = f->allocate_val(rt.shapes.raw8_shape, rt.bytes(rt.push(rt.shapes.raw8_shape, vb)), false);
+        assert(f->bind(sb, pb));
+        assert(f->drop_direct(pa));
+
+        // snap1 remains frozen at {a}; fresh snap2 reflects {b}.
+        assert(!rt.field(snap1, sa).is_null());
+        assert(rt.field(snap1, sb).is_null());
+        PointerLayout snap2 = f->frame_pointer(rt.shapes);
+        assert(snap2.shape_ptr != snap1.shape_ptr);
+        assert(rt.field(snap2, sa).is_null());
+        assert(!rt.field(snap2, sb).is_null());
+
+        rt.active_coro->pop_frame();
+        rt.scratch().clear();
+    }
+}
+
 int main() {
     test_symbol_pool();
     test_field_map_small_and_large_open_addressing();
@@ -339,6 +440,7 @@ int main() {
     test_unified_open_frame_shape_and_flatten();
     test_frame_stack_zst_large_frame_and_loop_reclaim();
     test_o1_drop_backward_shift_parent_drop_and_alloc_order_close();
+    test_phase0_intern_shape_dynamic_frame_and_this_snapshot();
     std::cout << "All Step 1 tests passed!" << std::endl;
     return 0;
 }

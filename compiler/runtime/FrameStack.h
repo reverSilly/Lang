@@ -16,16 +16,63 @@
 
 namespace reverSilly::Lang::Runtime {
 
-// Dynamic-frame-only metadata owned via std::unique_ptr inside FrameDesc::meta.
-// Embeds ShapeLayout by value so its address remains stable across Coroutine::frames reallocations.
+// Open frame shape & slot state machine shared between runtime DynamicFrame (with VirtualStack)
+// and compile-time abstract interpretation (stackless mode, frame_stack == nullptr).
+// Embeds ShapeLayout by value; Rule-of-5 copy/move keeps open_shape.fields views valid.
 struct DynamicFrame {
+    struct ClosedLayout {
+        const ShapeLayout* shape = nullptr;
+        std::vector<uint64_t> src_offsets;
+    };
+
     Utility::VirtualStack* frame_stack = nullptr;
     ShapeLayout open_shape{};
     std::vector<FieldEntry> entries;
     std::vector<uint32_t> buckets;
-    std::unordered_map<uint64_t, size_t> addr_to_idx;
+    std::unordered_map<uint64_t, size_t> offset_to_idx;
+    std::vector<std::pair<uint64_t, uint64_t>> alloc_order; // monotonic (offset, end) stack for O(1) amortized Tail-Reclaim
+    uint64_t peak_size = 0;
     uint32_t bound_count = 0;
     bool has_active_child = false;
+
+    DynamicFrame() = default;
+    ~DynamicFrame() = default;
+    DynamicFrame(const DynamicFrame& other);
+    DynamicFrame& operator=(const DynamicFrame& other);
+    DynamicFrame(DynamicFrame&& other) noexcept;
+    DynamicFrame& operator=(DynamicFrame&& other) noexcept;
+
+    void rebind_views() noexcept;
+    void rebuild_fields();
+    void sync_fields_on_append();
+    void sync_fields_on_pop_tail();
+
+    // Appends a slot at an already-determined frame-relative offset and updates open_shape.size/align.
+    const FieldEntry& append_slot(
+        uint64_t offset,
+        uint64_t shape_addr,
+        uint64_t alloc_align,
+        uint64_t new_size,
+        SlotState state,
+        bool is_mut);
+
+    // Stackless allocation (frame_stack == nullptr): advances open_shape.size using align_up + ZST +1.
+    // When shape_addr == 0 (unknown shape placeholder), advances cursor by 1 without adding an entry.
+    uint64_t allocate_virtual(uint64_t shape_addr, SlotState state, bool is_mut);
+
+    bool bind(SymbolId sym, uint64_t offset, uint64_t expected_shape_addr);
+    const FieldEntry* field(SymbolId sym) const noexcept { return open_shape.fields.find(sym); }
+    FieldEntry* find_direct_slot(uint64_t offset) noexcept;
+    const FieldEntry* find_direct_slot(uint64_t offset) const noexcept;
+    void mark_slot_live(uint64_t offset) noexcept;
+    void touch(uint64_t offset, uint64_t expected_shape_addr);
+    bool drop_direct(uint64_t offset, uint64_t expected_shape_addr, uint8_t* base_ptr = nullptr);
+
+    // Clears tracked slots while preserving open_shape.size/align cursor (for unknown #drop degradation).
+    void clear_slots_keep_cursor() noexcept;
+
+    uint64_t intern_open_shape(ShapeArena& shapes) const { return shapes.intern_shape(open_shape); }
+    ClosedLayout intern_closed_shape(ShapeArena& shapes) const;
 };
 
 // Unified open frame descriptor backed by Coroutine::frame_stack (ADR-0004 Decision 3).
@@ -47,7 +94,8 @@ struct FrameDesc {
 
     uint64_t frame_addr() const noexcept { return reinterpret_cast<uint64_t>(base_ptr); }
     uint64_t open_shape() const noexcept;
-    PointerLayout frame_pointer() const noexcept;
+    // Returns an immutable read-only #this fat-pointer (interns dynamic open_shape on demand).
+    PointerLayout frame_pointer(ShapeArena& shapes) const;
 
     PointerLayout allocate(uint64_t shape_addr, bool is_mut);
     PointerLayout allocate_val(uint64_t shape_addr, std::span<const uint8_t> bytes, bool is_mut);
@@ -65,19 +113,9 @@ struct FrameDesc {
 
 private:
     DynamicFrame& require_dynamic(const char* op);
-    PointerLayout append_slot(
-        DynamicFrame& d,
-        uint8_t* mem,
-        uint64_t shape_addr,
-        const ShapeLayout* s,
-        SlotState state,
-        bool is_mut);
     PointerLayout entry_pointer(const FieldEntry& fe) const noexcept {
         return PointerLayout{frame_addr() + fe.offset(), fe.sub_shape_addr(), fe.mutability()};
     }
-    static void rebuild_fields(DynamicFrame& d);
-    static void sync_fields_on_append(DynamicFrame& d);
-    static void sync_fields_on_pop_tail(DynamicFrame& d);
 };
 
 enum class CoroutineState : uint8_t {
@@ -139,7 +177,7 @@ struct Coroutine {
         uint8_t* dst_ptr);
 
     PointerLayout close_current_frame(ShapeArena& shapes, bool is_mut);
-    PointerLayout root_frame_pointer() const noexcept;
+    PointerLayout root_frame_pointer(ShapeArena& shapes) const;
     FoundSlot find_slot_in_chain(uint64_t addr) noexcept;
     void drop_in_chain(const PointerLayout& ptr);
     void set_in_value(uint64_t shape_addr, std::span<const uint8_t> bytes);
