@@ -69,8 +69,6 @@ PointerLayout RuntimeContext::intern_shape(const ShapeLayout& sl) {
         throw std::runtime_error("shapes.intern_shape: null entries_ptr for non-empty FieldMap");
     }
     const FieldEntry* arr = sl.fields.entries_begin();
-    std::vector<FieldEntry> entries;
-    entries.reserve(sl.fields.count);
     for (uint32_t i = 0; i < sl.fields.count; ++i) {
         const FieldEntry& fe = arr[i];
         if (fe.sym == 0) {
@@ -87,9 +85,8 @@ PointerLayout RuntimeContext::intern_shape(const ShapeLayout& sl) {
         if (fe.offset() > sl.size || sub->size > sl.size - fe.offset()) {
             throw std::runtime_error("shapes.intern_shape: field exceeds shape size");
         }
-        entries.push_back(fe);
     }
-    return PointerLayout{shapes.intern_struct(entries, sl.size, sl.align), shapes.shape_meta, 0};
+    return PointerLayout{shapes.intern_shape(sl), shapes.shape_meta, 0};
 }
 
 uint8_t RuntimeContext::symbol_byte_at(SymbolId sym, uint64_t idx) const {

@@ -2,7 +2,7 @@
 #include "../utility/SymbolHash.h"
 
 #include <algorithm>
-#include <functional>
+#include <tuple>
 
 namespace {
 
@@ -16,6 +16,34 @@ FieldEntry make_static_fe(std::string_view name, uint64_t offset, const ShapeLay
         {},
         PointerLayout{offset, reinterpret_cast<uint64_t>(sub), mut},
     };
+}
+
+inline uint64_t splitmix64(uint64_t x) noexcept {
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+inline uint64_t hash_field_entry(const FieldEntry& e) noexcept {
+    uint64_t h = splitmix64(e.offset());
+    h ^= splitmix64(e.sym ^ 0x517cc1b727220a95ULL);
+    h ^= splitmix64(e.sub_shape_addr() ^ 0x2545f4914f6cdd1dULL);
+    h ^= splitmix64((static_cast<uint64_t>(e.state) << 8) | static_cast<uint64_t>(e.mutability()));
+    return splitmix64(h);
+}
+
+inline bool entry_eq(const FieldEntry& a, const FieldEntry& b) noexcept {
+    return a.sym == b.sym &&
+           a.state == b.state &&
+           a.offset() == b.offset() &&
+           a.sub_shape_addr() == b.sub_shape_addr() &&
+           a.mutability() == b.mutability();
+}
+
+inline auto entry_key_tuple(const FieldEntry& e) noexcept {
+    return std::tuple<uint64_t, SymbolId, uint8_t, uint64_t, uint8_t>(
+        e.offset(), e.sym, e.state, e.sub_shape_addr(), e.mutability());
 }
 
 } // namespace
@@ -96,33 +124,73 @@ const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_handle{
 
 namespace reverSilly::Lang::Runtime {
 
-bool ShapeKey::operator==(const ShapeKey& o) const noexcept {
-    if (size != o.size || align != o.align || entries.size() != o.entries.size()) {
-        return false;
+size_t ShapeLayoutHash::hash_layout(const ShapeLayout& sl) noexcept {
+    uint64_t h = splitmix64(sl.size) ^ splitmix64(sl.align ^ 0x9e3779b97f4a7c15ULL);
+    h ^= splitmix64(sl.fields.count);
+    uint64_t sum = 0;
+    uint64_t xor_acc = 0;
+    const FieldEntry* arr = sl.fields.entries_begin();
+    for (uint32_t i = 0; i < sl.fields.count; ++i) {
+        const uint64_t eh = hash_field_entry(arr[i]);
+        sum += eh;
+        xor_acc ^= eh;
     }
-    for (size_t i = 0; i < entries.size(); ++i) {
-        if (entries[i].sym != o.entries[i].sym ||
-            entries[i].state != o.entries[i].state ||
-            entries[i].offset() != o.entries[i].offset() ||
-            entries[i].sub_shape_addr() != o.entries[i].sub_shape_addr() ||
-            entries[i].mutability() != o.entries[i].mutability()) {
-            return false;
-        }
-    }
-    return true;
+    h ^= splitmix64(sum);
+    h ^= splitmix64(xor_acc ^ 0xd6e8feb86659fd93ULL);
+    return static_cast<size_t>(h);
 }
 
-size_t ShapeKeyHash::operator()(const ShapeKey& k) const noexcept {
-    size_t h = std::hash<uint64_t>{}(k.size) ^ (std::hash<uint64_t>{}(k.align) << 1);
-    for (const auto& e : k.entries) {
-        size_t eh = std::hash<SymbolId>{}(e.sym) ^
-                    (std::hash<uint8_t>{}(e.state) << 1) ^
-                    (std::hash<uint64_t>{}(e.offset()) << 2) ^
-                    (std::hash<uint64_t>{}(e.sub_shape_addr()) << 3) ^
-                    (std::hash<uint8_t>{}(e.mutability()) << 4);
-        h ^= eh + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+bool ShapeLayoutEq::layout_eq(const ShapeLayout& a, const ShapeLayout& b) noexcept {
+    if (a.size != b.size || a.align != b.align || a.fields.count != b.fields.count) {
+        return false;
     }
-    return h;
+    const uint32_t n = a.fields.count;
+    if (n == 0) return true;
+
+    const FieldEntry* ea = a.fields.entries_begin();
+    const FieldEntry* eb = b.fields.entries_begin();
+
+    // Fast path: in-order equality (0 allocations).
+    uint32_t first_diff = 0;
+    while (first_diff < n && entry_eq(ea[first_diff], eb[first_diff])) {
+        ++first_diff;
+    }
+    if (first_diff == n) return true;
+
+    // Order-independent multiset check for the remaining suffix [first_diff, n).
+    const uint32_t m = n - first_diff;
+    if (m <= 32) {
+        uint32_t matched_mask = 0;
+        for (uint32_t i = first_diff; i < n; ++i) {
+            bool found = false;
+            for (uint32_t j = first_diff; j < n; ++j) {
+                const uint32_t bit = 1u << (j - first_diff);
+                if (!(matched_mask & bit) && entry_eq(ea[i], eb[j])) {
+                    matched_mask |= bit;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return false;
+        }
+        return true;
+    }
+
+    std::vector<const FieldEntry*> sa(m);
+    std::vector<const FieldEntry*> sb(m);
+    for (uint32_t k = 0; k < m; ++k) {
+        sa[k] = &ea[first_diff + k];
+        sb[k] = &eb[first_diff + k];
+    }
+    auto cmp = [](const FieldEntry* x, const FieldEntry* y) noexcept {
+        return entry_key_tuple(*x) < entry_key_tuple(*y);
+    };
+    std::sort(sa.begin(), sa.end(), cmp);
+    std::sort(sb.begin(), sb.end(), cmp);
+    for (uint32_t k = 0; k < m; ++k) {
+        if (!entry_eq(*sa[k], *sb[k])) return false;
+    }
+    return true;
 }
 
 uint64_t align_up(uint64_t value, uint64_t alignment) noexcept {
@@ -142,37 +210,41 @@ uint64_t ShapeArena::register_static_shape(const ShapeLayout* layout) {
     if (owned_addrs_.contains(addr)) {
         return addr;
     }
-    ShapeKey key;
-    key.size = layout->size;
-    key.align = layout->align;
-    if (layout->fields.count > 0) {
-        const FieldEntry* arr = layout->fields.entries_begin();
-        key.entries.assign(arr, arr + layout->fields.count);
-    }
-    auto [it, inserted] = intern_table_.emplace(std::move(key), addr);
+    auto [it, inserted] = intern_table_.insert(layout);
     owned_addrs_.insert(addr);
-    return it->second;
+    return reinterpret_cast<uint64_t>(*it);
+}
+
+uint64_t ShapeArena::intern_shape(const ShapeLayout& sl) {
+    if (auto it = intern_table_.find(sl); it != intern_table_.end()) {
+        return reinterpret_cast<uint64_t>(*it);
+    }
+    auto s = std::make_unique<ShapeLayout>();
+    s->size = sl.size;
+    s->align = sl.align;
+    if (sl.fields.count > 0) {
+        s->fields = field_maps.build(std::span<const FieldEntry>(sl.fields.entries_begin(), sl.fields.count));
+    }
+    const ShapeLayout* raw = s.get();
+    const uint64_t addr = reinterpret_cast<uint64_t>(raw);
+    shapes_.push_back(std::move(s));
+    intern_table_.insert(raw);
+    owned_addrs_.insert(addr);
+    return addr;
 }
 
 uint64_t ShapeArena::intern_leaf(uint64_t size, uint64_t align) {
-    return intern_struct({}, size, align);
+    return intern_shape(ShapeLayout{size, align, FieldMapInline{}});
 }
 
-uint64_t ShapeArena::intern_struct(const std::vector<FieldEntry>& entries, uint64_t size, uint64_t align) {
-    ShapeKey key{size, align, entries};
-    auto it = intern_table_.find(key);
-    if (it != intern_table_.end()) {
-        return it->second;
-    }
-    auto s = std::make_unique<ShapeLayout>();
-    s->size = size;
-    s->align = align;
-    s->fields = field_maps.build(entries);
-    uint64_t addr = reinterpret_cast<uint64_t>(s.get());
-    shapes_.push_back(std::move(s));
-    intern_table_.emplace(std::move(key), addr);
-    owned_addrs_.insert(addr);
-    return addr;
+uint64_t ShapeArena::intern_struct(std::span<const FieldEntry> entries, uint64_t size, uint64_t align) {
+    const FieldMapInline fm{
+        entries.empty() ? 0ULL : reinterpret_cast<uint64_t>(entries.data()),
+        static_cast<uint32_t>(entries.size()),
+        0,
+        0,
+    };
+    return intern_shape(ShapeLayout{size, align, fm});
 }
 
 uint64_t ShapeArena::intern_struct_auto(const std::vector<FieldSpec>& specs) {

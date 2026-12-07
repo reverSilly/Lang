@@ -115,7 +115,7 @@ std::string StructView::string_bytes(std::string_view name) const {
 
 StructView frame_view(Runtime::RuntimeContext& rt, std::string_view ctx) {
     Runtime::FrameDesc* f = rt.current_frame();
-    return StructView{rt, f ? f->frame_pointer() : Runtime::PointerLayout{}, ctx};
+    return StructView{rt, f ? f->frame_pointer(rt.shapes) : Runtime::PointerLayout{}, ctx};
 }
 
 Runtime::Value make_sym(Runtime::RuntimeContext& rt, std::string_view name) {

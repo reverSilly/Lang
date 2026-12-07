@@ -5,25 +5,31 @@
 #include "../utility/SymbolPool.h"
 
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <span>
 #include <stdexcept>
-#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 namespace reverSilly::Lang::Runtime {
 
-struct ShapeKey {
-    uint64_t size = 0;
-    uint64_t align = 1;
-    std::vector<FieldEntry> entries;
+struct ShapeLayoutHash {
+    using is_transparent = void;
 
-    bool operator==(const ShapeKey& o) const noexcept;
+    static size_t hash_layout(const ShapeLayout& sl) noexcept;
+    size_t operator()(const ShapeLayout* sl) const noexcept { return hash_layout(*sl); }
+    size_t operator()(const ShapeLayout& sl) const noexcept { return hash_layout(sl); }
 };
 
-struct ShapeKeyHash {
-    size_t operator()(const ShapeKey& k) const noexcept;
+struct ShapeLayoutEq {
+    using is_transparent = void;
+
+    static bool layout_eq(const ShapeLayout& a, const ShapeLayout& b) noexcept;
+    bool operator()(const ShapeLayout* a, const ShapeLayout* b) const noexcept { return layout_eq(*a, *b); }
+    bool operator()(const ShapeLayout* a, const ShapeLayout& b) const noexcept { return layout_eq(*a, b); }
+    bool operator()(const ShapeLayout& a, const ShapeLayout* b) const noexcept { return layout_eq(a, *b); }
+    bool operator()(const ShapeLayout& a, const ShapeLayout& b) const noexcept { return layout_eq(a, b); }
 };
 
 uint64_t align_up(uint64_t value, uint64_t alignment) noexcept;
@@ -31,7 +37,7 @@ uint64_t align_up(uint64_t value, uint64_t alignment) noexcept;
 class ShapeArena {
 private:
     std::vector<std::unique_ptr<ShapeLayout>> shapes_;
-    std::unordered_map<ShapeKey, uint64_t, ShapeKeyHash> intern_table_;
+    std::unordered_set<const ShapeLayout*, ShapeLayoutHash, ShapeLayoutEq> intern_table_;
     std::unordered_set<uint64_t> owned_addrs_;
 
     void bootstrap(SymbolPool& syms);
@@ -66,8 +72,13 @@ public:
     // Non-owning registration of a static .rodata ShapeLayout into intern_table_ & owned_addrs_.
     uint64_t register_static_shape(const ShapeLayout* layout);
 
+    // Zero-copy order-independent interning directly from a ShapeLayout view.
+    uint64_t intern_shape(const ShapeLayout& sl);
     uint64_t intern_leaf(uint64_t size, uint64_t align);
-    uint64_t intern_struct(const std::vector<FieldEntry>& entries, uint64_t size, uint64_t align);
+    uint64_t intern_struct(std::span<const FieldEntry> entries, uint64_t size, uint64_t align);
+    uint64_t intern_struct(std::initializer_list<FieldEntry> entries, uint64_t size, uint64_t align) {
+        return intern_struct(std::span<const FieldEntry>(entries.begin(), entries.size()), size, align);
+    }
     uint64_t intern_struct_auto(const std::vector<FieldSpec>& specs);
 
     PointerLayout field_of(const PointerLayout& ptr, SymbolId sym) const noexcept {
