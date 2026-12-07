@@ -157,6 +157,13 @@ private:
         if (!expr) return nullptr;
         if (auto it = cow_cache_.find(expr.get()); it != cow_cache_.end()) return it->second;
 
+        if (const auto* b = std::get_if<BuiltinExpr>(&expr->node); b && b->args.empty()) {
+            if (!seen_zero_arg_.insert(expr.get()).second) {
+                return Ast::make_expr<BuiltinExpr>(b->kind, std::vector<ExprPtr>{});
+            }
+            return expr;
+        }
+
         ExprPtr result = expr;
         if (const auto* b = std::get_if<BuiltinExpr>(&expr->node)) {
             if (const ExprPtr* body = match_direct_proto(*b)) {
@@ -198,6 +205,9 @@ private:
 
         ExprPtr cloned;
         if (const auto* b = std::get_if<BuiltinExpr>(&expr->node)) {
+            if (b->args.empty()) {
+                return Ast::make_expr<BuiltinExpr>(b->kind, std::vector<ExprPtr>{});
+            }
             if (b->kind == BuiltinKind::Evaluate) {
                 if (const ExprPtr* body = match_direct_proto(*b)) {
                     if (ExprPtr inlined = try_clone_body(*body, depth, opts_.max_body_nodes, stats_.inlined_eval_sites)) {
@@ -212,7 +222,8 @@ private:
             cloned = Ast::make_expr<SequenceExpr>(map_exprs_clone(s->items, depth, clone_map));
         } else if (const auto* v = std::get_if<ValueExpr>(&expr->node)) {
             if (const auto* ap = std::get_if<AstProtoVal>(&v->value.data)) {
-                ExprPtr inner = ap->ast ? instantiate_cloned(ap->ast, depth, clone_map) : nullptr;
+                std::unordered_map<const Expr*, ExprPtr> child_map;
+                ExprPtr inner = ap->ast ? instantiate_cloned(ap->ast, depth, child_map) : nullptr;
                 cloned = Ast::make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(inner)}));
             } else if (std::holds_alternative<StructVal>(v->value.data)) {
                 AstValue copy = v->value;
@@ -230,6 +241,7 @@ private:
     std::unordered_map<const Expr*, size_t> body_size_cache_;
     std::unordered_map<const Expr*, size_t> block_proto_refs_;
     std::unordered_map<const Expr*, ExprPtr> cow_cache_;
+    std::unordered_set<const Expr*> seen_zero_arg_;
     std::vector<const Expr*> active_stack_;
 };
 
