@@ -51,7 +51,7 @@ opt_more  := #allocate_val(true, $.opt_T) ;
     r_cp  := #block($.ev, $.F, f, $.c_opt.const_propagation,   $.F, arena, $.arena, $.F, ast, $.r_inl.ast, $.F) ;
     .opt_ast = $.r_cp.ast ;
     .opt_round = $.opt_round + 1 ;
-    .opt_more = #branch($.r_cp.changed, ^( $.opt_round < 4 ), ^( false )) ;
+    .opt_more = #branch($.r_cp.changed, ^( $.opt_round < 6 ), ^( #branch($.r_inl.changed, ^( $.opt_round < 6 ), ^( false )) )) ;
     #drop(.r_inl) ; #drop(.r_cp)
 ) while $.opt_more ;
 #drop(.ast) ;

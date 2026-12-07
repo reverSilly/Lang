@@ -495,8 +495,12 @@ static void test_lowered_val_boundary_and_zst_ir() {
     Backend::LlvmEmitResult hom_res = Backend::emit_llvm(hom_blk, o0_opts);
     std::string hom_ir(reinterpret_cast<const char*>(hom_res.bytes.data()), hom_res.bytes.size());
     assert(hom_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
-    assert(hom_ir.find("@lang_rt_scratch_reset") == std::string::npos);
-    assert(hom_ir.find("define internal void @lang_sf_proto_") != std::string::npos);
+    auto sf_pos = hom_ir.find("define internal void @lang_sf_proto_");
+    assert(sf_pos != std::string::npos);
+    auto sf_end = hom_ir.find("\n}\n", sf_pos);
+    std::string sf_body = hom_ir.substr(sf_pos, sf_end == std::string::npos ? std::string::npos : sf_end - sf_pos);
+    assert(sf_body.find("@lang_rt_scratch_alloc") == std::string::npos);
+    assert(sf_body.find("@lang_rt_scratch_reset") == std::string::npos);
     assert(hom_ir.find("%br.res = alloca i64") != std::string::npos);
 
     // 3. Heterogeneous StaticPlace merge (cond ? &a : &b): cleanly falls back to DynVal PointerLayout at boundary.
