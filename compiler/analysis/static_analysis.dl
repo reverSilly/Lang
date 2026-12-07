@@ -1,10 +1,10 @@
 // ============================================================================
 // compiler/analysis/static_analysis.dl — Lang Core Static Analysis (RFC-006)
 //
-// Consumes structural AST EDB + AstConstProp EDB (SSOT for values, shapes,
-// pointers, and frame layouts). Computes call graph, frame hierarchy,
-// control-flow fallthrough greatest fixpoint, escape/suspension propagation,
-// cross-frame #drop guards, and StaticFrame eligibility.
+// Consumes structural AST EDB + Expr*-keyed AstConstProp EDB (SSOT for values,
+// shapes, pointers, dead branch arms, and frame layouts). Computes call graph,
+// frame hierarchy, control-flow fallthrough greatest fixpoint, escape/suspension
+// propagation, cross-frame #drop guards, and StaticFrame eligibility.
 // ============================================================================
 
 #define K_THIS            0
@@ -56,7 +56,7 @@
 .decl proto_may_escape_this(p: number)
 .input proto_may_escape_this
 
-// AstConstProp SSOT facts
+// AstConstProp SSOT facts (Expr*-keyed)
 .decl cp_eval_target(ev_e: number, callee_p: number)
 .input cp_eval_target
 .decl cp_eval_unknown(ev_e: number)
@@ -69,6 +69,8 @@
 .input cp_branch_target
 .decl cp_branch_unknown(br_e: number, idx: number)
 .input cp_branch_unknown
+.decl cp_branch_dead(br_e: number, idx: number)
+.input cp_branch_dead
 .decl cp_frame_layout_ok(f: number)
 .input cp_frame_layout_ok
 .decl cp_expr_ptr_frame(e: number, target_f: number)
@@ -115,7 +117,8 @@ proto_runs_in(callee_p, f) :-
 
 branch_target(br, idx, callee_p),
 proto_runs_in(callee_p, f) :-
-    active_builtin(f, br, K_BRANCH), (idx = 1 ; idx = 2), cp_branch_target(br, idx, callee_p).
+    active_builtin(f, br, K_BRANCH), (idx = 1 ; idx = 2),
+    !cp_branch_dead(br, idx), cp_branch_target(br, idx, callee_p).
 
 // Control-flow fallthrough least fixpoint (!expr_may_fallthrough == always_breaks greatest fixpoint)
 .decl expr_may_fallthrough(f: number, e: number)
@@ -153,7 +156,8 @@ expr_may_fallthrough(f, ev) :-
     eval_target(ev, callee_p), proto_may_fallthrough(callee_p, f).
 
 expr_may_fallthrough(f, br) :-
-    active_builtin(f, br, K_BRANCH), builtin_args_fallthrough_after(f, br, 0), cp_branch_unknown(br, _).
+    active_builtin(f, br, K_BRANCH), builtin_args_fallthrough_after(f, br, 0),
+    (idx = 1 ; idx = 2), !cp_branch_dead(br, idx), cp_branch_unknown(br, idx).
 expr_may_fallthrough(f, br) :-
     active_builtin(f, br, K_BRANCH), builtin_args_fallthrough_after(f, br, 0),
     branch_target(br, idx, callee_p), expr_arg(br, idx, arm_e),
@@ -188,8 +192,8 @@ frame_may_suspend(anc) :- frame_may_suspend(f), frame_ancestor(f, anc).
     .output OUT \
     OUT(k, v) :- IN(k, v), CNT(k, 1), !UNK(k).
 
-UNIQUE_1_OUTPUT(monomorphic_eval,  eval_target_count,  eval_target,  cp_eval_unknown)
 UNIQUE_1_OUTPUT(monomorphic_block, block_target_count, block_target, cp_block_unknown)
+UNIQUE_1_OUTPUT(monomorphic_eval, eval_target_count, eval_target, cp_eval_unknown)
 
 .decl branch_target_count(br_e: number, idx: number, c: number)
 branch_target_count(br, idx, c) :- branch_target(br, idx, _), c = count : { branch_target(br, idx, _) }.
@@ -205,10 +209,14 @@ frame_always_breaks(f) :-
 
 .decl frame_has_non_mono_call(f: number)
 frame_has_non_mono_call(f) :- active_builtin(f, ev, K_EVALUATE), !monomorphic_eval(ev, _).
-frame_has_non_mono_call(f) :- active_builtin(f, br, K_BRANCH), (idx = 1 ; idx = 2), !monomorphic_branch(br, idx, _).
+frame_has_non_mono_call(f) :-
+    active_builtin(f, br, K_BRANCH), (idx = 1 ; idx = 2),
+    !cp_branch_dead(br, idx), !monomorphic_branch(br, idx, _).
 
 .decl frame_disqualified(f: number)
 frame_disqualified(f) :- is_block_frame(f), !cp_frame_layout_ok(f).
+frame_disqualified(f) :- active_builtin(f, t, K_THIS), cp_expr_ptr_unknown(t).
+frame_disqualified(f) :- active_builtin(f, t, K_THIS), cp_expr_ptr_frame(t, tf), tf != f.
 frame_disqualified(f) :- frame_escapes(f).
 frame_disqualified(f) :- frame_may_suspend(f).
 frame_disqualified(f) :- frame_has_non_mono_call(f).

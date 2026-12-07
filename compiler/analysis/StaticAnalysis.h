@@ -31,13 +31,14 @@ struct ExtractedFacts {
     std::vector<int32_t> is_non_ast_proto;
     std::vector<int32_t> proto_may_escape_this;
 
-    // AstConstProp SSOT facts
+    // AstConstProp SSOT facts (Expr*-keyed)
     std::vector<std::pair<int32_t, int32_t>> cp_eval_target;
     std::vector<int32_t> cp_eval_unknown;
     std::vector<std::pair<int32_t, int32_t>> cp_block_target;
     std::vector<int32_t> cp_block_unknown;
     std::vector<std::tuple<int32_t, int32_t, int32_t>> cp_branch_target;
     std::vector<std::pair<int32_t, int32_t>> cp_branch_unknown;
+    std::vector<std::pair<int32_t, int32_t>> cp_branch_dead;
     std::vector<int32_t> cp_frame_layout_ok;
     std::vector<std::pair<int32_t, int32_t>> cp_expr_ptr_frame;
     std::vector<std::pair<int32_t, int32_t>> cp_expr_ptr_slot;
