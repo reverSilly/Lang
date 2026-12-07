@@ -91,35 +91,28 @@ private:
             ? reinterpret_cast<const Runtime::ShapeLayout*>(cp.rt->shapes.pointer_shape)
             : nullptr;
 
-        for (size_t eid_sz = 1; eid_sz <= idx.expr_count(); ++eid_sz) {
-            const int32_t eid = static_cast<int32_t>(eid_sz);
-            const Ast::Expr* e = idx.expr(eid);
-            if (!e) continue;
+        for (const auto& [expr, val] : cp.expr_summaries) {
+            auto eid_opt = idx.expr_id(expr);
+            if (!eid_opt) continue;
+            const int32_t eid = *eid_opt;
 
-            // Pointer target facts for escape / cross-frame #drop guards
-            if (auto sit = cp.expr_summaries.find(e); sit != cp.expr_summaries.end()) {
-                if (const auto* sf = std::get_if<Opt::SymbolicFrame>(&sit->second.data)) {
-                    if (auto fit = cp_fid_to_eid.find(sf->frame_id); fit != cp_fid_to_eid.end()) {
-                        out_.cp_expr_ptr_frame.emplace_back(eid, fit->second);
-                    } else {
-                        out_.cp_expr_ptr_unknown.push_back(eid);
-                    }
-                } else if (const auto* ss = std::get_if<Opt::SymbolicSlot>(&sit->second.data)) {
-                    if (auto fit = cp_fid_to_eid.find(ss->frame_id); fit != cp_fid_to_eid.end()) {
-                        out_.cp_expr_ptr_slot.emplace_back(eid, fit->second);
-                    } else {
-                        out_.cp_expr_ptr_unknown.push_back(eid);
-                    }
-                } else if (sit->second.is_top() ||
-                           (cp.rt && sit->second.shape_layout(cp.rt->shapes) == ptr_sl)) {
+            if (const auto* sf = std::get_if<Opt::SymbolicFrame>(&val.data)) {
+                if (auto fit = cp_fid_to_eid.find(sf->frame_id); fit != cp_fid_to_eid.end()) {
+                    out_.cp_expr_ptr_frame.emplace_back(eid, fit->second);
+                } else {
                     out_.cp_expr_ptr_unknown.push_back(eid);
                 }
-            } else {
+            } else if (const auto* ss = std::get_if<Opt::SymbolicSlot>(&val.data)) {
+                if (auto fit = cp_fid_to_eid.find(ss->frame_id); fit != cp_fid_to_eid.end()) {
+                    out_.cp_expr_ptr_slot.emplace_back(eid, fit->second);
+                } else {
+                    out_.cp_expr_ptr_unknown.push_back(eid);
+                }
+            } else if (val.is_top() || (cp.rt && val.shape_layout(cp.rt->shapes) == ptr_sl)) {
                 out_.cp_expr_ptr_unknown.push_back(eid);
             }
 
-            // Call target facts (#evaluate / #block / #branch)
-            const auto* b = std::get_if<Ast::BuiltinExpr>(&e->node);
+            const auto* b = std::get_if<Ast::BuiltinExpr>(&expr->node);
             if (!b) continue;
             using K = Ast::BuiltinKind;
             if (b->kind == K::Evaluate && !b->args.empty()) {
@@ -135,7 +128,22 @@ private:
                     out_.cp_block_unknown.push_back(eid);
                 }
             } else if (b->kind == K::Branch && b->args.size() == 3) {
+                int32_t dead_arm = 0;
+                if (cp.rt) {
+                    if (auto cit = cp.expr_summaries.find(b->args[0].get()); cit != cp.expr_summaries.end()) {
+                        if (const auto* cv = std::get_if<Runtime::Value>(&cit->second.data);
+                            cv && cv->shape_addr == cp.rt->shapes.raw1_shape && cv->ptr) {
+                            uint8_t cond = 0;
+                            std::memcpy(&cond, cv->ptr, 1);
+                            dead_arm = (cond != 0) ? 2 : 1;
+                        }
+                    }
+                }
                 for (int32_t arm = 1; arm <= 2; ++arm) {
+                    if (arm == dead_arm) {
+                        out_.cp_branch_dead.emplace_back(eid, arm);
+                        continue;
+                    }
                     if (auto pid = resolve_cp_proto(idx, cp, b->args[static_cast<size_t>(arm)].get())) {
                         out_.cp_branch_target.emplace_back(eid, arm, *pid);
                     } else {
@@ -231,9 +239,11 @@ std::optional<int32_t> AnalysisResult::monomorphic_block_proto(const Ast::Expr* 
     return lookup_by_expr(index, monomorphic_blocks, block_expr);
 }
 
-std::optional<int32_t> AnalysisResult::monomorphic_branch_proto(const Ast::Expr* branch_expr, int32_t branch_idx) const {
-    if (branch_idx != 1 && branch_idx != 2) return std::nullopt;
-    return lookup_by_expr(index, branch_idx == 1 ? monomorphic_branch_then : monomorphic_branch_else, branch_expr);
+std::optional<int32_t> AnalysisResult::monomorphic_branch_proto(
+    const Ast::Expr* branch_expr, int32_t branch_idx) const {
+    if (branch_idx == 1) return lookup_by_expr(index, monomorphic_branch_then, branch_expr);
+    if (branch_idx == 2) return lookup_by_expr(index, monomorphic_branch_else, branch_expr);
+    return std::nullopt;
 }
 
 const Ast::AstShape* AnalysisResult::shape_layout(int32_t shape_id) const noexcept {
@@ -323,6 +333,7 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root, const Opt::ConstPropResult&
     insert_rel("cp_block_unknown", facts.cp_block_unknown);
     insert_rel("cp_branch_target", facts.cp_branch_target);
     insert_rel("cp_branch_unknown", facts.cp_branch_unknown);
+    insert_rel("cp_branch_dead", facts.cp_branch_dead);
     insert_rel("cp_frame_layout_ok", facts.cp_frame_layout_ok);
     insert_rel("cp_expr_ptr_frame", facts.cp_expr_ptr_frame);
     insert_rel("cp_expr_ptr_slot", facts.cp_expr_ptr_slot);
@@ -332,8 +343,8 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root, const Opt::ConstPropResult&
 
     read_rel1("static_frame", [&](int32_t f) { res.static_frames.insert(f); });
     read_rel1("frame_always_breaks", [&](int32_t f) { res.frame_always_breaks.insert(f); });
-    read_rel2("monomorphic_eval", [&](int32_t e, int32_t p) { res.monomorphic_evals.emplace(e, p); });
     read_rel2("monomorphic_block", [&](int32_t e, int32_t p) { res.monomorphic_blocks.emplace(e, p); });
+    read_rel2("monomorphic_eval", [&](int32_t e, int32_t p) { res.monomorphic_evals.emplace(e, p); });
     read_rel3("monomorphic_branch", [&](int32_t br, int32_t idx, int32_t p) {
         if (idx == 1) res.monomorphic_branch_then.emplace(br, p);
         else if (idx == 2) res.monomorphic_branch_else.emplace(br, p);

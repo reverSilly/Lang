@@ -255,6 +255,7 @@ void dump_facts(const fs::path& dir,
     write_facts_1(dir, "cp_block_unknown", facts.cp_block_unknown);
     write_facts_3(dir, "cp_branch_target", facts.cp_branch_target);
     write_facts_2(dir, "cp_branch_unknown", facts.cp_branch_unknown);
+    write_facts_2(dir, "cp_branch_dead", facts.cp_branch_dead);
     write_facts_1(dir, "cp_frame_layout_ok", facts.cp_frame_layout_ok);
     write_facts_2(dir, "cp_expr_ptr_frame", facts.cp_expr_ptr_frame);
     write_facts_2(dir, "cp_expr_ptr_slot", facts.cp_expr_ptr_slot);

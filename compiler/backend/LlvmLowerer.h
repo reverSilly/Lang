@@ -41,7 +41,7 @@ struct StaticPlace {
     bool is_frame = false;
     bool is_subfield = false;
     llvm::Value* frame_ptr = nullptr;
-    const Runtime::ShapeLayout* open_shape = nullptr; // snapshot at #this when is_frame == true
+    const Opt::AbstractFrameShape* frame_shape = nullptr; // snapshot at #this when is_frame == true
 
     bool operator==(const StaticPlace&) const = default;
 };
@@ -232,6 +232,7 @@ private:
     llvm::Function* get_or_emit_intrinsic_fn(const Ast::IntrinsicVal& iv);
 
     // Unified static-frame proto lowering, StaticPlace & sret (LlvmStaticFrame.cpp)
+    const Opt::AbstractValue* cp_expr_summary(const Ast::Expr* expr) const;
     int32_t intern_cp_shape(const Runtime::ShapeLayout* sl);
     llvm::Value* emit_cp_shape_addr(const Runtime::ShapeLayout* sl);
     std::optional<std::string_view> cp_const_symbol(const Ast::Expr* expr) const;

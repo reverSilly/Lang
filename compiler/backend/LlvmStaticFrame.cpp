@@ -9,6 +9,12 @@
 
 namespace reverSilly::Lang::Backend::Detail {
 
+const Opt::AbstractValue* HybridLowerer::cp_expr_summary(const Ast::Expr* expr) const {
+    if (!expr) return nullptr;
+    auto it = cp_.expr_summaries.find(expr);
+    return it != cp_.expr_summaries.end() ? &it->second : nullptr;
+}
+
 int32_t HybridLowerer::intern_cp_shape(const Runtime::ShapeLayout* sl) {
     if (!sl || !analysis_.index || !cp_.rt) return 0;
     if (auto it = cp_shape_id_cache_.find(sl); it != cp_shape_id_cache_.end()) {
@@ -29,9 +35,9 @@ llvm::Value* HybridLowerer::emit_cp_shape_addr(const Runtime::ShapeLayout* sl) {
 
 std::optional<std::string_view> HybridLowerer::cp_const_symbol(const Ast::Expr* expr) const {
     if (!expr || !cp_.rt) return std::nullopt;
-    auto it = cp_.expr_summaries.find(expr);
-    if (it == cp_.expr_summaries.end()) return std::nullopt;
-    const auto* cv = std::get_if<Runtime::Value>(&it->second.data);
+    const Opt::AbstractValue* av = cp_expr_summary(expr);
+    if (!av) return std::nullopt;
+    const auto* cv = std::get_if<Runtime::Value>(&av->data);
     if (!cv || cv->shape_addr != cp_.rt->shapes.symbol_shape || !cv->ptr) return std::nullopt;
     Runtime::SymbolId sid = 0;
     std::memcpy(&sid, cv->ptr, sizeof(sid));
@@ -45,12 +51,12 @@ int32_t HybridLowerer::compute_proto_sret_shape(const Ast::Expr* blk_expr, const
     if (auto fit = cp_.frame_summaries.find(blk_expr); fit != cp_.frame_summaries.end()) {
         brk_sl = fit->second.break_shape;
     }
-    auto rit = cp_.expr_summaries.find(proto_root);
-    if (rit == cp_.expr_summaries.end()) return 0;
-    if (rit->second.is_bottom()) {
+    const Opt::AbstractValue* rav = cp_expr_summary(proto_root);
+    if (!rav) return 0;
+    if (rav->is_bottom()) {
         return (brk_sl && brk_sl != ptr_sl) ? intern_cp_shape(brk_sl) : 0;
     }
-    const Runtime::ShapeLayout* root_sl = rit->second.shape_layout(cp_.rt->shapes);
+    const Runtime::ShapeLayout* root_sl = rav->shape_layout(cp_.rt->shapes);
     if (!root_sl || root_sl == ptr_sl) return 0;
     if (brk_sl && brk_sl != root_sl) return 0;
     return intern_cp_shape(root_sl);
@@ -93,9 +99,9 @@ void HybridLowerer::emit_store_static_place(const StaticPlace& place, const Lowe
 std::optional<StaticPlace> HybridLowerer::try_step_static_field(
     const StaticPlace& base, std::string_view field_name) {
     if (base.is_frame) {
-        if (!base.open_shape || !cp_.rt) return std::nullopt;
+        if (!base.frame_shape || !cp_.rt) return std::nullopt;
         const Runtime::SymbolId sym = cp_.rt->symbols.intern(field_name);
-        const Runtime::FieldEntry* fe = base.open_shape->fields.find(sym);
+        const Runtime::FieldEntry* fe = base.frame_shape->dyn.field(sym);
         if (!fe) return std::nullopt;
         const auto* sub_sl = reinterpret_cast<const Runtime::ShapeLayout*>(fe->sub_shape_addr());
         return StaticPlace{
@@ -277,9 +283,9 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
     uint64_t cur_off = 0;
     for (size_t i = 0; i + 2 < seed_args.size(); i += 3) {
         const Ast::Expr* val_e = b.args[2 + i + 1].get();
-        auto vit = cp_.expr_summaries.find(val_e);
-        const Runtime::ShapeLayout* sl = (vit != cp_.expr_summaries.end() && cp_.rt)
-            ? vit->second.shape_layout(cp_.rt->shapes)
+        const Opt::AbstractValue* vav = cp_expr_summary(val_e);
+        const Runtime::ShapeLayout* sl = (vav && cp_.rt)
+            ? vav->shape_layout(cp_.rt->shapes)
             : nullptr;
         if (!sl) continue;
         const uint64_t al = sl->align ? sl->align : 1;
@@ -377,8 +383,8 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
     const Opt::SymbolicSlot* parent_ss = nullptr;
     llvm::Value* dst_ptr = nullptr;
     if (fn_ctx_.cur_sf_id > 0) {
-        if (auto sit = cp_.expr_summaries.find(expr); sit != cp_.expr_summaries.end()) {
-            parent_ss = std::get_if<Opt::SymbolicSlot>(&sit->second.data);
+        if (const Opt::AbstractValue* av = cp_expr_summary(expr)) {
+            parent_ss = std::get_if<Opt::SymbolicSlot>(&av->data);
         }
         if (!parent_ss || parent_ss->frame_id != fn_ctx_.cur_sf_cp_fid) {
             throw std::runtime_error("LlvmBackend: missing SymbolicSlot for #block in static frame");
