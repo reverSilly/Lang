@@ -111,8 +111,8 @@ void test_coro_suspend_propagation_and_cross_frame_drop_guard() {
     auto drop_facts = Analysis::extract_facts(outer_drop_blk, drop_cp);
     const int32_t drop_arg_eid = *drop_facts.index->expr_id(drop_arg.get());
     const int32_t outer_eid = *drop_facts.index->expr_id(outer_drop_blk.get());
-    assert(std::find(drop_facts.cp_expr_ptr_slot.begin(), drop_facts.cp_expr_ptr_slot.end(),
-                     std::pair{drop_arg_eid, outer_eid}) != drop_facts.cp_expr_ptr_slot.end());
+    assert(std::any_of(drop_facts.cp_expr_ptr_slot.begin(), drop_facts.cp_expr_ptr_slot.end(),
+                     [&](const auto& r) { return r.first == drop_arg_eid && r.second == outer_eid; }));
 
     auto drop_res = Analysis::analyze_ast(outer_drop_blk, drop_cp);
     if (!Analysis::static_analysis_available()) return;
@@ -159,6 +159,25 @@ void test_shape_interner_unification_and_indirect_branch() {
     auto br_t = res.monomorphic_branch_proto(br_expr.get(), 1);
     auto br_e = res.monomorphic_branch_proto(br_expr.get(), 2);
     assert(br_t.has_value() && br_e.has_value() && *br_t != *br_e);
+
+    // Dead branch arm from constant raw1(1): dead else-arm is unknown/non-breaking,
+    // yet cp_branch_dead keeps the enclosing block StaticFrame + frame_always_breaks.
+    auto dead_br = Ast::make_expr<Ast::BuiltinExpr>(K::Branch, std::vector<Ast::ExprPtr>{
+        make_raw1(1),
+        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_break(make_raw8(42))})),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::In, std::vector<Ast::ExprPtr>{}),
+        }),
+    });
+    auto dead_blk = make_block(dead_br);
+    auto dead_cp = run_cp(dead_blk);
+    auto dead_facts = Analysis::extract_facts(dead_blk, dead_cp);
+    const int32_t dead_br_eid = *dead_facts.index->expr_id(dead_br.get());
+    assert(std::any_of(dead_facts.cp_branch_dead.begin(), dead_facts.cp_branch_dead.end(),
+                       [&](const auto& r) { return r.first == dead_br_eid && r.second == 2; }));
+    auto dead_res = Analysis::analyze_ast(dead_blk, dead_cp);
+    assert(dead_res.is_static_frame(dead_blk.get()));
+    assert(dead_res.frame_always_breaks_by_id(*dead_facts.index->expr_id(dead_blk.get())));
 }
 
 } // namespace

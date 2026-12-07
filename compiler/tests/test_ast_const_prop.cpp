@@ -506,6 +506,37 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
     }));
     auto r_pk = Opt::const_propagation(make_deref(blk_pk), ao);
     assert(r_pk.frame_summaries.at(blk_pk.get()).is_static_layout && r_pk.frame_summaries.at(blk_pk.get()).body_size >= 32 && r_pk.expr_is_pure.at(lit5.get()) && !r_pk.expr_is_pure.at(imp_a.get()));
+
+    // 9f. Recursive fixpoint with local #allocate_val + #drop preserves closed static frame layout
+    auto add_op = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "a", "b"}}));
+    auto lt_op = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::ULt, 8, "a", "b"}}));
+    auto read_i_after = make_deref_field("i");
+    auto loop_step = P(B(BuiltinKind::Branch, {
+        B(BuiltinKind::Evaluate, {lt_op}),
+        P(S({
+            make_bind("tmp", make_raw8(99)),
+            B(BuiltinKind::Write, {make_this_field("a"), B(BuiltinKind::Evaluate, {add_op})}),
+            B(BuiltinKind::Drop, {make_this_field("tmp")}),
+            B(BuiltinKind::Evaluate, {make_deref_field("loop")}),
+        })),
+        P(make_raw1(0)),
+    }));
+    auto blk_fix = make_block(S({
+        make_bind("a", make_raw8(0), true),
+        make_bind("b", make_raw8(1)),
+        make_bind("loop", loop_step),
+        B(BuiltinKind::Evaluate, {make_deref_field("loop")}),
+        make_break(make_deref_field("a")),
+    }));
+    read_i_after = std::get<Ast::BuiltinExpr>(
+        std::get<Ast::SequenceExpr>(
+            std::get<Ast::AstProtoVal>(std::get<Ast::ValueExpr>(std::get<Ast::BuiltinExpr>(blk_fix->node).args[0]->node).value.data).ast->node
+        ).items.back()->node).args[0];
+    auto r_fix = Opt::const_propagation(make_deref(blk_fix), ao);
+    assert(r_fix.frame_summaries.at(blk_fix.get()).is_static_layout);
+    assert(!r_fix.expr_summaries.at(read_i_after.get()).is_const());
+    assert(r_fix.expr_summaries.at(read_i_after.get()).shape_layout(r_fix.rt->shapes) ==
+           reinterpret_cast<const Runtime::ShapeLayout*>(r_fix.rt->shapes.raw8_shape));
 }
 
 } // namespace
