@@ -176,15 +176,6 @@ LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
                         return DynVal{emit_push_bytes(
                             emit_builtin_shape_addr_const(BuiltinShapeKind::FieldEntry), out, 40, 8)};
                     }
-                    case K::FieldMapPtrShape: {
-                        llvm::Value* p = emit_read_slot_data_ptr("ptr");
-                        llvm::AllocaInst* out = create_entry_alloca(
-                            llvm_type_for_shape(Analysis::SH_POINTER), "fm.ptrsh");
-                        builder_.CreateCall(
-                            rt_fn("lang_bc_field_map_ptr_shape", void_ty_, {ptr_ty_, i64_ty_, ptr_ty_}),
-                            {p, emit_builtin_shape_addr_const(BuiltinShapeKind::Meta), out});
-                        return TypedVal{Analysis::SH_POINTER, out};
-                    }
                     case K::FieldMapInsert: {
                         llvm::Value* fm = emit_read_slot_data_ptr("map");
                         llvm::Value* sym = emit_read_slot_scalar("sym", i64_ty_);

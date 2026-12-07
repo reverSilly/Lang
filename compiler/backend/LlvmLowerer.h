@@ -136,6 +136,17 @@ private:
     llvm::Value* get_or_create_sub_brk_slot();
     llvm::Value* get_or_create_entry_mark();
 
+    struct ScratchScope {
+        HybridLowerer& self;
+        uint64_t before_ops;
+        llvm::BasicBlock* start_bb;
+        llvm::Instruction* before_inst;
+        bool active = true;
+
+        explicit ScratchScope(HybridLowerer& s);
+        void reset_now();
+    };
+
     // Core lowering & LoweredVal boundary helpers (LlvmBackend.cpp)
     llvm::Function* create_proto_fn(const std::string& name, llvm::GlobalValue::LinkageTypes linkage);
     void emit_return(uint8_t is_break, llvm::Value* lang_val);
@@ -264,7 +275,8 @@ private:
         const Ast::Expr* block_expr,
         const Ast::ExprPtr& body,
         llvm::ArrayRef<LoweredVal> seed_args,
-        llvm::Value* dst_ptr);
+        llvm::Value* dst_ptr,
+        ScratchScope* args_sc = nullptr);
     std::optional<LoweredVal> emit_block_unified(
         const Ast::BuiltinExpr& b,
         const Ast::Expr* expr);

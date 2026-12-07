@@ -264,7 +264,8 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
     const Ast::Expr* block_expr,
     const Ast::ExprPtr& body,
     llvm::ArrayRef<LoweredVal> seed_args,
-    llvm::Value* dst_ptr) {
+    llvm::Value* dst_ptr,
+    ScratchScope* args_sc) {
     const int32_t b_id = *analysis_.index->expr_id(block_expr);
     const Opt::FrameSummary& fsum = cp_.frame_summaries.at(block_expr);
     const uint64_t body_size = std::max<uint64_t>(1, fsum.body_size);
@@ -300,6 +301,10 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
         : 0;
     llvm::Function* sf_fn = get_or_emit_sf_proto_fn(
         b_id, block_expr, fsum.frame_id, body, sret_shape_id, /*is_block_body=*/true);
+
+    if (args_sc) {
+        args_sc->reset_now();
+    }
 
     // Call @lang_sf_proto_<N> with propagate_break=false: this #block absorbs any #break.
     LoweredVal break_val = emit_call_sf_proto(sf_fn, sret_shape_id, this_sf, /*propagate_break=*/false);
@@ -366,6 +371,7 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
     const Ast::BuiltinExpr& b,
     const Ast::Expr* expr) {
     // 1. Evaluate all #block arguments strictly left-to-right in parent context.
+    ScratchScope args_sc(*this);
     auto proto_lv = lower_expr(b.args[0]);
     if (!proto_lv) return std::nullopt;
     auto mut_lv = lower_expr(b.args[1]);
@@ -411,8 +417,9 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
         }
     }
 
+    llvm::Value* dyn_is_mut = (fn_ctx_.cur_sf_id > 0) ? nullptr : emit_read_i8(*mut_lv);
     if (child_is_static) {
-        placed_val = emit_static_block_placed(b, expr, static_body, seed_args, dst_ptr);
+        placed_val = emit_static_block_placed(b, expr, static_body, seed_args, dst_ptr, &args_sc);
     } else {
         llvm::Function* direct_fn = try_monomorphic_target(expr);
         llvm::Value* target = direct_fn ? static_cast<llvm::Value*>(direct_fn) : materialize_dyn(*proto_lv);
@@ -433,11 +440,10 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
         };
     }
 
-    llvm::Value* is_mut = emit_read_i8(*mut_lv);
     ++fn_ctx_.scratch_ops_counter;
     return DynVal{builder_.CreateCall(
         rt_fn("lang_rt_register_live_slot", lang_val_ty_, {ptr_ty_, lang_val_ty_, i8_ty_}),
-        {rt_ctx_arg(), placed_val, is_mut})};
+        {rt_ctx_arg(), placed_val, dyn_is_mut})};
 }
 
 std::optional<LoweredVal> HybridLowerer::emit_monomorphic_proto_in_static_frame(
