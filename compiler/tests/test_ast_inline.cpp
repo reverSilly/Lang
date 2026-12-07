@@ -41,12 +41,15 @@ void test_inline_shared_eval_and_distinct_ids() {
         make_builtin(BuiltinKind::Evaluate, {make_proto_val(wrapper)}),
     });
 
-    auto res = Opt::inline_small_protos(root);
-    assert(res.root && res.root.get() != root.get());
-    assert(res.stats.inlined_eval_sites == 2);
-    assert(res.stats.skipped_by_size == 0);
-    assert(res.stats.skipped_by_budget == 0);
-    assert(res.stats.skipped_by_depth_or_cycle == 0);
+    auto res1 = Opt::inline_small_protos(root);
+    assert(res1.root && res1.root.get() != root.get());
+    assert(res1.stats.inlined_eval_sites == 2);
+    assert(res1.stats.skipped_by_size == 0);
+    assert(res1.stats.skipped_by_budget == 0);
+    assert(res1.stats.skipped_by_depth_or_cycle == 0);
+    // Layer-by-layer: pass 2 clones the now-shared inner #block bodies.
+    auto res = Opt::inline_small_protos(res1.root);
+    assert(res.stats.cloned_block_sites == 2);
 
     const auto* seq = std::get_if<SequenceExpr>(&res.root->node);
     assert(seq && seq->items.size() == 3);
