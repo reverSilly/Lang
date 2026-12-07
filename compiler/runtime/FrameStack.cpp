@@ -90,21 +90,6 @@ const FieldEntry& DynamicFrame::append_slot(
     return entries[idx];
 }
 
-uint64_t DynamicFrame::allocate_virtual(uint64_t shape_addr, SlotState state, bool is_mut) {
-    if (shape_addr == 0) {
-        const uint64_t off = open_shape.size;
-        open_shape.size = off + 1;
-        if (open_shape.size > peak_size) peak_size = open_shape.size;
-        return off;
-    }
-    const auto* s = reinterpret_cast<const ShapeLayout*>(shape_addr);
-    const uint64_t alloc_al = (s->align == 0) ? 1 : s->align;
-    const uint64_t off = align_up(open_shape.size, alloc_al);
-    const uint64_t end = off + (s->size ? s->size : 1);
-    append_slot(off, shape_addr, alloc_al, end, state, is_mut);
-    return off;
-}
-
 bool DynamicFrame::bind(SymbolId sym, uint64_t offset, uint64_t expected_shape_addr) {
     auto it = offset_to_idx.find(offset);
     if (it == offset_to_idx.end()) return false;
@@ -149,7 +134,7 @@ void DynamicFrame::touch(uint64_t offset, uint64_t expected_shape_addr) {
     fe->state = static_cast<uint8_t>(SlotState::Live);
 }
 
-bool DynamicFrame::drop_direct(uint64_t offset, uint64_t expected_shape_addr, uint8_t* base_ptr) {
+bool DynamicFrame::drop_direct(uint64_t offset, uint64_t expected_shape_addr) {
     auto it = offset_to_idx.find(offset);
     if (it == offset_to_idx.end()) {
         return false;
@@ -192,22 +177,9 @@ bool DynamicFrame::drop_direct(uint64_t offset, uint64_t expected_shape_addr, ui
         const uint64_t high_water = alloc_order.empty() ? 0 : alloc_order.back().second;
         if (high_water < open_shape.size) {
             open_shape.size = high_water;
-            if (frame_stack && base_ptr) {
-                frame_stack->reset(base_ptr + high_water);
-            }
         }
     }
     return true;
-}
-
-void DynamicFrame::clear_slots_keep_cursor() noexcept {
-    entries.clear();
-    buckets.clear();
-    offset_to_idx.clear();
-    alloc_order.clear();
-    bound_count = 0;
-    has_active_child = false;
-    open_shape.fields = FieldMapInline{};
 }
 
 DynamicFrame::ClosedLayout DynamicFrame::intern_closed_shape(ShapeArena& shapes) const {
@@ -290,10 +262,10 @@ PointerLayout FrameDesc::allocate(uint64_t shape_addr, bool is_mut) {
     if (!s) throw std::invalid_argument("FrameDesc::allocate: null shape");
     // Open-frame ZST gets a 1-byte bump for unique address; eliminated upon frame close.
     const uint64_t alloc_al = s->align ? s->align : 1;
-    uint8_t* mem = d.frame_stack->alloc(s->size ? s->size : 1, alloc_al);
+    uint8_t* mem = frame_stack->alloc(s->size ? s->size : 1, alloc_al);
     if (s->size > 0) std::memset(mem, 0, static_cast<size_t>(s->size));
     const uint64_t off = reinterpret_cast<uint64_t>(mem) - frame_addr();
-    const uint64_t new_size = static_cast<uint64_t>(d.frame_stack->mark() - base_ptr);
+    const uint64_t new_size = static_cast<uint64_t>(frame_stack->mark() - base_ptr);
     return entry_pointer(d.append_slot(off, shape_addr, alloc_al, new_size, SlotState::Uninitialized, is_mut));
 }
 
@@ -304,10 +276,10 @@ PointerLayout FrameDesc::allocate_val(
     if (!s) throw std::invalid_argument("FrameDesc::allocate_val: null shape");
     if (bytes.size() != s->size) throw std::runtime_error("FrameDesc::allocate_val: size mismatch");
     const uint64_t alloc_al = s->align ? s->align : 1;
-    uint8_t* mem = d.frame_stack->alloc(s->size ? s->size : 1, alloc_al);
+    uint8_t* mem = frame_stack->alloc(s->size ? s->size : 1, alloc_al);
     if (!bytes.empty()) std::memcpy(mem, bytes.data(), bytes.size());
     const uint64_t off = reinterpret_cast<uint64_t>(mem) - frame_addr();
-    const uint64_t new_size = static_cast<uint64_t>(d.frame_stack->mark() - base_ptr);
+    const uint64_t new_size = static_cast<uint64_t>(frame_stack->mark() - base_ptr);
     return entry_pointer(d.append_slot(off, shape_addr, alloc_al, new_size, SlotState::Live, is_mut));
 }
 
@@ -317,13 +289,13 @@ PointerLayout FrameDesc::register_live_slot(uint8_t* mem, uint64_t shape_addr, b
     if (!s) throw std::invalid_argument("FrameDesc::register_live_slot: null shape");
     if (s->size == 0) {
         uint8_t* min_end = mem + 1;
-        if (min_end > d.frame_stack->mark()) {
-            d.frame_stack->alloc(static_cast<uint64_t>(min_end - d.frame_stack->mark()), 1);
+        if (min_end > frame_stack->mark()) {
+            frame_stack->alloc(static_cast<uint64_t>(min_end - frame_stack->mark()), 1);
         }
     }
     const uint64_t alloc_al = s->align ? s->align : 1;
     const uint64_t off = reinterpret_cast<uint64_t>(mem) - frame_addr();
-    const uint64_t new_size = static_cast<uint64_t>(d.frame_stack->mark() - base_ptr);
+    const uint64_t new_size = static_cast<uint64_t>(frame_stack->mark() - base_ptr);
     return entry_pointer(d.append_slot(off, shape_addr, alloc_al, new_size, SlotState::Live, is_mut));
 }
 
@@ -363,7 +335,12 @@ void FrameDesc::touch(const PointerLayout& ptr) {
 bool FrameDesc::drop_direct(const PointerLayout& ptr) {
     DynamicFrame* d = dynamic();
     if (!d || ptr.addr < frame_addr()) return false;
-    return d->drop_direct(ptr.addr - frame_addr(), ptr.shape_ptr, base_ptr);
+    const uint64_t prev_size = d->open_shape.size;
+    if (!d->drop_direct(ptr.addr - frame_addr(), ptr.shape_ptr)) return false;
+    if (frame_stack && d->open_shape.size < prev_size) {
+        frame_stack->reset(base_ptr + d->open_shape.size);
+    }
+    return true;
 }
 
 // ============================================================================
@@ -424,6 +401,7 @@ FrameDesc& push_frame_impl(
     FrameDesc& f = coro.frames.emplace_back();
     f.base_ptr = base_ptr;
     f.saved_sp = saved_sp;
+    f.frame_stack = &coro.frame_stack;
     f.meta = std::forward<Meta>(meta);
     return f;
 }
@@ -496,7 +474,6 @@ Value close_frame_two_pass(
 FrameDesc* Coroutine::push_frame() {
     uint8_t* sp = frame_stack.mark();
     auto dyn = std::make_unique<DynamicFrame>();
-    dyn->frame_stack = &frame_stack;
     dyn->open_shape.size = 0;
     dyn->open_shape.align = 1;
     const uint64_t child_shape_addr = reinterpret_cast<uint64_t>(&dyn->open_shape);

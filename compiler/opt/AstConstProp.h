@@ -32,14 +32,29 @@ struct ConstPropOptions {
 
 struct AbstractValue;
 
+struct AbstractFrameShape {
+    Runtime::DynamicFrame dyn;
+    bool has_untracked_layout = false;
+    bool has_untracked_binds = false;
+    AbstractFrameShape() { dyn.open_shape.size = 0; dyn.open_shape.align = 1; }
+    bool is_complete() const noexcept { return !has_untracked_layout && !has_untracked_binds; }
+};
+
 struct SymbolicFrame {
     uint32_t frame_id = 0;
+    std::shared_ptr<const AbstractFrameShape> shape;
+    const Runtime::ShapeLayout* intern_open_shape(Runtime::ShapeArena& shapes) const {
+        return (shape && shape->is_complete())
+            ? reinterpret_cast<const Runtime::ShapeLayout*>(shape->dyn.intern_open_shape(shapes))
+            : nullptr;
+    }
     bool operator==(const SymbolicFrame&) const noexcept = default;
 };
 
 struct SymbolicSlot {
     uint32_t frame_id = 0;
-    uint32_t slot_id = 0;
+    uint64_t offset = 0;
+    uint32_t alloc_id = 0;
     std::vector<uint32_t> field_path;
     const Runtime::ShapeLayout* target_shape = nullptr;
     uint8_t mutability = 0;
@@ -69,7 +84,9 @@ struct AbstractValue {
     static AbstractValue bottom() noexcept { return {Bottom{}}; }
     static AbstractValue top() noexcept { return {Top{}}; }
     static AbstractValue constant(Runtime::Value v) noexcept { return {v}; }
-    static AbstractValue sym_frame(uint32_t fid) noexcept { return {SymbolicFrame{fid}}; }
+    static AbstractValue sym_frame(uint32_t fid, std::shared_ptr<const AbstractFrameShape> sh = nullptr) noexcept {
+        return {SymbolicFrame{fid, std::move(sh)}};
+    }
     static AbstractValue sym_slot(SymbolicSlot s) { return {std::move(s)}; }
     static AbstractValue sym_addr(const Runtime::ShapeLayout* sl = nullptr) noexcept { return {SymbolicAddr{sl}}; }
     static AbstractValue shaped(const Runtime::ShapeLayout* sl,
@@ -82,6 +99,16 @@ struct AbstractValue {
     bool is_const() const noexcept { return std::holds_alternative<Runtime::Value>(data); }
 
     const Runtime::ShapeLayout* shape_layout(const Runtime::ShapeArena& shapes) const noexcept;
+};
+
+struct FrameSummary {
+    const Ast::Expr* block_expr = nullptr;
+    uint32_t frame_id = 0;
+    bool is_static_layout = false;
+    uint64_t body_size = 0;
+    uint64_t body_align = 1;
+    const Runtime::ShapeLayout* closed_shape = nullptr;
+    std::vector<uint64_t> closed_src_offsets;
 };
 
 struct Diagnostic {
@@ -119,6 +146,8 @@ struct ConstPropResult {
     std::shared_ptr<Runtime::RuntimeContext> rt;
     std::shared_ptr<Utility::VirtualStack> const_pool;
     std::unordered_map<const Ast::Expr*, AbstractValue> expr_summaries;
+    std::unordered_map<const Ast::Expr*, FrameSummary> frame_summaries;
+    std::unordered_map<const Ast::Expr*, bool> expr_is_pure;
 };
 
 ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptions& opts = {});

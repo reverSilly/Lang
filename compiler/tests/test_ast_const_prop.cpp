@@ -409,6 +409,105 @@ void test_ancestor_clobber_and_coro_soundness() {
     assert(got_imm == 99);
 }
 
+
+void test_phase1_dynamic_frame_degradation_and_summaries() {
+    Opt::ConstPropOptions ao; ao.analyze_only = true;
+    auto as_u64 = [](const Opt::AbstractValue& av) {
+        assert(av.is_const());
+        uint64_t v = 0; std::memcpy(&v, std::get<Runtime::Value>(av.data).ptr, 8);
+        return v;
+    };
+
+    // 9a. h_smart_bind indirect #bind + same-name #drop & type-rebind -> static layout + exact closed_src_offsets
+    auto blk_sb = make_block(S({
+        make_bind("__bv_x", B(BuiltinKind::AllocateVal, {make_raw8(42), make_raw1(0)})),
+        B(BuiltinKind::Bind, {make_symbol_expr("x"), make_deref_field("__bv_x")}),
+        B(BuiltinKind::Drop, {make_this_field("__bv_x")}),
+        make_raw1(0),
+    }));
+    auto r_sb = Opt::const_propagation(make_deref(blk_sb), ao);
+    const auto& fs_sb = r_sb.frame_summaries.at(blk_sb.get());
+    assert(fs_sb.is_static_layout && fs_sb.body_size >= 32 && fs_sb.body_align == 8 && fs_sb.closed_src_offsets == (std::vector<uint64_t>{0}));
+    assert(eval_snap(make_deref(blk_sb)).u64() == 42);
+
+    auto blk_rb = make_block(S({make_bind("a", make_raw8(1)), make_bind("b", make_raw8(2)), B(BuiltinKind::Drop, {make_this_field("a")}), make_bind("a", make_raw1(7)), make_raw1(0)}));
+    auto r_rb = Opt::const_propagation(make_deref(blk_rb), ao);
+    assert(r_rb.frame_summaries.at(blk_rb.get()).is_static_layout && r_rb.frame_summaries.at(blk_rb.get()).closed_src_offsets == (std::vector<uint64_t>{8, 16}));
+    assert(eval_snap(Opt::const_propagation(make_deref(blk_rb)).root) == eval_snap(make_deref(blk_rb)));
+
+    // 9b. Tail-Reclaim offset reuse: alloc_id catches stale pointer in straight-line code,
+    //     while #branch allows differing alloc_id when physical layout matches!
+    auto p1a = B(BuiltinKind::AllocateVal, {make_raw8(11), make_raw1(0)}), p2a = B(BuiltinKind::AllocateVal, {make_raw8(22), make_raw1(0)});
+    auto fresh_d = make_deref(p2a);
+    Opt::ConstPropOptions warn_ao = ao; warn_ao.trap_policy = Opt::TrapPolicy::WarnOnGuaranteedTrap;
+    auto r_tr = Opt::const_propagation(RunBlk({
+        B(BuiltinKind::Bind, {make_symbol_expr("p1"), B(BuiltinKind::Allocate, {B(BuiltinKind::Shape, {B(BuiltinKind::This)}), make_raw1(1)})}),
+        B(BuiltinKind::Write, {make_this_field("p1"), p1a}),
+        B(BuiltinKind::Drop, {make_deref_field("p1")}),
+        fresh_d, make_break(make_deref(make_deref_field("p1"))),
+    }), warn_ao);
+    const auto &s1 = std::get<Opt::SymbolicSlot>(r_tr.expr_summaries.at(p1a.get()).data), &s2 = std::get<Opt::SymbolicSlot>(r_tr.expr_summaries.at(p2a.get()).data);
+    assert(s1.offset == 24 && s2.offset == 24 && s1.alloc_id != s2.alloc_id && as_u64(r_tr.expr_summaries.at(fresh_d.get())) == 22);
+    assert(!r_tr.diagnostics.empty() && r_tr.diagnostics[0].kind == Opt::Diagnostic::Kind::DerefUninitOrDropped);
+
+    auto read_bx = make_deref_field("x");
+    auto blk_br_tr = make_block(S({
+        B(BuiltinKind::Branch, {
+            DynCond(),
+            P(S({make_bind("t", make_raw1(0)), B(BuiltinKind::Drop, {make_this_field("t")}), make_bind("x", make_raw8(10))})),
+            P(make_bind("x", make_raw8(10))),
+        }),
+        make_break(read_bx),
+    }));
+    auto r_btr = Opt::const_propagation(make_deref(blk_br_tr), ao);
+    assert(r_btr.frame_summaries.at(blk_br_tr.get()).is_static_layout && as_u64(r_btr.expr_summaries.at(read_bx.get())) == 10);
+
+    // 9c. #write(unknown_ptr): degrades only if is_mut && Uninit exists; all-Live stays static
+    auto blk_wu = make_block(S({B(BuiltinKind::Bind, {make_symbol_expr("u"), B(BuiltinKind::Allocate, {B(BuiltinKind::Shape, {make_raw8(0)}), make_raw1(1)})}), B(BuiltinKind::Write, {B(BuiltinKind::In), make_raw8(1)}), make_raw1(0)}));
+    assert(!Opt::const_propagation(make_deref(blk_wu), ao).frame_summaries.at(blk_wu.get()).is_static_layout);
+    auto read_m = make_deref_field("m");
+    auto blk_wl = make_block(S({make_bind("m", make_raw8(10), 1), B(BuiltinKind::Write, {B(BuiltinKind::In), make_raw8(1)}), make_break(read_m)}));
+    auto r_wl = Opt::const_propagation(make_deref(blk_wl), ao);
+    assert(r_wl.frame_summaries.at(blk_wl.get()).is_static_layout && !r_wl.expr_summaries.at(read_m.get()).is_const());
+
+    // 9d. Dynamic #allocate / #bind / #drop preserve local tracked-slot folding
+    auto rx = make_deref(B(BuiltinKind::Field, {make_deref_field("ts"), make_symbol_expr("x")})), fy_miss = B(BuiltinKind::Field, {make_deref_field("ts"), make_symbol_expr("y")});
+    auto blk_da = make_block(S({B(BuiltinKind::Allocate, {B(BuiltinKind::In), make_raw1(0)}), make_bind("x", make_raw8(99)), make_bind("ts", B(BuiltinKind::This)), make_bind("y", make_raw8(1)), fy_miss, make_break(rx)}));
+    auto r_da = Opt::const_propagation(make_deref(blk_da), ao);
+    Runtime::PointerLayout miss_p{}; std::memcpy(&miss_p, std::get<Runtime::Value>(r_da.expr_summaries.at(fy_miss.get()).data).ptr, sizeof(miss_p));
+    assert(!r_da.frame_summaries.at(blk_da.get()).is_static_layout && as_u64(r_da.expr_summaries.at(rx.get())) == 99 && miss_p.is_null());
+
+    auto ra_f = make_deref_field("a"), dp_b = make_deref(B(BuiltinKind::AllocateVal, {make_raw8(55), make_raw1(0)}));
+    auto blk_db = make_block(S({make_bind("a", make_raw8(10)), B(BuiltinKind::Bind, {make_deref(B(BuiltinKind::In)), B(BuiltinKind::AllocateVal, {make_raw8(1), make_raw1(0)})}), ra_f, make_break(dp_b)}));
+    auto r_db = Opt::const_propagation(make_deref(blk_db), ao);
+    assert(!r_db.frame_summaries.at(blk_db.get()).is_static_layout && as_u64(r_db.expr_summaries.at(ra_f.get())) == 10 && as_u64(r_db.expr_summaries.at(dp_b.get())) == 55);
+
+    auto ro_d = make_deref_field("old"), dp_d = make_deref(B(BuiltinKind::AllocateVal, {make_raw8(77), make_raw1(0)}));
+    auto blk_dd = make_block(S({make_bind("old", make_raw8(3)), B(BuiltinKind::Drop, {B(BuiltinKind::In)}), ro_d, make_break(dp_d)}));
+    auto r_dd = Opt::const_propagation(make_deref(blk_dd), ao);
+    assert(!r_dd.frame_summaries.at(blk_dd.get()).is_static_layout && !r_dd.expr_summaries.at(ro_d.get()).is_const() && as_u64(r_dd.expr_summaries.at(dp_d.get())) == 77);
+
+    // 9e. #this lazy open_shape snapshot immutability + #branch single-arm #break peak_size + expr_is_pure
+    auto th1 = B(BuiltinKind::This), th2 = B(BuiltinKind::This);
+    auto fb1 = B(BuiltinKind::Field, {make_deref_field("t1"), make_symbol_expr("b")});
+    auto db2 = make_deref(B(BuiltinKind::Field, {make_deref_field("t2"), make_symbol_expr("b")}));
+    auto blk_th = make_block(S({make_bind("a", make_raw8(10)), make_bind("t1", th1), make_bind("b", make_raw8(20)), B(BuiltinKind::Drop, {make_this_field("a")}), make_bind("t2", th2), fb1, make_break(db2)}));
+    auto r_th = Opt::const_propagation(make_deref(blk_th), ao);
+    const auto &sf1 = std::get<Opt::SymbolicFrame>(r_th.expr_summaries.at(th1.get()).data), &sf2 = std::get<Opt::SymbolicFrame>(r_th.expr_summaries.at(th2.get()).data);
+    const auto *os1 = sf1.intern_open_shape(r_th.rt->shapes), *os2 = sf2.intern_open_shape(r_th.rt->shapes);
+    assert(os1 && os2 && os1 != os2 && !os1->fields.find(r_th.rt->symbols.intern("b")) && os2->fields.find(r_th.rt->symbols.intern("b")));
+    Runtime::PointerLayout np{}; std::memcpy(&np, std::get<Runtime::Value>(r_th.expr_summaries.at(fb1.get()).data).ptr, sizeof(np));
+    assert(np.is_null() && as_u64(r_th.expr_summaries.at(db2.get())) == 20 && eval_snap(make_deref(blk_th)).u64() == 20);
+
+    auto lit5 = make_raw8(5), imp_a = B(BuiltinKind::AllocateVal, {make_raw8(1), make_raw1(0)});
+    auto blk_pk = make_block(S({
+        B(BuiltinKind::Branch, {DynCond(), P(S({B(BuiltinKind::AllocateVal, {make_raw8(1), make_raw1(0)}), B(BuiltinKind::AllocateVal, {make_raw8(2), make_raw1(0)}), B(BuiltinKind::AllocateVal, {make_raw8(3), make_raw1(0)}), B(BuiltinKind::AllocateVal, {make_raw8(4), make_raw1(0)}), make_break(lit5)})), P(make_raw1(0))}),
+        imp_a, make_break(make_raw8(9)),
+    }));
+    auto r_pk = Opt::const_propagation(make_deref(blk_pk), ao);
+    assert(r_pk.frame_summaries.at(blk_pk.get()).is_static_layout && r_pk.frame_summaries.at(blk_pk.get()).body_size >= 32 && r_pk.expr_is_pure.at(lit5.get()) && !r_pk.expr_is_pure.at(imp_a.get()));
+}
+
 } // namespace
 
 int main() {
@@ -420,6 +519,7 @@ int main() {
     test_diagnostics_and_trap_policy();
     test_sparse_join_fieldmap_alloc_and_dag();
     test_ancestor_clobber_and_coro_soundness();
+    test_phase1_dynamic_frame_degradation_and_summaries();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;
 }
