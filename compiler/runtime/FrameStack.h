@@ -27,6 +27,8 @@ struct DynamicFrameData {
     uint64_t peak_size = 0;
     uint32_t bound_count = 0;
     bool has_active_child = false;
+    mutable uint64_t cached_open_shape_addr = 0;
+    mutable const ShapeArena* cached_open_shape_arena = nullptr;
 };
 
 struct DynamicFrame : DynamicFrameData {
@@ -39,8 +41,8 @@ struct DynamicFrame : DynamicFrameData {
     ~DynamicFrame() = default;
     DynamicFrame(const DynamicFrame& o) : DynamicFrameData(o) { rebind_views(); }
     DynamicFrame& operator=(const DynamicFrame& o) { if (this != &o) { DynamicFrameData::operator=(o); rebind_views(); } return *this; }
-    DynamicFrame(DynamicFrame&& o) noexcept : DynamicFrameData(std::move(o)) { rebind_views(); o.open_shape.fields = {}; o.bound_count = 0; o.has_active_child = false; }
-    DynamicFrame& operator=(DynamicFrame&& o) noexcept { if (this != &o) { DynamicFrameData::operator=(std::move(o)); rebind_views(); o.open_shape.fields = {}; o.bound_count = 0; o.has_active_child = false; } return *this; }
+    DynamicFrame(DynamicFrame&& o) noexcept : DynamicFrameData(std::move(o)) { rebind_views(); o.open_shape.fields = {}; o.bound_count = 0; o.has_active_child = false; o.invalidate_open_shape_cache(); }
+    DynamicFrame& operator=(DynamicFrame&& o) noexcept { if (this != &o) { DynamicFrameData::operator=(std::move(o)); rebind_views(); o.open_shape.fields = {}; o.bound_count = 0; o.has_active_child = false; o.invalidate_open_shape_cache(); } return *this; }
 
     void rebind_views() noexcept;
     void rebuild_fields();
@@ -64,7 +66,15 @@ struct DynamicFrame : DynamicFrameData {
     void touch(uint64_t offset, uint64_t expected_shape_addr);
     bool drop_direct(uint64_t offset, uint64_t expected_shape_addr);
 
-    uint64_t intern_open_shape(ShapeArena& shapes) const { return shapes.intern_shape(open_shape); }
+    void invalidate_open_shape_cache() const noexcept { cached_open_shape_addr = 0; }
+    uint64_t intern_open_shape(ShapeArena& shapes) const {
+        if (cached_open_shape_addr != 0 && cached_open_shape_arena == &shapes) {
+            return cached_open_shape_addr;
+        }
+        cached_open_shape_addr = shapes.intern_shape(open_shape);
+        cached_open_shape_arena = &shapes;
+        return cached_open_shape_addr;
+    }
     ClosedLayout intern_closed_shape(ShapeArena& shapes) const;
 };
 
