@@ -34,12 +34,15 @@ struct AbstractValue;
 
 struct SymbolicFrame {
     uint32_t frame_id = 0;
+    const Runtime::ShapeLayout* open_shape = nullptr;
+    uint32_t frame_version = 0;
     bool operator==(const SymbolicFrame&) const noexcept = default;
 };
 
 struct SymbolicSlot {
     uint32_t frame_id = 0;
-    uint32_t slot_id = 0;
+    uint64_t offset = 0;
+    uint32_t alloc_id = 0;
     std::vector<uint32_t> field_path;
     const Runtime::ShapeLayout* target_shape = nullptr;
     uint8_t mutability = 0;
@@ -69,7 +72,10 @@ struct AbstractValue {
     static AbstractValue bottom() noexcept { return {Bottom{}}; }
     static AbstractValue top() noexcept { return {Top{}}; }
     static AbstractValue constant(Runtime::Value v) noexcept { return {v}; }
-    static AbstractValue sym_frame(uint32_t fid) noexcept { return {SymbolicFrame{fid}}; }
+    static AbstractValue sym_frame(uint32_t fid, const Runtime::ShapeLayout* open_sh = nullptr,
+                                   uint32_t ver = 0) noexcept {
+        return {SymbolicFrame{fid, open_sh, ver}};
+    }
     static AbstractValue sym_slot(SymbolicSlot s) { return {std::move(s)}; }
     static AbstractValue sym_addr(const Runtime::ShapeLayout* sl = nullptr) noexcept { return {SymbolicAddr{sl}}; }
     static AbstractValue shaped(const Runtime::ShapeLayout* sl,
@@ -82,6 +88,16 @@ struct AbstractValue {
     bool is_const() const noexcept { return std::holds_alternative<Runtime::Value>(data); }
 
     const Runtime::ShapeLayout* shape_layout(const Runtime::ShapeArena& shapes) const noexcept;
+};
+
+struct FrameSummary {
+    const Ast::Expr* block_expr = nullptr;
+    uint32_t frame_id = 0;
+    bool is_static_layout = false;
+    uint64_t body_size = 0;
+    uint64_t body_align = 1;
+    const Runtime::ShapeLayout* closed_shape = nullptr;
+    std::vector<uint64_t> closed_src_offsets;
 };
 
 struct Diagnostic {
@@ -119,6 +135,8 @@ struct ConstPropResult {
     std::shared_ptr<Runtime::RuntimeContext> rt;
     std::shared_ptr<Utility::VirtualStack> const_pool;
     std::unordered_map<const Ast::Expr*, AbstractValue> expr_summaries;
+    std::unordered_map<const Ast::Expr*, FrameSummary> frame_summaries;
+    std::unordered_map<const Ast::Expr*, bool> expr_is_pure;
 };
 
 ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptions& opts = {});
