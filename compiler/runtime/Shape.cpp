@@ -157,39 +157,13 @@ bool ShapeLayoutEq::layout_eq(const ShapeLayout& a, const ShapeLayout& b) noexce
     }
     if (first_diff == n) return true;
 
-    // Order-independent multiset check for the remaining suffix [first_diff, n).
     const uint32_t m = n - first_diff;
-    if (m <= 32) {
-        uint32_t matched_mask = 0;
-        for (uint32_t i = first_diff; i < n; ++i) {
-            bool found = false;
-            for (uint32_t j = first_diff; j < n; ++j) {
-                const uint32_t bit = 1u << (j - first_diff);
-                if (!(matched_mask & bit) && entry_eq(ea[i], eb[j])) {
-                    matched_mask |= bit;
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) return false;
-        }
-        return true;
-    }
-
-    std::vector<const FieldEntry*> sa(m);
-    std::vector<const FieldEntry*> sb(m);
-    for (uint32_t k = 0; k < m; ++k) {
-        sa[k] = &ea[first_diff + k];
-        sb[k] = &eb[first_diff + k];
-    }
-    auto cmp = [](const FieldEntry* x, const FieldEntry* y) noexcept {
-        return entry_key_tuple(*x) < entry_key_tuple(*y);
-    };
+    std::vector<const FieldEntry*> sa(m), sb(m);
+    for (uint32_t k = 0; k < m; ++k) { sa[k] = &ea[first_diff + k]; sb[k] = &eb[first_diff + k]; }
+    auto cmp = [](const FieldEntry* x, const FieldEntry* y) noexcept { return entry_key_tuple(*x) < entry_key_tuple(*y); };
     std::sort(sa.begin(), sa.end(), cmp);
     std::sort(sb.begin(), sb.end(), cmp);
-    for (uint32_t k = 0; k < m; ++k) {
-        if (!entry_eq(*sa[k], *sb[k])) return false;
-    }
+    for (uint32_t k = 0; k < m; ++k) if (!entry_eq(*sa[k], *sb[k])) return false;
     return true;
 }
 

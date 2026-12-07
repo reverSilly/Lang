@@ -46,105 +46,25 @@ void bucket_update_index(DynamicFrame& d, SymbolId sym, uint32_t old_idx, uint32
 // DynamicFrame (shared open-frame shape & slot state machine)
 // ============================================================================
 
-DynamicFrame::DynamicFrame(const DynamicFrame& other)
-    : frame_stack(other.frame_stack),
-      open_shape(other.open_shape),
-      entries(other.entries),
-      buckets(other.buckets),
-      offset_to_idx(other.offset_to_idx),
-      alloc_order(other.alloc_order),
-      peak_size(other.peak_size),
-      bound_count(other.bound_count),
-      has_active_child(other.has_active_child) {
-    rebind_views();
-}
-
-DynamicFrame& DynamicFrame::operator=(const DynamicFrame& other) {
-    if (this == &other) return *this;
-    frame_stack = other.frame_stack;
-    open_shape = other.open_shape;
-    entries = other.entries;
-    buckets = other.buckets;
-    offset_to_idx = other.offset_to_idx;
-    alloc_order = other.alloc_order;
-    peak_size = other.peak_size;
-    bound_count = other.bound_count;
-    has_active_child = other.has_active_child;
-    rebind_views();
-    return *this;
-}
-
-DynamicFrame::DynamicFrame(DynamicFrame&& other) noexcept
-    : frame_stack(other.frame_stack),
-      open_shape(other.open_shape),
-      entries(std::move(other.entries)),
-      buckets(std::move(other.buckets)),
-      offset_to_idx(std::move(other.offset_to_idx)),
-      alloc_order(std::move(other.alloc_order)),
-      peak_size(other.peak_size),
-      bound_count(other.bound_count),
-      has_active_child(other.has_active_child) {
-    rebind_views();
-    other.open_shape.fields = FieldMapInline{};
-    other.bound_count = 0;
-    other.has_active_child = false;
-}
-
-DynamicFrame& DynamicFrame::operator=(DynamicFrame&& other) noexcept {
-    if (this == &other) return *this;
-    frame_stack = other.frame_stack;
-    open_shape = other.open_shape;
-    entries = std::move(other.entries);
-    buckets = std::move(other.buckets);
-    offset_to_idx = std::move(other.offset_to_idx);
-    alloc_order = std::move(other.alloc_order);
-    peak_size = other.peak_size;
-    bound_count = other.bound_count;
-    has_active_child = other.has_active_child;
-    rebind_views();
-    other.open_shape.fields = FieldMapInline{};
-    other.bound_count = 0;
-    other.has_active_child = false;
-    return *this;
-}
-
 void DynamicFrame::rebind_views() noexcept {
-    if (entries.empty()) {
-        open_shape.fields = FieldMapInline{};
-        buckets.clear();
-        return;
-    }
+    if (entries.empty()) { open_shape.fields = FieldMapInline{}; buckets.clear(); return; }
     open_shape.fields.entries_ptr = reinterpret_cast<uint64_t>(entries.data());
     open_shape.fields.count = static_cast<uint32_t>(entries.size());
-    if (!buckets.empty()) {
-        open_shape.fields.buckets_ptr = reinterpret_cast<uint64_t>(buckets.data());
-        open_shape.fields.bucket_mask = static_cast<uint32_t>(buckets.size() - 1);
-    } else {
-        open_shape.fields.buckets_ptr = 0;
-        open_shape.fields.bucket_mask = 0;
-    }
+    open_shape.fields.buckets_ptr = buckets.empty() ? 0 : reinterpret_cast<uint64_t>(buckets.data());
+    open_shape.fields.bucket_mask = buckets.empty() ? 0 : static_cast<uint32_t>(buckets.size() - 1);
 }
 
-void DynamicFrame::rebuild_fields() {
-    open_shape.fields = build_field_map_view(entries, buckets);
-}
+void DynamicFrame::rebuild_fields() { open_shape.fields = build_field_map_view(entries, buckets); }
 
 void DynamicFrame::sync_fields_on_append() {
-    const uint32_t n = static_cast<uint32_t>(entries.size());
     open_shape.fields.entries_ptr = reinterpret_cast<uint64_t>(entries.data());
-    open_shape.fields.count = n;
-    if (n > FieldMapInline::kLinearThreshold && open_shape.fields.buckets_ptr == 0) {
-        rebuild_fields();
-    }
+    open_shape.fields.count = static_cast<uint32_t>(entries.size());
+    if (entries.size() > FieldMapInline::kLinearThreshold && open_shape.fields.buckets_ptr == 0) rebuild_fields();
 }
 
 void DynamicFrame::sync_fields_on_pop_tail() {
-    if (entries.empty()) {
-        open_shape.fields = FieldMapInline{};
-        buckets.clear();
-    } else {
-        open_shape.fields.count = static_cast<uint32_t>(entries.size());
-    }
+    if (entries.empty()) { open_shape.fields = FieldMapInline{}; buckets.clear(); }
+    else open_shape.fields.count = static_cast<uint32_t>(entries.size());
 }
 
 const FieldEntry& DynamicFrame::append_slot(
@@ -211,35 +131,22 @@ bool DynamicFrame::bind(SymbolId sym, uint64_t offset, uint64_t expected_shape_a
 
 FieldEntry* DynamicFrame::find_direct_slot(uint64_t offset) noexcept {
     auto it = offset_to_idx.find(offset);
-    return (it == offset_to_idx.end()) ? nullptr : &entries[it->second];
+    return it == offset_to_idx.end() ? nullptr : &entries[it->second];
 }
-
 const FieldEntry* DynamicFrame::find_direct_slot(uint64_t offset) const noexcept {
     auto it = offset_to_idx.find(offset);
-    return (it == offset_to_idx.end()) ? nullptr : &entries[it->second];
+    return it == offset_to_idx.end() ? nullptr : &entries[it->second];
 }
-
 void DynamicFrame::mark_slot_live(uint64_t offset) noexcept {
-    auto it = offset_to_idx.find(offset);
-    if (it != offset_to_idx.end() && entries[it->second].slot_state() != SlotState::Live) {
-        entries[it->second].state = static_cast<uint8_t>(SlotState::Live);
-    }
+    if (FieldEntry* fe = find_direct_slot(offset)) fe->state = static_cast<uint8_t>(SlotState::Live);
 }
-
 void DynamicFrame::touch(uint64_t offset, uint64_t expected_shape_addr) {
-    auto it = offset_to_idx.find(offset);
-    if (it == offset_to_idx.end()) {
+    FieldEntry* fe = find_direct_slot(offset);
+    if (!fe || fe->sub_shape_addr() != expected_shape_addr)
         throw std::runtime_error("#touch: target is not a direct child slot of #this");
-    }
-    FieldEntry& fe = entries[it->second];
-    if (fe.sub_shape_addr() != expected_shape_addr) {
-        throw std::runtime_error("#touch: target is not a direct child slot of #this");
-    }
-    if (fe.slot_state() == SlotState::Uninitialized) {
-        fe.state = static_cast<uint8_t>(SlotState::Live);
-        return;
-    }
-    throw std::runtime_error("#touch: target slot is already Live");
+    if (fe->slot_state() != SlotState::Uninitialized)
+        throw std::runtime_error("#touch: target slot is already Live");
+    fe->state = static_cast<uint8_t>(SlotState::Live);
 }
 
 bool DynamicFrame::drop_direct(uint64_t offset, uint64_t expected_shape_addr, uint8_t* base_ptr) {

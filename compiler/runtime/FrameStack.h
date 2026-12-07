@@ -19,12 +19,7 @@ namespace reverSilly::Lang::Runtime {
 // Open frame shape & slot state machine shared between runtime DynamicFrame (with VirtualStack)
 // and compile-time abstract interpretation (stackless mode, frame_stack == nullptr).
 // Embeds ShapeLayout by value; Rule-of-5 copy/move keeps open_shape.fields views valid.
-struct DynamicFrame {
-    struct ClosedLayout {
-        const ShapeLayout* shape = nullptr;
-        std::vector<uint64_t> src_offsets;
-    };
-
+struct DynamicFrameData {
     Utility::VirtualStack* frame_stack = nullptr;
     ShapeLayout open_shape{};
     std::vector<FieldEntry> entries;
@@ -34,13 +29,20 @@ struct DynamicFrame {
     uint64_t peak_size = 0;
     uint32_t bound_count = 0;
     bool has_active_child = false;
+};
+
+struct DynamicFrame : DynamicFrameData {
+    struct ClosedLayout {
+        const ShapeLayout* shape = nullptr;
+        std::vector<uint64_t> src_offsets;
+    };
 
     DynamicFrame() = default;
     ~DynamicFrame() = default;
-    DynamicFrame(const DynamicFrame& other);
-    DynamicFrame& operator=(const DynamicFrame& other);
-    DynamicFrame(DynamicFrame&& other) noexcept;
-    DynamicFrame& operator=(DynamicFrame&& other) noexcept;
+    DynamicFrame(const DynamicFrame& o) : DynamicFrameData(o) { rebind_views(); }
+    DynamicFrame& operator=(const DynamicFrame& o) { if (this != &o) { DynamicFrameData::operator=(o); rebind_views(); } return *this; }
+    DynamicFrame(DynamicFrame&& o) noexcept : DynamicFrameData(std::move(o)) { rebind_views(); o.open_shape.fields = {}; o.bound_count = 0; o.has_active_child = false; }
+    DynamicFrame& operator=(DynamicFrame&& o) noexcept { if (this != &o) { DynamicFrameData::operator=(std::move(o)); rebind_views(); o.open_shape.fields = {}; o.bound_count = 0; o.has_active_child = false; } return *this; }
 
     void rebind_views() noexcept;
     void rebuild_fields();
