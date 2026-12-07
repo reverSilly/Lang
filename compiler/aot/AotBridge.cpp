@@ -264,7 +264,7 @@ Value lang_rt_bytes_concat(LangRtCtx* ctx, Value lhs_val, Value rhs_val) {
 
 Value lang_rt_this(LangRtCtx* ctx) {
     FrameDesc* frame = ctx->rt.current_frame();
-    return ctx->rt.make_pointer(frame ? frame->frame_pointer() : PointerLayout{});
+    return ctx->rt.make_pointer(frame ? frame->frame_pointer(ctx->rt.shapes) : PointerLayout{});
 }
 
 Value lang_rt_caller(LangRtCtx* ctx) {
@@ -362,7 +362,7 @@ Value lang_rt_destroy(LangRtCtx* ctx, Value handle_val) {
 Value lang_rt_coro_root_frame(LangRtCtx* ctx, Value handle_val) {
     const uint64_t h = unbox<uint64_t>(ctx, handle_val, ctx->rt.shapes.handle_shape, "#coro_root_frame: argument must be a Handle");
     Coroutine* target = ctx->rt.coroutines.resolve(h);
-    return ctx->rt.make_pointer(target ? target->root_frame_pointer() : PointerLayout{});
+    return ctx->rt.make_pointer(target ? target->root_frame_pointer(ctx->rt.shapes) : PointerLayout{});
 }
 
 } // extern "C"

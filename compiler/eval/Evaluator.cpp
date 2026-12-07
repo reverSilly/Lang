@@ -198,7 +198,7 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
 
     switch (b.kind) {
         case K::This:
-            co_return EvalOutcome{rt.make_pointer(frame ? frame->frame_pointer() : Runtime::PointerLayout{}), false};
+            co_return EvalOutcome{rt.make_pointer(frame ? frame->frame_pointer(rt.shapes) : Runtime::PointerLayout{}), false};
         case K::Caller:
             co_return EvalOutcome{rt.make_handle(rt.active_coro->caller_handle), false};
         case K::In:
@@ -272,7 +272,7 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
             if (!target) {
                 co_return EvalOutcome{rt.make_pointer(Runtime::PointerLayout{}), false};
             }
-            co_return EvalOutcome{rt.make_pointer(target->root_frame_pointer()), false};
+            co_return EvalOutcome{rt.make_pointer(target->root_frame_pointer(rt.shapes)), false};
         }
 
         case K::Allocate: {

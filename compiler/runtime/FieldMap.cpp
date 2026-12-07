@@ -25,7 +25,7 @@ const FieldEntry& FieldMapInline::at(uint32_t idx) const {
     return entries_begin()[idx];
 }
 
-FieldMapInline build_field_map_view(const std::vector<FieldEntry>& entries, std::vector<uint32_t>& buckets_buf) {
+FieldMapInline build_field_map_view(std::span<const FieldEntry> entries, std::vector<uint32_t>& buckets_buf) {
     FieldMapInline out{};
     buckets_buf.clear();
     if (entries.empty()) return out;
@@ -43,7 +43,7 @@ FieldMapInline build_field_map_view(const std::vector<FieldEntry>& entries, std:
     return out;
 }
 
-FieldMapInline FieldMapArena::build(const std::vector<FieldEntry>& entries) {
+FieldMapInline FieldMapArena::build(std::span<const FieldEntry> entries) {
     if (entries.empty()) return FieldMapInline{};
     const uint32_t n = static_cast<uint32_t>(entries.size());
     Storage st;
