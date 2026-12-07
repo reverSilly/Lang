@@ -128,12 +128,6 @@ static void make_shape_ptr_checked(
     *static_cast<PointerLayout*>(out_ptr) = PointerLayout{shape_addr, shape_meta_addr, 0};
 }
 
-void lang_bc_field_map_ptr_shape(const void* ptr, uint64_t shape_meta_addr, void* out_ptr) {
-    make_shape_ptr_checked(
-        static_cast<const PointerLayout*>(ptr)->shape_ptr,
-        shape_meta_addr, out_ptr, "field_map.ptr_shape: null shape_ptr");
-}
-
 uint8_t lang_bc_bytes_at(const uint8_t* data, uint64_t len, uint64_t idx) {
     if (idx >= len) {
         pure_out_of_range("intrinsics.bytes_at: out of range");

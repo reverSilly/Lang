@@ -202,7 +202,6 @@ constexpr IntrinsicSignature runtime_intrinsic_signature(RuntimeIntrinsicKind op
         case K::FieldMapGet:       return {"field_map.get", {slot("map", &lang_builtin_shape_field_map), slot("sym", &lang_builtin_shape_symbol)}, 2, &lang_builtin_shape_pointer, false};
         case K::FieldMapAt:        return {"field_map.at", {slot("map", &lang_builtin_shape_field_map), slot("index", &lang_builtin_shape_raw8)}, 2, &lang_builtin_shape_field_entry, true};
         case K::FieldMapInsert:    return {"field_map.insert", {slot("map", &lang_builtin_shape_field_map), slot("sym", &lang_builtin_shape_symbol), slot("ptr", &lang_builtin_shape_pointer)}, 3, &lang_builtin_shape_field_map, false};
-        case K::FieldMapPtrShape:  return {"field_map.ptr_shape", {slot("ptr", &lang_builtin_shape_pointer)}, 1, &lang_builtin_shape_pointer, false};
         case K::InternShape:       return {"shapes.intern_shape", {slot("shape", &lang_builtin_shape_meta)}, 1, &lang_builtin_shape_pointer, false};
         case K::SymbolByteLen:     return {"symbols.byte_len", {slot("sym", &lang_builtin_shape_symbol)}, 1, &lang_builtin_shape_raw8, false};
         case K::SymbolByteAt:      return {"symbols.byte_at", {slot("sym", &lang_builtin_shape_symbol), slot("index", &lang_builtin_shape_raw8)}, 2, &lang_builtin_shape_raw1, true};

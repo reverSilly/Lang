@@ -300,12 +300,6 @@ Value eval_intrinsic(RuntimeContext& rt, const IntrinsicSpec& spec) {
                         rt.as<FieldMapInline>(in[0]), rt.as<SymbolId>(in[1]), rt.as<PointerLayout>(in[2]));
                     return rt.push(rt.shapes.field_map_shape, next);
                 }
-                case K::FieldMapPtrShape: {
-                    auto ptr = rt.as<PointerLayout>(in[0]);
-                    PointerLayout out{};
-                    lang_bc_field_map_ptr_shape(&ptr, rt.shapes.shape_meta, &out);
-                    return rt.make_pointer(out);
-                }
                 case K::InternShape:
                     return rt.make_pointer(rt.intern_shape(rt.as<ShapeLayout>(in[0])));
                 case K::SymbolByteLen:
