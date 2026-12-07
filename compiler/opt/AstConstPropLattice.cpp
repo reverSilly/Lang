@@ -40,6 +40,8 @@ Value slice_field(Value base, const FieldEntry& fe) noexcept {
                                     : Value{fe.sub_shape_addr(), base.ptr + fe.offset()};
 }
 
+} // namespace
+
 AbstractValue field_at_idx(const AbstractValue& av, ShapeArena& shapes, const ShapeLayout* sl, uint32_t idx) {
     if (!sl || idx >= sl->fields.count) return AbstractValue::top();
     const FieldEntry& fe = sl->fields.entries_begin()[idx];
@@ -75,6 +77,8 @@ AbstractValue field_at_idx(const AbstractValue& av, ShapeArena& shapes, const Sh
                                    : AbstractValue::shaped(sub);
 }
 
+namespace {
+
 void set_sparse_field(std::vector<std::pair<uint32_t, AbstractValue>>& known,
                       uint32_t idx, AbstractValue val) {
     auto it = std::lower_bound(known.begin(), known.end(), idx,
@@ -94,6 +98,7 @@ void merge_non_fallthrough_meta(FrameStack& dst, const FrameStack& other) {
         const FrameEnv& o = other.frames[fi];
         d.dyn.peak_size = std::max(d.dyn.peak_size, o.dyn.peak_size);
         d.dyn.open_shape.align = std::max(d.dyn.open_shape.align, o.dyn.open_shape.align);
+        d.dyn.invalidate_open_shape_cache();
         d.has_untracked_layout |= o.has_untracked_layout;
         d.has_untracked_binds |= o.has_untracked_binds;
     }
@@ -233,7 +238,13 @@ AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
     }
     if (const auto* pa = std::get_if<SymbolicSlot>(&a.data)) {
         const auto* pb = std::get_if<SymbolicSlot>(&b.data);
-        return (pb && *pa == *pb) ? a : AbstractValue::shaped(sl);
+        if (pb && pa->frame_id == pb->frame_id && pa->offset == pb->offset &&
+            pa->field_path == pb->field_path && pa->target_shape == pb->target_shape &&
+            pa->mutability == pb->mutability) {
+            if (pa->alloc_id == pb->alloc_id) return a;
+            return AbstractValue::sym_slot({pa->frame_id, pa->offset, 0, pa->field_path, pa->target_shape, pa->mutability});
+        }
+        return AbstractValue::shaped(sl);
     }
     if (const auto* aa = std::get_if<SymbolicAddr>(&a.data)) {
         if (const auto* ab = std::get_if<SymbolicAddr>(&b.data)) {
@@ -303,6 +314,7 @@ uint64_t FrameEnv::alloc_slot(uint64_t shape_addr, SlotState state, bool is_mut,
 void FrameEnv::alloc_unknown_placeholder() {
     has_untracked_layout = true;
     dyn.open_shape.size += 1;
+    dyn.invalidate_open_shape_cache();
     dyn.peak_size = std::max(dyn.peak_size, dyn.open_shape.size);
 }
 
@@ -311,6 +323,7 @@ bool FrameEnv::drop_slot(uint64_t offset, uint64_t expected_shape_addr) {
     if (!dyn.drop_direct(offset, expected_shape_addr)) return false;
     if (has_untracked_layout && dyn.open_shape.size < saved_size) {
         dyn.open_shape.size = saved_size;
+        dyn.invalidate_open_shape_cache();
     }
     slot_vals.erase(offset);
     return true;
@@ -321,6 +334,7 @@ void FrameEnv::clobber_all() {
     const uint64_t sz = dyn.open_shape.size, pk = dyn.peak_size, al = dyn.open_shape.align;
     dyn = DynamicFrame{};
     dyn.open_shape.size = sz; dyn.peak_size = pk; dyn.open_shape.align = al;
+    dyn.invalidate_open_shape_cache();
     slot_vals.clear();
 }
 
@@ -411,6 +425,7 @@ AbstractValue merge_branch_stacks(ShapeArena& shapes, const ConstPropOptions& op
         out.dyn.open_shape.size = std::max(tf.dyn.open_shape.size, ef.dyn.open_shape.size);
         out.dyn.peak_size = std::max(tf.dyn.peak_size, ef.dyn.peak_size);
         out.dyn.open_shape.align = std::max(tf.dyn.open_shape.align, ef.dyn.open_shape.align);
+        out.dyn.invalidate_open_shape_cache();
         out.break_acc = (fi + 1 == n) ? merged_brk : join_values(shapes, opts, tf.break_acc, ef.break_acc);
 
         for (const FieldEntry& tfe : tf.dyn.entries) {
@@ -423,7 +438,8 @@ AbstractValue merge_branch_stacks(ShapeArena& shapes, const ConstPropOptions& op
                 out.slot_vals[off] = {std::min(ts->second.alloc_id, es->second.alloc_id),
                                       join_values(shapes, opts, ts->second.value, es->second.value)};
             } else {
-                out.has_untracked_layout = out.has_untracked_binds = true;
+                out.has_untracked_layout = true;
+                if (tfe.sym != 0 || (efe && efe->sym != 0)) out.has_untracked_binds = true;
                 out.drop_slot(off, tfe.sub_shape_addr());
                 if (ts != tf.slot_vals.end() && ts->second.alloc_id >= pre_alloc_id)
                     bad_new_slots.insert((uint64_t(out.frame_id) << 32) | ts->second.alloc_id);
@@ -431,7 +447,8 @@ AbstractValue merge_branch_stacks(ShapeArena& shapes, const ConstPropOptions& op
         }
         for (const FieldEntry& efe : ef.dyn.entries) {
             if (tf.dyn.find_direct_slot(efe.offset())) continue;
-            out.has_untracked_layout = out.has_untracked_binds = true;
+            out.has_untracked_layout = true;
+            if (efe.sym != 0) out.has_untracked_binds = true;
             if (auto es = ef.slot_vals.find(efe.offset()); es != ef.slot_vals.end() && es->second.alloc_id >= pre_alloc_id)
                 bad_new_slots.insert((uint64_t(out.frame_id) << 32) | es->second.alloc_id);
         }
@@ -523,6 +540,7 @@ void join_loop_stacks(ShapeArena& shapes, const ConstPropOptions& opts,
         df.dyn.open_shape.size = std::max(df.dyn.open_shape.size, bf.dyn.open_shape.size);
         df.dyn.peak_size = std::max(df.dyn.peak_size, bf.dyn.peak_size);
         df.dyn.open_shape.align = std::max(df.dyn.open_shape.align, bf.dyn.open_shape.align);
+        df.dyn.invalidate_open_shape_cache();
         df.break_acc = join_values(shapes, opts, df.break_acc, bf.break_acc);
 
         std::vector<std::pair<uint64_t, uint64_t>> to_drop;
@@ -542,7 +560,8 @@ void join_loop_stacks(ShapeArena& shapes, const ConstPropOptions& opts,
                 ds->second.alloc_id = std::min(ds->second.alloc_id, bs->second.alloc_id);
                 ds->second.value = std::move(joined);
             } else {
-                df.has_untracked_layout = df.has_untracked_binds = true;
+                df.has_untracked_layout = true;
+                if (dfe.sym != 0 || (bfe && bfe->sym != 0)) df.has_untracked_binds = true;
                 to_drop.emplace_back(off, dfe.sub_shape_addr());
             }
         }
@@ -551,7 +570,8 @@ void join_loop_stacks(ShapeArena& shapes, const ConstPropOptions& opts,
         }
         for (const FieldEntry& bfe : bf.dyn.entries) {
             if (!df.dyn.find_direct_slot(bfe.offset())) {
-                df.has_untracked_layout = df.has_untracked_binds = true;
+                df.has_untracked_layout = true;
+                if (bfe.sym != 0) df.has_untracked_binds = true;
             }
         }
     }

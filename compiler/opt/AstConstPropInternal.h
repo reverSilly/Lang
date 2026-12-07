@@ -41,6 +41,8 @@ std::optional<T> read_const(const AbstractValue& av, uint64_t expected_shape) no
 
 AbstractValue persist_val(const Runtime::RuntimeContext& rt, Utility::VirtualStack& pool, Runtime::Value v);
 bool is_host_ptr_field(const Runtime::ShapeArena& shapes, uint64_t parent_shape, uint64_t offset) noexcept;
+AbstractValue field_at_idx(const AbstractValue& av, Runtime::ShapeArena& shapes,
+                           const Runtime::ShapeLayout* sl, uint32_t idx);
 AbstractValue read_field_at(const AbstractValue& root, Runtime::ShapeArena& shapes,
                             const std::vector<uint32_t>& path);
 AbstractValue write_field_at(Utility::VirtualStack& pool, const ConstPropOptions& opts,
