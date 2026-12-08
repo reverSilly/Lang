@@ -353,7 +353,7 @@ raw_h := ^(
     a_th  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := this ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
     w_r   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := rhs ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
     w_d   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := dst ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
-    blk_p := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).v_op ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_r ; \3 := $#deref(#field(#this, __parent)).rhs ; \4 := $#deref(#field(#this, __parent)).n_F ; \5 := $#deref(#field(#this, __parent)).w_d ; \6 := $#deref(#field(#this, __parent)).lhs ; \7 := $#field(#field(#this, __parent)).n_F ; \8 := $#deref(#field(#this, __parent)).w_par ; \9 := $#deref(#field(#this, __parent)).a_th ; \10 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
+    blk_p := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).v_op ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_r ; \3 := $#deref(#field(#this, __parent)).rhs ; \4 := $#deref(#field(#this, __parent)).n_F ; \5 := $#deref(#field(#this, __parent)).w_d ; \6 := $#deref(#field(#this, __parent)).lhs ; \7 := $#deref(#field(#this, __parent)).n_F ; \8 := $#deref(#field(#this, __parent)).w_par ; \9 := $#deref(#field(#this, __parent)).a_th ; \10 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $#field(#this, F), __parent, #this, $#field(#this, F)) ;
     kind := move ; \0 := $#field(#this, blk_p) ;
     #evaluate($#field(#this, caps).ast.builtin)
 ) ;
@@ -390,7 +390,7 @@ raw_h := ^(
         $#field(#this, acc)
     )
 ) ;
-h_raii_coro := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
+h_raii_coro := #evaluate($.wrap_raii_p) ; #drop(.raw_h) ;
 coro_tail1 := #block(^( fe := $#deref(#field(#this, __parent)).fe ; body := $#deref(#field(#this, __parent)).coro_body ; min := $#deref(#field(#this, __parent)).ONE ; max := $#deref(#field(#this, __parent)).MAX ; #break(#evaluate($#deref(#field(#this, __parent)).c_syn.repeat)) ), $.F, __parent, #this, $.F) ;
 e_coro_app := #block(^( fe := $#deref(#field(#this, __parent)).fe ; \0 := $#deref(#field(#this, __parent)).ref_deref_p ; \1 := $#deref(#field(#this, __parent)).coro_tail1 ; #break(#evaluate($#deref(#field(#this, __parent)).c_syn.seq)) ), $.F, __parent, #this, $.F) ;
 #block(^( fe := $#deref(#field(#this, __parent)).fe ; name := CoroApp ; expr := $#deref(#field(#this, __parent)).e_coro_app ; hidden := $#deref(#field(#this, __parent)).F ; handler := $#deref(#field(#this, __parent)).h_raii_coro ; #evaluate($#deref(#field(#this, __parent)).c_syn.set_rule)  ; #drop(#field(#this, __parent))), $.F, __parent, #this, $.F) ;
