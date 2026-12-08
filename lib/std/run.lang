@@ -1,46 +1,17 @@
-! lib/std/run.lang — Layer 1 Target Program Runner (with `libc` & `mem`)       !
+! ============================================================================ !
+! lib/std/run.lang — Layer 1 Target Program Runner (with `libc`, `mem`, `cli`) !
 !                                                                              !
 ! Usage: lang lib/std/start.lang lib/std/run.lang <program.lang>               !
-!   1. Stages `lib/std/libc.lang` & `lib/std/mem.lang` at compile time         !
-!   2. Reads & parses <program.lang> from `args.1`                             !
-!   3. Lifts `libc` and `mem` into target Ast and runs via interpreter         !
+!   1. Loads `lib/std/stage_target.lang` to stage `libc`/`mem`/`cli` + parse   !
+!      <program.lang> from `cli.at(1)` into target Core AST (`ast`)            !
+!   2. Executes `ast` in an isolated target RuntimeContext + Evaluator         !
 ! ============================================================================ !
 
-! 1. Stage lib/std/libc.lang at compile time -> pure stageable `libc` value !
-path := "lib/std/libc.lang" ;
+path := "lib/std/stage_target.lang" ;
 src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
 ast  := #evaluate($.c_syn.parse) ; #drop(.src) ;
-libc_p := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
-libc := #block($.libc_p, $.F, __parent, #this, $.F) ;
+p_stage := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+#evaluate($.p_stage) ; #drop(.p_stage) ;
 
-! 2. Reuse pre-staged pure `raii_mem` (staged by layer1/raii.lang before RAII hooks) !
-mem := #deref(.raii_mem) ;
-
-! 3. Read & parse target program from CLI `cli.at(1)` !
-_i1 := 1 ; index := $._i1.__raw ; path := #evaluate($.caps.cli.at) ; #drop(.index) ; #drop(._i1) ;
-src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
-user_ast := #evaluate($.c_syn.parse) ; #drop(.src) ;
-
-! 4. Lift `libc` and `mem` into target Ast !
-ev := ^( #break(#evaluate($.f)) ) ;
-a_false      := #block($.ev, $.F, f, $.c_ast.value,   $.F, arena, $.arena, $.F, val, $.F, $.F) ;
-a_w_libc     := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym, libc, $.F) ;
-a_v_libc     := #block($.ev, $.F, f, $.c_ast.value,   $.F, arena, $.arena, $.F, val, #deref(.libc), $.F) ;
-a_alloc_libc := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, allocate_val, $.F, \0, $.a_v_libc, $.F, \1, $.a_false, $.F) ;
-a_bind_libc  := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind,         $.F, \0, $.a_w_libc, $.F, \1, $.a_alloc_libc, $.F) ;
-
-a_w_mem      := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym, mem, $.F) ;
-a_v_mem      := #block($.ev, $.F, f, $.c_ast.value,   $.F, arena, $.arena, $.F, val, #deref(.mem), $.F) ;
-a_alloc_mem  := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, allocate_val, $.F, \0, $.a_v_mem, $.F, \1, $.a_false, $.F) ;
-a_bind_mem   := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind,         $.F, \0, $.a_w_mem, $.F, \1, $.a_alloc_mem, $.F) ;
-
-a_w_cli      := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym, cli, $.F) ;
-a_v_cli      := #block($.ev, $.F, f, $.c_ast.value,   $.F, arena, $.arena, $.F, val, $.caps.cli, $.F) ;
-a_alloc_cli  := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, allocate_val, $.F, \0, $.a_v_cli, $.F, \1, $.a_false, $.F) ;
-a_bind_cli   := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind,         $.F, \0, $.a_w_cli, $.F, \1, $.a_alloc_cli, $.F) ;
-
-ast := #block($.ev, $.F, f, $.c_ast.seq, $.F, arena, $.arena, $.F, \0, $.a_bind_libc, $.F, \1, $.a_bind_mem, $.F, \2, $.a_bind_cli, $.F, \3, $.user_ast, $.F) ;
-
-! 5. Execute in isolated target RuntimeContext + Evaluator !
 run_res := #evaluate($.caps.backends.interpreter.run) ; #drop(.ast) ;
 $.run_res

@@ -1,51 +1,21 @@
 ! ============================================================================ !
-! lib/std/build_llvm.lang — Layer 1 LLVM AOT Object Builder (`libc` & `mem`)   !
+! lib/std/build_llvm.lang — Layer 1 LLVM AOT Object Builder                    !
 !                                                                              !
 ! Usage: lang lib/std/start.lang lib/std/build_llvm.lang <program.lang> <out.o>!
-!   1. Stages `lib/std/libc.lang` & reuses pre-staged `raii_mem`               !
-!   2. Reads & parses <program.lang> from `args.1`                             !
-!   3. Lifts `libc` and `mem` into target Ast                                  !
-!   4. Runs Core AST opt loop (`inline_small_protos` <-> `const_propagation`)  !
-!   5. Emits relocatable `.o` Artifact via `capabilities.backends.llvm.emit`   !
-!   6. Writes `.o` bytes to `args.2`                                           !
+!   1. Loads `lib/std/stage_target.lang` to stage `libc`/`mem`/`cli` + parse   !
+!      <program.lang> from `cli.at(1)` into target Core AST (`ast`)            !
+!   2. Runs Core AST opt loop (`inline_small_protos` <-> `const_propagation`)  !
+!   3. Emits relocatable `.o` Artifact via `capabilities.backends.llvm.emit`   !
+!   4. Writes `.o` bytes to `cli.at(2)`                                        !
 ! ============================================================================ !
 
-! 1. Stage lib/std/libc.lang at compile time -> pure stageable `libc` value !
-path := "lib/std/libc.lang" ;
+path := "lib/std/stage_target.lang" ;
 src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
 ast  := #evaluate($.c_syn.parse) ; #drop(.src) ;
-libc_p := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
-libc := #block($.libc_p, $.F, __parent, #this, $.F) ;
+p_stage := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+#evaluate($.p_stage) ; #drop(.p_stage) ;
 
-! 2. Reuse pre-staged pure `raii_mem` (staged by layer1/raii.lang before RAII hooks) !
-mem := #deref(.raii_mem) ;
-
-! 3. Read & parse target program from CLI `cli.at(1)` !
-_i1 := 1 ; index := $._i1.__raw ; path := #evaluate($.caps.cli.at) ; #drop(.index) ; #drop(._i1) ;
-src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
-user_ast := #evaluate($.c_syn.parse) ; #drop(.src) ;
-
-! 4. Lift `libc` and `mem` into target Ast !
-ev := ^( #break(#evaluate($.f)) ) ;
-a_false      := #block($.ev, $.F, f, $.c_ast.value,   $.F, arena, $.arena, $.F, val, $.F, $.F) ;
-a_w_libc     := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym, libc, $.F) ;
-a_v_libc     := #block($.ev, $.F, f, $.c_ast.value,   $.F, arena, $.arena, $.F, val, #deref(.libc), $.F) ;
-a_alloc_libc := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, allocate_val, $.F, \0, $.a_v_libc, $.F, \1, $.a_false, $.F) ;
-a_bind_libc  := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind,         $.F, \0, $.a_w_libc, $.F, \1, $.a_alloc_libc, $.F) ;
-
-a_w_mem      := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym, mem, $.F) ;
-a_v_mem      := #block($.ev, $.F, f, $.c_ast.value,   $.F, arena, $.arena, $.F, val, #deref(.mem), $.F) ;
-a_alloc_mem  := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, allocate_val, $.F, \0, $.a_v_mem, $.F, \1, $.a_false, $.F) ;
-a_bind_mem   := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind,         $.F, \0, $.a_w_mem, $.F, \1, $.a_alloc_mem, $.F) ;
-
-a_w_cli      := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym, cli, $.F) ;
-a_v_cli      := #block($.ev, $.F, f, $.c_ast.value,   $.F, arena, $.arena, $.F, val, $.caps.cli, $.F) ;
-a_alloc_cli  := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, allocate_val, $.F, \0, $.a_v_cli, $.F, \1, $.a_false, $.F) ;
-a_bind_cli   := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind,         $.F, \0, $.a_w_cli, $.F, \1, $.a_alloc_cli, $.F) ;
-
-ast := #block($.ev, $.F, f, $.c_ast.seq, $.F, arena, $.arena, $.F, \0, $.a_bind_libc, $.F, \1, $.a_bind_mem, $.F, \2, $.a_bind_cli, $.F, \3, $.user_ast, $.F) ;
-
-! 5. Run Core AST optimization convergence loop (inline_small_protos <-> const_propagation) !
+! Run Core AST optimization convergence loop (inline_small_protos <-> const_propagation) !
 c_opt     := $.caps.opt ;
 opt_T     := $.caps.constants.\true ;
 opt_ast   := #allocate_val($.ast, $.opt_T) ;
@@ -63,14 +33,14 @@ opt_more  := #allocate_val(true, $.opt_T) ;
 ast := $.opt_ast ;
 #drop(.opt_ast) ; #drop(.opt_round) ; #drop(.opt_more) ; #drop(.opt_T) ; #drop(.c_opt) ;
 
-! 6. Emit relocatable object file Artifact from LLVM backend !
+! Emit relocatable object file Artifact from LLVM backend !
 options := $#block(^( #this ), $.F, kind, object, $.F, opt_level, O2, $.F) ;
 art := #evaluate($.caps.backends.llvm.emit) ;
 #drop(.options) ;
 #drop(.ast) ;
 
-! 7. Write `.o` bytes to `cli.at(2)` !
-_i2 := 2 ; index := $._i2.__raw ; path := #evaluate($.caps.cli.at) ; #drop(.index) ; #drop(._i2) ;
+! Write `.o` bytes to `cli.at(2)` !
+path  := $#block($.cli_at, $.F, fn, $.caps.cli.at, $.F, i, 2, $.F) ;
 bytes := $.art.bytes ;
 #evaluate($.c_io.write_file) ;
 #drop(.bytes) ;

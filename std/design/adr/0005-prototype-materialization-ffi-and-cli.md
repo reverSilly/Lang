@@ -1,6 +1,6 @@
 # ADR-0005: 描述层与物化层分离、FFI 物化语义收口及 CLI 参数内建化
 
-- **状态**：Proposed
+- **状态**：Accepted（Step 1–3 已落地；Step 4 追踪于 Issue #97）
 - **日期**：2026-12-08
 - **关联文档**：`std/design/CORE_SPEC.md`、`std/design/STATIC_ANALYSIS.md`、`std/design/adr/0001-phase2-llvm-aot.md`、`std/design/adr/0003-static-shape-rodata-and-embedded-bc.md`
 
