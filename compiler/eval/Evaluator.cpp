@@ -23,6 +23,10 @@ Runtime::Value Evaluator::run_entry_sync(CoroEntry&& entry) {
     return std::move(entry.handle.promise().result);
 }
 
+void Evaluator::preload_ffi_externs(const Ast::ExprPtr& expr) {
+    Runtime::preload_ffi_externs(rt, expr, preloaded_ffi_protos_);
+}
+
 Runtime::Value Evaluator::run(const Ast::ExprPtr& expr) {
     return run_entry_sync(run_main_entry(expr));
 }
@@ -152,7 +156,8 @@ EvalTask Evaluator::eval_expr(const Ast::ExprPtr& expr) {
         throw std::runtime_error("Evaluator::eval_expr: null AST expression");
     }
     if (const auto* v = std::get_if<Ast::ValueExpr>(&expr->node)) {
-        co_return EvalOutcome{Runtime::intern_ast_value(rt, v->value), false};
+        const auto* ffi_map = preloaded_ffi_protos_.empty() ? nullptr : &preloaded_ffi_protos_;
+        co_return EvalOutcome{Runtime::intern_ast_value(rt, v->value, ffi_map), false};
     }
     if (const auto* s = std::get_if<Ast::SequenceExpr>(&expr->node)) {
         if (s->items.empty()) {

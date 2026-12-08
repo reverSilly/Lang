@@ -360,6 +360,7 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
             }
             Runtime::RuntimeContext target_rt(static_cast<size_t>(frame_bytes), static_cast<size_t>(scratch_bytes));
             Eval::Evaluator target_ev(target_rt);
+            target_ev.preload_ffi_externs(expr);
             Runtime::Value target_res = target_ev.run(expr);
             Runtime::Value lifted = Runtime::intern_ast_value(r, Runtime::reify_ast_value(target_rt, target_res));
 

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <unordered_set>
 #include <stdexcept>
 #include <string>
 #include <variant>
@@ -205,7 +206,73 @@ Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val) {
     return Ast::AstValue{std::move(st)};
 }
 
-Value intern_ast_value(RuntimeContext& rt, const Ast::AstValue& av) {
+namespace {
+
+void preload_ffi_in_expr(
+    RuntimeContext& rt,
+    const Ast::Expr* expr,
+    std::unordered_set<const Ast::Expr*>& seen_exprs,
+    FfiExternPreloadMap& out);
+
+void preload_ffi_in_value(
+    RuntimeContext& rt,
+    const Ast::AstValue& av,
+    std::unordered_set<const Ast::Expr*>& seen_exprs,
+    FfiExternPreloadMap& out) {
+    if (const auto* fv = std::get_if<Ast::FfiExternVal>(&av.data)) {
+        if (out.contains(fv)) return;
+        FfiBinding b{
+            fv->lib_name,
+            fv->symbol_name,
+            intern_ast_shape(rt, fv->args),
+            intern_ast_shape(rt, fv->ret),
+            rt.symbols.intern(fv->cc),
+        };
+        NativeFn fn = rt.ffi_cache.materialize_extern(rt, b);
+        std::string label = b.lib_name.empty()
+            ? ("ffi:" + b.symbol_name)
+            : ("ffi:" + b.lib_name + ":" + b.symbol_name);
+        uint64_t proto_addr = rt.prototypes.create_native(std::move(label), std::move(fn));
+        out.emplace(fv, proto_addr);
+    } else if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av.data)) {
+        preload_ffi_in_expr(rt, ap->ast.get(), seen_exprs, out);
+    } else if (const auto* st = std::get_if<Ast::StructVal>(&av.data)) {
+        for (const auto& f : st->fields) {
+            preload_ffi_in_value(rt, f.value, seen_exprs, out);
+        }
+    }
+}
+
+void preload_ffi_in_expr(
+    RuntimeContext& rt,
+    const Ast::Expr* expr,
+    std::unordered_set<const Ast::Expr*>& seen_exprs,
+    FfiExternPreloadMap& out) {
+    if (!expr || !seen_exprs.insert(expr).second) return;
+    if (const auto* ve = std::get_if<Ast::ValueExpr>(&expr->node)) {
+        preload_ffi_in_value(rt, ve->value, seen_exprs, out);
+    } else if (const auto* seq = std::get_if<Ast::SequenceExpr>(&expr->node)) {
+        for (const auto& item : seq->items) {
+            preload_ffi_in_expr(rt, item.get(), seen_exprs, out);
+        }
+    } else if (const auto* b = std::get_if<Ast::BuiltinExpr>(&expr->node)) {
+        for (const auto& arg : b->args) {
+            preload_ffi_in_expr(rt, arg.get(), seen_exprs, out);
+        }
+    }
+}
+
+} // namespace
+
+void preload_ffi_externs(RuntimeContext& rt, const Ast::ExprPtr& root, FfiExternPreloadMap& out) {
+    std::unordered_set<const Ast::Expr*> seen_exprs;
+    preload_ffi_in_expr(rt, root.get(), seen_exprs, out);
+}
+
+Value intern_ast_value(
+    RuntimeContext& rt,
+    const Ast::AstValue& av,
+    const FfiExternPreloadMap* preloaded_ffi) {
     return std::visit(Utility::Overloaded{
         [&](const Ast::RawBytes& rb) -> Value {
             uint64_t sh = rt.shapes.intern_leaf(rb.bytes.size(), rb.align);
@@ -225,6 +292,11 @@ Value intern_ast_value(RuntimeContext& rt, const Ast::AstValue& av) {
             return rt.make_proto(rt.prototypes.create_intrinsic(intern_intrinsic(rt, iv.spec)));
         },
         [&](const Ast::FfiExternVal& fv) -> Value {
+            if (preloaded_ffi) {
+                if (auto it = preloaded_ffi->find(&fv); it != preloaded_ffi->end()) {
+                    return rt.make_proto(it->second);
+                }
+            }
             FfiBinding b{
                 fv.lib_name,
                 fv.symbol_name,
@@ -249,7 +321,7 @@ Value intern_ast_value(RuntimeContext& rt, const Ast::AstValue& av) {
             std::vector<FieldEntry> entries;
             entries.reserve(st.fields.size());
             for (const auto& f : st.fields) {
-                Value fv = intern_ast_value(rt, f.value);
+                Value fv = intern_ast_value(rt, f.value, preloaded_ffi);
                 auto fb = rt.bytes(fv);
                 if (!fb.empty()) {
                     std::memcpy(buf.data() + f.offset, fb.data(), fb.size());
