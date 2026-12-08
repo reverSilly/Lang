@@ -390,7 +390,7 @@ raw_h := ^(
         $#field(#this, acc)
     )
 ) ;
-h_raii_coro := #evaluate($.wrap_raii_p) ; #drop(.raw_h) ;
+h_raii_coro := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
 coro_tail1 := #block(^( fe := $#deref(#field(#this, __parent)).fe ; body := $#deref(#field(#this, __parent)).coro_body ; min := $#deref(#field(#this, __parent)).ONE ; max := $#deref(#field(#this, __parent)).MAX ; #break(#evaluate($#deref(#field(#this, __parent)).c_syn.repeat)) ), $.F, __parent, #this, $.F) ;
 e_coro_app := #block(^( fe := $#deref(#field(#this, __parent)).fe ; \0 := $#deref(#field(#this, __parent)).ref_deref_p ; \1 := $#deref(#field(#this, __parent)).coro_tail1 ; #break(#evaluate($#deref(#field(#this, __parent)).c_syn.seq)) ), $.F, __parent, #this, $.F) ;
 #block(^( fe := $#deref(#field(#this, __parent)).fe ; name := CoroApp ; expr := $#deref(#field(#this, __parent)).e_coro_app ; hidden := $#deref(#field(#this, __parent)).F ; handler := $#deref(#field(#this, __parent)).h_raii_coro ; #evaluate($#deref(#field(#this, __parent)).c_syn.set_rule)  ; #drop(#field(#this, __parent))), $.F, __parent, #this, $.F) ;
