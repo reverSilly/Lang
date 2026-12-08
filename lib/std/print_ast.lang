@@ -2,11 +2,11 @@
 ! lib/std/print_ast.lang — Layer 1 Core AST Textual Printer                    !
 !                                                                              !
 ! Usage: lang lib/std/start.lang lib/std/print_ast.lang <program.lang> <out>   !
-!   1. Reads & parses <program.lang> from `args.1` with the full Layer 1       !
+!   1. Reads & parses <program.lang> from `cli.at(1)` with the full Layer 1    !
 !      frontend bootstrapped by `lib/std/start.lang`                           !
 !   2. Formats the resulting Core AST DAG into readable text via               !
 !      `capabilities.ast.to_text`                                              !
-!   3. Writes UTF-8 text bytes to `args.2` (use `/dev/stdout` for terminal)    !
+!   3. Writes UTF-8 text bytes to `cli.at(2)` (use `/dev/stdout` for terminal) !
 ! ============================================================================ !
 
 _i1   := 1 ; index := $._i1.__raw ; path := #evaluate($.caps.cli.at) ; #drop(.index) ; #drop(._i1) ;

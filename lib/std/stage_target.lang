@@ -1,0 +1,48 @@
+! ============================================================================ !
+! lib/std/stage_target.lang — Shared Layer 1 Target Staging Prelude            !
+!                                                                              !
+! Evaluates in caller's compile-time `#this` (bootstrapped by start.lang):     !
+!   1. Exposes `ev` & `cli_at` helpers                                         !
+!   2. Stages `lib/std/libc.lang` and reuses pre-staged `raii_mem`             !
+!   3. Reads & parses target <program.lang> from `cli.at(1)`                   !
+!   4. Lifts `libc`, `mem`, and `cli` into target Core AST, bound as `ast`     !
+! ============================================================================ !
+
+ev     := ^( #break(#evaluate($.f)) ) ;
+cli_at := ^( index := $.i.__raw ; #break(#evaluate($.fn)) ) ;
+
+! 1. Stage lib/std/libc.lang at compile time -> pure stageable `libc` value !
+path := "lib/std/libc.lang" ;
+src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
+ast  := #evaluate($.c_syn.parse) ; #drop(.src) ;
+libc_p := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+libc := #block($.libc_p, $.F, __parent, #this, $.F) ;
+#drop(.libc_p) ;
+
+! 2. Reuse pre-staged pure `raii_mem` (staged by layer1/raii.lang before RAII hooks) !
+mem := #deref(.raii_mem) ;
+
+! 3. Read & parse target program from CLI `cli.at(1)` !
+path := $#block($.cli_at, $.F, fn, $.caps.cli.at, $.F, i, 1, $.F) ;
+src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
+user_ast := #evaluate($.c_syn.parse) ; #drop(.src) ;
+
+! 4. Lift `libc`, `mem`, and `cli` into target Core AST !
+a_false := #block($.ev, $.F, f, $.c_ast.value, $.F, arena, $.arena, $.F, val, $.F, $.F) ;
+
+lift_bind := ^(
+    a_w := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym, $.sym, $.F) ;
+    a_v := #block($.ev, $.F, f, $.c_ast.value,   $.F, arena, $.arena, $.F, val, $.val, $.F) ;
+    a_a := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, allocate_val, $.F, \0, $.a_v, $.F, \1, $.a_false, $.F) ;
+    #break($#block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind, $.F, \0, $.a_w, $.F, \1, $.a_a, $.F))
+) ;
+
+a_bind_libc := $#block($.lift_bind, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, libc, $.F, val, #deref(.libc), $.F) ;
+a_bind_mem  := $#block($.lift_bind, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, mem,  $.F, val, #deref(.mem),  $.F) ;
+a_bind_cli  := $#block($.lift_bind, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, cli,  $.F, val, $.caps.cli,    $.F) ;
+
+ast := #block($.ev, $.F, f, $.c_ast.seq, $.F, arena, $.arena, $.F, \0, $.a_bind_libc, $.F, \1, $.a_bind_mem, $.F, \2, $.a_bind_cli, $.F, \3, $.user_ast, $.F) ;
+
+#drop(.lift_bind) ; #drop(.a_false) ; #drop(.a_bind_libc) ; #drop(.a_bind_mem) ; #drop(.a_bind_cli) ;
+#drop(.user_ast) ; #drop(.libc) ; #drop(.mem) ;
+ok

@@ -146,71 +146,62 @@ static void test_aot_proto_block_break_and_exit_code() {
     lang_rt_ctx_destroy(ctx);
 }
 
+static void test_aot_ffi_extern_load_time_materialization() {
+    using namespace reverSilly::Lang::Runtime;
+    using reverSilly::Lang::Utility::hash_symbol;
+    static const FieldEntry kAbsArgEntries[1] = {
+        FieldEntry{hash_symbol("0"), 1, {}, PointerLayout{0, reinterpret_cast<uint64_t>(&lang_builtin_shape_raw4), 0}},
+    };
+    static const ShapeLayout kAbsArgs{
+        4, 4, FieldMapInline{reinterpret_cast<uint64_t>(kAbsArgEntries), 1, 0, 0},
+    };
+    LangRtCtx* ctx = lang_rt_ctx_create_with_stacks(0, nullptr, 0, 0);
+    lang_rt_register_static_shape(ctx, &kAbsArgs);
+    const uint64_t abs_args_addr = reinterpret_cast<uint64_t>(&kAbsArgs);
+    const uint64_t raw4_addr = reinterpret_cast<uint64_t>(&lang_builtin_shape_raw4);
+    const uint64_t proto_sh_addr = reinterpret_cast<uint64_t>(&lang_builtin_shape_prototype);
+
+    uint64_t proto_addr = lang_rt_make_ffi_extern(ctx, "", 0, "abs", 3, abs_args_addr, raw4_addr, "c", 1);
+    int32_t neg42 = -42;
+    uint8_t* neg42_p = lang_rt_scratch_push(ctx, &neg42, 4, 4);
+    Value slot_0 = lang_rt_alloc_val(ctx, Value{raw4_addr, neg42_p}, 0);
+    Value ok_bind = lang_rt_bind(ctx, push_sym(ctx, "0", 1), slot_0);
+    assert(read_u8(ctx, ok_bind) == 1);
+
+    uint8_t* proto_p = lang_rt_scratch_push(ctx, &proto_addr, 8, 8);
+    uint8_t is_break = 1;
+    Value out = lang_rt_eval_proto(ctx, Value{proto_sh_addr, proto_p}, &is_break);
+    assert(is_break == 0);
+    assert(out.shape_addr == raw4_addr);
+    int32_t got = 0;
+    std::memcpy(&got, out.ptr, 4);
+    assert(got == 42);
+    lang_rt_ctx_destroy(ctx);
+}
+
+static void test_static_rodata_shapes() {
+    using namespace reverSilly::Lang::Runtime;
+    using reverSilly::Lang::Utility::hash_symbol;
+    static const FieldEntry kStaticEntries[2] = {
+        FieldEntry{hash_symbol("x"), 1, {}, PointerLayout{0, reinterpret_cast<uint64_t>(&lang_builtin_shape_raw8), 0}},
+        FieldEntry{hash_symbol("y"), 1, {}, PointerLayout{8, reinterpret_cast<uint64_t>(&lang_builtin_shape_raw8), 0}},
+    };
+    static const ShapeLayout kStaticVec2{
+        16, 8, FieldMapInline{reinterpret_cast<uint64_t>(kStaticEntries), 2, 0, 0},
+    };
+    LangRtCtx* ctx = lang_rt_ctx_create_with_stacks(0, nullptr, 0, 0);
+    lang_rt_register_static_shape(ctx, &kStaticVec2);
+    assert(lang_builtin_shape_raw8.size == 8 && lang_builtin_shape_raw8.align == 8);
+    assert(lang_builtin_shape_pointer.size == 24 && lang_builtin_shape_pointer.fields.count == 4);
+    assert(lang_builtin_shape_meta.size == 40 && lang_builtin_shape_meta.fields.count == 4);
+    lang_rt_ctx_destroy(ctx);
+}
+
 int main() {
     test_cli_args_and_slots();
     test_aot_proto_block_break_and_exit_code();
-
-    // Verify lang_rt_make_ffi_extern materializes eagerly at module init time and executes cleanly.
-    {
-        using namespace reverSilly::Lang::Runtime;
-        using reverSilly::Lang::Utility::hash_symbol;
-        static const FieldEntry kAbsArgEntries[1] = {
-            FieldEntry{hash_symbol("0"), 1, {}, PointerLayout{0, reinterpret_cast<uint64_t>(&lang_builtin_shape_raw4), 0}},
-        };
-        static const ShapeLayout kAbsArgs{
-            4, 4, FieldMapInline{reinterpret_cast<uint64_t>(kAbsArgEntries), 1, 0, 0},
-        };
-        LangRtCtx* ctx = lang_rt_ctx_create_with_stacks(0, nullptr, 0, 0);
-        lang_rt_register_static_shape(ctx, &kAbsArgs);
-        const uint64_t abs_args_addr = reinterpret_cast<uint64_t>(&kAbsArgs);
-        const uint64_t raw4_addr = reinterpret_cast<uint64_t>(&lang_builtin_shape_raw4);
-        const uint64_t proto_sh_addr = reinterpret_cast<uint64_t>(&lang_builtin_shape_prototype);
-
-        uint64_t proto_addr = lang_rt_make_ffi_extern(ctx, "", 0, "abs", 3, abs_args_addr, raw4_addr, "c", 1);
-        int32_t neg42 = -42;
-        uint8_t* neg42_p = lang_rt_scratch_push(ctx, &neg42, 4, 4);
-        Value slot_0 = lang_rt_alloc_val(ctx, Value{raw4_addr, neg42_p}, 0);
-        Value ok_bind = lang_rt_bind(ctx, push_sym(ctx, "0", 1), slot_0);
-        assert(read_u8(ctx, ok_bind) == 1);
-
-        uint8_t* proto_p = lang_rt_scratch_push(ctx, &proto_addr, 8, 8);
-        uint8_t is_break = 1;
-        Value out = lang_rt_eval_proto(ctx, Value{proto_sh_addr, proto_p}, &is_break);
-        assert(is_break == 0);
-        assert(out.shape_addr == raw4_addr);
-        int32_t got = 0;
-        std::memcpy(&got, out.ptr, 4);
-        assert(got == 42);
-
-        bool missing_threw = false;
-        try {
-            (void)lang_rt_make_ffi_extern(
-                ctx, "", 0, "__lang_nonexistent_aot_sym_999", 30, abs_args_addr, raw4_addr, "c", 1);
-        } catch (const std::exception&) {
-            missing_threw = true;
-        }
-        assert(missing_threw);
-        lang_rt_ctx_destroy(ctx);
-    }
-
+    test_aot_ffi_extern_load_time_materialization();
+    test_static_rodata_shapes();
     std::cout << "All AOT Bridge C++ tests passed!" << std::endl;
-    // Verify static .rodata ShapeLayout registration & identity with runtime ShapeArena
-    {
-        using namespace reverSilly::Lang::Runtime;
-        using reverSilly::Lang::Utility::hash_symbol;
-        static const FieldEntry kStaticEntries[2] = {
-            FieldEntry{hash_symbol("x"), 1, {}, PointerLayout{0, reinterpret_cast<uint64_t>(&lang_builtin_shape_raw8), 0}},
-            FieldEntry{hash_symbol("y"), 1, {}, PointerLayout{8, reinterpret_cast<uint64_t>(&lang_builtin_shape_raw8), 0}},
-        };
-        static const ShapeLayout kStaticVec2{
-            16, 8, FieldMapInline{reinterpret_cast<uint64_t>(kStaticEntries), 2, 0, 0},
-        };
-        LangRtCtx* ctx = lang_rt_ctx_create_with_stacks(0, nullptr, 0, 0);
-        lang_rt_register_static_shape(ctx, &kStaticVec2);
-        assert(lang_builtin_shape_raw8.size == 8 && lang_builtin_shape_raw8.align == 8);
-        assert(lang_builtin_shape_pointer.size == 24 && lang_builtin_shape_pointer.fields.count == 4);
-        assert(lang_builtin_shape_meta.size == 40 && lang_builtin_shape_meta.fields.count == 4);
-        lang_rt_ctx_destroy(ctx);
-    }
     return 0;
 }

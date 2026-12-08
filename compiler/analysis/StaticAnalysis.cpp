@@ -58,20 +58,16 @@ public:
 private:
     std::optional<int32_t> resolve_cp_proto(
         const AstIndex& idx, const Opt::ConstPropResult& cp, const Ast::Expr* arg_e) const {
-        if (!arg_e || !cp.rt) return std::nullopt;
-        auto it = cp.expr_summaries.find(arg_e);
-        if (it == cp.expr_summaries.end()) return std::nullopt;
-        const auto* cv = std::get_if<Runtime::Value>(&it->second.data);
-        if (!cv || cv->shape_addr != cp.rt->shapes.prototype_shape || !cv->ptr) return std::nullopt;
-        uint64_t pid = 0;
-        std::memcpy(&pid, cv->ptr, sizeof(pid));
-        const Runtime::PrototypeObject* obj = cp.rt->prototypes.get(pid);
+        if (!cp.rt) return std::nullopt;
+        auto pid = cp.const_as<uint64_t>(arg_e, cp.rt->shapes.prototype_shape);
+        if (!pid) return std::nullopt;
+        const Runtime::PrototypeObject* obj = cp.rt->prototypes.get(*pid);
         if (!obj) return std::nullopt;
         if (const auto* ap = std::get_if<Runtime::AstProto>(&obj->payload)) {
             return ap->ast ? idx.ast_proto_id(ap->ast.get()) : std::nullopt;
         }
         try {
-            return idx.value_id(Runtime::reify_ast_value(*cp.rt, *cv));
+            return idx.value_id(Runtime::reify_ast_value(*cp.rt, *cp.const_value(arg_e)));
         } catch (const std::runtime_error&) {
             return std::nullopt;
         }
@@ -80,18 +76,20 @@ private:
     void emit_constprop_facts(const AstIndex& idx, const Opt::ConstPropResult& cp) {
         std::unordered_map<uint32_t, int32_t> cp_fid_to_eid;
         cp_fid_to_eid.emplace(0u, 0);
-        for (const auto& [blk_expr, fsum] : cp.frame_summaries) {
-            auto eid = idx.expr_id(blk_expr);
+        for (const auto& [expr, ei] : cp.exprs) {
+            if (!ei.frame) continue;
+            auto eid = idx.expr_id(expr);
             if (!eid) continue;
-            cp_fid_to_eid.emplace(fsum.frame_id, *eid);
-            if (fsum.is_static_layout) out_.cp_frame_layout_ok.push_back(*eid);
+            cp_fid_to_eid.emplace(ei.frame->frame_id, *eid);
+            if (ei.frame->is_static_layout) out_.cp_frame_layout_ok.push_back(*eid);
         }
 
         const auto* ptr_sl = cp.rt
             ? reinterpret_cast<const Runtime::ShapeLayout*>(cp.rt->shapes.pointer_shape)
             : nullptr;
 
-        for (const auto& [expr, val] : cp.expr_summaries) {
+        for (const auto& [expr, ei] : cp.exprs) {
+            const Opt::AbstractValue& val = ei.value;
             auto eid_opt = idx.expr_id(expr);
             if (!eid_opt) continue;
             const int32_t eid = *eid_opt;
@@ -130,13 +128,8 @@ private:
             } else if (b->kind == K::Branch && b->args.size() == 3) {
                 int32_t dead_arm = 0;
                 if (cp.rt) {
-                    if (auto cit = cp.expr_summaries.find(b->args[0].get()); cit != cp.expr_summaries.end()) {
-                        if (const auto* cv = std::get_if<Runtime::Value>(&cit->second.data);
-                            cv && cv->shape_addr == cp.rt->shapes.raw1_shape && cv->ptr) {
-                            uint8_t cond = 0;
-                            std::memcpy(&cond, cv->ptr, 1);
-                            dead_arm = (cond != 0) ? 2 : 1;
-                        }
+                    if (auto cond = cp.const_as<uint8_t>(b->args[0].get(), cp.rt->shapes.raw1_shape)) {
+                        dead_arm = (*cond != 0) ? 2 : 1;
                     }
                 }
                 for (int32_t arm = 1; arm <= 2; ++arm) {

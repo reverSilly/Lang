@@ -73,7 +73,7 @@ public:
     std::vector<Diagnostic>& diagnostics;
     std::unordered_map<const Ast::Expr*, ExprRecord> records;
     std::unordered_map<const Ast::Expr*, FrameSummary> frame_summaries;
-    std::unordered_map<const Ast::Expr*, std::shared_ptr<const AbstractFrameShape>> intrinsic_frame_shapes;
+    std::unordered_map<const Ast::Expr*, const ShapeLayout*> intrinsic_frame_shapes;
 
     Analyzer(RuntimeContext& r, Utility::VirtualStack& p, const ConstPropOptions& o,
              ConstPropStats& st, std::vector<Diagnostic>& diags)
@@ -164,7 +164,7 @@ private:
         FrameSummary& c = it->second;
         if (c.is_static_layout && s.is_static_layout && c.frame_id == s.frame_id && c.body_size == s.body_size &&
             c.body_align == s.body_align && c.closed_shape == s.closed_shape && c.closed_src_offsets == s.closed_src_offsets &&
-            c.break_shape == s.break_shape) {
+            c.seed_offsets == s.seed_offsets && c.break_shape == s.break_shape) {
             return;
         }
         c.is_static_layout = false;
@@ -172,6 +172,7 @@ private:
         c.body_align = std::max(c.body_align, s.body_align);
         c.closed_shape = nullptr;
         c.closed_src_offsets.clear();
+        c.seed_offsets.clear();
         if (c.break_shape != s.break_shape) c.break_shape = nullptr;
     }
 
@@ -674,7 +675,7 @@ private:
             has_unknown_call_ = true;
             fs.clobber_all_frames();
             fs.cur().alloc_unknown_placeholder();
-            record_frame_summary(block_expr, FrameSummary{block_expr, child_fid, false, 0, 1, nullptr, {}, nullptr});
+            record_frame_summary(block_expr, FrameSummary{block_expr, child_fid, false, 0, 1, nullptr, {}, {}, nullptr});
             return {AbstractValue::shaped(ptr_sl), false};
         }
 
@@ -695,9 +696,11 @@ private:
             }
         }
 
+        std::vector<uint64_t> seed_offsets;
         auto make_child = [&](bool widen_seeds) {
             FrameEnv c;
             c.frame_id = child_fid;
+            seed_offsets.clear();
             for (size_t i = 2; i < args.size(); i += 3) {
                 auto sym = read_const<SymbolId>(args[i].val, rt.shapes.symbol_shape);
                 auto sm = read_const<uint8_t>(args[i + 2].val, rt.shapes.raw1_shape);
@@ -710,6 +713,7 @@ private:
                             : args[i + 1].val;
                         const uint64_t off = c.alloc_slot(addr_of(seed_sl), SlotState::Live, *sm != 0, std::move(sval), aid);
                         (void)c.dyn.bind(*sym, off, addr_of(seed_sl));
+                        seed_offsets.push_back(off);
                     } else {
                         uint32_t aid = 0;
                         const uint64_t off = c.alloc_slot(0, SlotState::Live, *sm != 0, AbstractValue::top(), aid);
@@ -748,6 +752,7 @@ private:
 
         FrameSummary fsum{block_expr, done.frame_id, done.is_closed_world(), done.dyn.peak_size,
                           done.dyn.open_shape.align ? done.dyn.open_shape.align : 1, nullptr, {},
+                          done.is_closed_world() ? std::move(seed_offsets) : std::vector<uint64_t>{},
                           done.break_acc.shape_layout(rt.shapes)};
 
         if (done.flow == FlowState::Diverged && done.break_acc.is_bottom()) {
@@ -889,9 +894,9 @@ private:
     EvalRes eval_intrinsic_abs(const Ast::Expr* site, const IntrinsicSpec& spec, FrameStack& fs, size_t depth) {
         const auto& cur = fs.cur();
         if (site && cur.is_closed_world()) {
-            auto [it, ins] = intrinsic_frame_shapes.emplace(site, nullptr);
-            if (ins) it->second = std::make_shared<const AbstractFrameShape>(cur);
-            else if (it->second && !same_complete_frame_shape(*it->second, cur)) it->second = nullptr;
+            const ShapeLayout* sl = sl_of(cur.dyn.intern_open_shape(rt.shapes));
+            auto [it, ins] = intrinsic_frame_shapes.emplace(site, sl);
+            if (!ins && it->second != sl) it->second = nullptr;
         }
         const auto sig = intrinsic_signature(spec);
         std::array<std::pair<SymbolId, Value>, 3> seeds{};
@@ -977,29 +982,32 @@ ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptio
     analyzer.run(root);
 
     if (opts.analyze_only) {
-        res.expr_summaries.reserve(analyzer.records.size());
-        res.expr_is_pure.reserve(analyzer.records.size());
+        res.exprs.reserve(analyzer.records.size());
         for (auto& [e, rec] : analyzer.records) {
             if (!rec.visited) continue;
-            res.expr_summaries.emplace(e, std::move(rec.summary));
-            res.expr_is_pure.emplace(e, rec.pure);
+            res.exprs.emplace(e, ExprInfo{std::move(rec.summary), rec.pure, std::nullopt, nullptr});
         }
-        res.frame_summaries = std::move(analyzer.frame_summaries);
-        res.intrinsic_frame_shapes = std::move(analyzer.intrinsic_frame_shapes);
+        for (auto& [blk, fsum] : analyzer.frame_summaries) {
+            res.exprs[blk].frame = std::move(fsum);
+        }
+        for (auto& [site, sl] : analyzer.intrinsic_frame_shapes) {
+            if (sl) res.exprs[site].intrinsic_frame = sl;
+        }
         return res;
     }
 
     RewriteOutcome rw = rewrite_ast(*res.rt, analyzer.records, res.stats, root);
     res.root = std::move(rw.root);
     res.changed = rw.changed;
-    res.expr_summaries.reserve(rw.memo.size());
-    res.expr_is_pure.reserve(rw.memo.size());
+    res.exprs.reserve(rw.memo.size());
     for (const auto& [old_p, new_e] : rw.memo) {
         if (auto it = analyzer.records.find(old_p); it != analyzer.records.end() && it->second.visited && new_e) {
-            auto [sit, ins] = res.expr_summaries.emplace(new_e.get(), it->second.summary);
-            if (!ins) sit->second = join_values(res.rt->shapes, opts, sit->second, it->second.summary);
-            auto [pit, pins] = res.expr_is_pure.emplace(new_e.get(), it->second.pure);
-            if (!pins) pit->second = pit->second && it->second.pure;
+            auto [eit, ins] = res.exprs.emplace(
+                new_e.get(), ExprInfo{it->second.summary, it->second.pure, std::nullopt, nullptr});
+            if (!ins) {
+                eit->second.value = join_values(res.rt->shapes, opts, eit->second.value, it->second.summary);
+                eit->second.is_pure = eit->second.is_pure && it->second.pure;
+            }
         }
     }
     for (auto& [old_blk, fsum] : analyzer.frame_summaries) {
@@ -1007,14 +1015,16 @@ ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptio
         if (mit == rw.memo.end() || !mit->second) continue;
         if (const auto* b = std::get_if<Ast::BuiltinExpr>(&mit->second->node); b && b->kind == Ast::BuiltinKind::Block) {
             fsum.block_expr = mit->second.get();
-            res.frame_summaries.emplace(mit->second.get(), std::move(fsum));
+            auto& ei = res.exprs[mit->second.get()];
+            if (!ei.frame) ei.frame = std::move(fsum);
         }
     }
-    for (auto& [old_site, snap] : analyzer.intrinsic_frame_shapes) {
-        if (!snap) continue;
+    for (auto& [old_site, sl] : analyzer.intrinsic_frame_shapes) {
+        if (!sl) continue;
         if (auto mit = rw.memo.find(old_site); mit != rw.memo.end() && mit->second) {
-            auto [it, ins] = res.intrinsic_frame_shapes.emplace(mit->second.get(), snap);
-            if (!ins) it->second = nullptr;
+            auto& ei = res.exprs[mit->second.get()];
+            if (!ei.intrinsic_frame) ei.intrinsic_frame = sl;
+            else if (ei.intrinsic_frame != sl) ei.intrinsic_frame = nullptr;
         }
     }
     return res;

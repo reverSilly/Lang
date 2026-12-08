@@ -329,19 +329,12 @@ void FfiDispatchCache::validate_abi(
 }
 
 NativeFn FfiDispatchCache::materialize_extern(RuntimeContext& rt, const FfiBinding& binding) {
-    const PreparedCif* cif = &impl_->get_or_prepare_cif(
-        rt, binding.args_shape_addr, binding.ret_shape_addr, binding.cc);
     void* fn_ptr = impl_->get_or_resolve_sym(binding.lib_name, binding.symbol_name);
-    return [cif, fn_ptr](RuntimeContext& call_rt) -> EvalOutcome {
-        return EvalOutcome{invoke_prepared(call_rt, *cif, fn_ptr), false};
-    };
+    return bind_fn_ptr(rt, fn_ptr, binding.args_shape_addr, binding.ret_shape_addr, binding.cc);
 }
 
 Value FfiDispatchCache::call_extern(RuntimeContext& rt, const FfiBinding& binding) {
-    const PreparedCif& cif = impl_->get_or_prepare_cif(
-        rt, binding.args_shape_addr, binding.ret_shape_addr, binding.cc);
-    void* fn_ptr = impl_->get_or_resolve_sym(binding.lib_name, binding.symbol_name);
-    return invoke_prepared(rt, cif, fn_ptr);
+    return materialize_extern(rt, binding)(rt).value;
 }
 
 NativeFn FfiDispatchCache::bind_fn_ptr(

@@ -9,9 +9,9 @@ namespace reverSilly::Lang::Runtime {
 
 class RuntimeContext;
 
-// Lazy per-RuntimeContext FFI dispatch cache (Phase 1 interpreter).
-// Owns lazily opened OS dynamic libraries (automatically closed in destructor)
-// and prepared libffi CIFs keyed by canonical (args_shape_addr, ret_shape_addr, cc).
+// Per-RuntimeContext FFI dispatch cache.
+// Owns opened OS dynamic library handles (closed in destructor) and prepared libffi CIFs
+// keyed by canonical (args_shape_addr, ret_shape_addr, cc).
 class FfiDispatchCache {
 public:
     FfiDispatchCache();

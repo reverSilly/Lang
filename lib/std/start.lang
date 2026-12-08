@@ -3,8 +3,8 @@
 ! Usage: lang lib/std/start.lang <script.lang> [args...]                       !
 !   1. Bootstraps core_syntax (boot0 -> boot1 -> core_syntax) -> fe, arena     !
 !   2. Loads full Layer 1 syntax preset (lib/std/syntax/layer1.lang) onto fe   !
-!   3. Parses & evaluates <script.lang> (#this.args.0) in compile-time env     !
-!      (inheriting capabilities, fe, arena, args)                              !
+!   3. Parses & evaluates <script.lang> (`cli.at(0)`) in compile-time env      !
+!      (inheriting capabilities, fe, arena)                                    !
 !   4. Cleans up arena & fe and returns the script result                      !
 ! ============================================================================ !
 

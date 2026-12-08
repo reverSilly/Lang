@@ -59,7 +59,7 @@ void collect_ptrs(const Expr* e, std::unordered_set<const Expr*>& out) {
 void assert_summaries_valid(const Opt::ConstPropResult& res) {
     std::unordered_set<const Expr*> live;
     collect_ptrs(res.root.get(), live);
-    for (const auto& [ptr, _] : res.expr_summaries) assert(live.contains(ptr));
+    for (const auto& [ptr, _] : res.exprs) assert(live.contains(ptr));
 }
 
 Opt::ConstPropResult check_equiv(const ExprPtr& root, uint64_t expected_u64, Opt::ConstPropOptions opts = {}) {
@@ -107,9 +107,9 @@ void test_block_alloc_seq_order() {
     assert(before.fields == (std::vector<std::string>{"b", "c", "d"}));
     auto res = Opt::const_propagation(root);
     assert(eval_snap(res.root) == before);
-    auto it = res.expr_summaries.find(res.root.get());
-    assert(it != res.expr_summaries.end() && it->second.is_const());
-    const auto* sl = it->second.shape_layout(res.rt->shapes);
+    auto* ei = res.info(res.root.get());
+    assert(ei && ei->value.is_const());
+    const auto* sl = ei->value.shape_layout(res.rt->shapes);
     assert(sl && sl->fields.count == 3);
     assert(res.rt->symbols.name(sl->fields.entries_begin()[0].sym) == "b");
     assert(res.rt->symbols.name(sl->fields.entries_begin()[1].sym) == "c");
@@ -123,10 +123,10 @@ void test_zst_shape_preserved() {
     auto tag_blk = RunBlk({make_bind("__my_tag", unit_v), unit_v});
     assert(eval_snap(tag_blk).size == 0);
     auto res = Opt::const_propagation(B(BuiltinKind::Shape, {tag_blk}));
-    auto it = res.expr_summaries.find(res.root.get());
-    assert(it != res.expr_summaries.end() && it->second.is_const());
+    auto* ei = res.info(res.root.get());
+    assert(ei && ei->value.is_const());
     Runtime::PointerLayout p{};
-    std::memcpy(&p, std::get<Runtime::Value>(it->second.data).ptr, sizeof(p));
+    std::memcpy(&p, std::get<Runtime::Value>(ei->value.data).ptr, sizeof(p));
     assert(res.rt->shapes.is_valid_shape_ptr(p) && p.addr != res.rt->shapes.unit_shape);
     const auto* sl = reinterpret_cast<const Runtime::ShapeLayout*>(p.addr);
     assert(sl->size == 0 && sl->fields.count == 1 && res.rt->symbols.name(sl->fields.entries_begin()[0].sym) == "__my_tag");
@@ -176,9 +176,9 @@ void test_branch_pruning_and_guards() {
     auto assert_br = B(BuiltinKind::Branch, {DynCond(), P(make_raw8(123)), P(make_deref(make_this_field("missing")))});
     Opt::ConstPropOptions ao; ao.analyze_only = true;
     auto r_div = Opt::const_propagation(assert_br, ao);
-    auto it = r_div.expr_summaries.find(assert_br.get());
-    assert(it != r_div.expr_summaries.end() && it->second.is_const() && r_div.diagnostics.empty());
-    uint64_t v = 0; std::memcpy(&v, std::get<Runtime::Value>(it->second.data).ptr, 8);
+    auto* ei = r_div.info(assert_br.get());
+    assert(ei && ei->value.is_const() && r_div.diagnostics.empty());
+    uint64_t v = 0; std::memcpy(&v, std::get<Runtime::Value>(ei->value.data).ptr, 8);
     assert(v == 123);
 }
 
@@ -203,9 +203,9 @@ void test_eval_target_and_self_recursion() {
         make_bind("loop", P(loop_body)),
         make_break(B(BuiltinKind::Evaluate, {make_deref_field("loop")})),
     }));
-    auto it = rec.expr_summaries.find(rec.root.get());
-    assert(it != rec.expr_summaries.end() && !it->second.is_const());
-    assert(it->second.shape_layout(rec.rt->shapes) == reinterpret_cast<const Runtime::ShapeLayout*>(rec.rt->shapes.raw8_shape));
+    auto* ei = rec.info(rec.root.get());
+    assert(ei && !ei->value.is_const());
+    assert(ei->value.shape_layout(rec.rt->shapes) == reinterpret_cast<const Runtime::ShapeLayout*>(rec.rt->shapes.raw8_shape));
     assert_summaries_valid(rec);
 }
 
@@ -246,9 +246,9 @@ void test_sparse_join_fieldmap_alloc_and_dag() {
     });
     Opt::ConstPropOptions ao; ao.analyze_only = true;
     auto sr = Opt::const_propagation(sparse_root, ao);
-    auto sit = sr.expr_summaries.find(sparse_root.get());
-    assert(sit != sr.expr_summaries.end() && sit->second.is_const());
-    uint64_t sv = 0; std::memcpy(&sv, std::get<Runtime::Value>(sit->second.data).ptr, 8);
+    auto* sei = sr.info(sparse_root.get());
+    assert(sei && sei->value.is_const());
+    uint64_t sv = 0; std::memcpy(&sv, std::get<Runtime::Value>(sei->value.data).ptr, 8);
     assert(sv == 10);
 
     // 7b. FieldMapEmpty + FieldMapInsert + seeded #block + FieldMapCount
@@ -300,7 +300,7 @@ void test_sparse_join_fieldmap_alloc_and_dag() {
     });
     Opt::ConstPropOptions ao_hp; ao_hp.analyze_only = true;
     auto hpr_ao = Opt::const_propagation(host_ptr_ast, ao_hp);
-    const auto& addr_sum = hpr_ao.expr_summaries.at(ptr_addr_read.get());
+    const auto& addr_sum = hpr_ao.exprs.at(ptr_addr_read.get()).value;
     assert(!addr_sum.is_const());
     assert(std::holds_alternative<Opt::SymbolicAddr>(addr_sum.data));
     assert(std::get<Opt::SymbolicAddr>(addr_sum.data).shape == reinterpret_cast<const Runtime::ShapeLayout*>(hpr_ao.rt->shapes.raw8_shape));
@@ -372,8 +372,8 @@ void test_ancestor_clobber_and_coro_soundness() {
         make_break(read_mut_a),
     });
     auto r_a = Opt::const_propagation(unk_proto_prog, ao);
-    assert(!r_a.expr_summaries.at(read_imm_a.get()).is_const());
-    assert(!r_a.expr_summaries.at(read_mut_a.get()).is_const());
+    assert(!r_a.exprs.at(read_imm_a.get()).value.is_const());
+    assert(!r_a.exprs.at(read_mut_a.get()).value.is_const());
 
     // 8b. Unknown #block body must clobber parent/ancestor frame slots (including imm via #drop).
     auto read_imm_b = make_deref_field("imm");
@@ -386,8 +386,8 @@ void test_ancestor_clobber_and_coro_soundness() {
         make_break(read_mut_b),
     });
     auto r_b = Opt::const_propagation(unk_blk_prog, ao);
-    assert(!r_b.expr_summaries.at(read_imm_b.get()).is_const());
-    assert(!r_b.expr_summaries.at(read_mut_b.get()).is_const());
+    assert(!r_b.exprs.at(read_imm_b.get()).value.is_const());
+    assert(!r_b.exprs.at(read_mut_b.get()).value.is_const());
 
     // 8c. #resume weakens mut slots across coroutines but preserves immutable slots
     //     (Coroutine::drop_in_chain forbids cross-coroutine #drop).
@@ -401,9 +401,9 @@ void test_ancestor_clobber_and_coro_soundness() {
         make_break(read_imm_c),
     });
     auto r_c = Opt::const_propagation(resume_prog, ao);
-    assert(!r_c.expr_summaries.at(read_mut_c.get()).is_const());
-    assert(r_c.expr_summaries.at(read_imm_c.get()).is_const());
-    auto imm_val = std::get<Runtime::Value>(r_c.expr_summaries.at(read_imm_c.get()).data);
+    assert(!r_c.exprs.at(read_mut_c.get()).value.is_const());
+    assert(r_c.exprs.at(read_imm_c.get()).value.is_const());
+    auto imm_val = std::get<Runtime::Value>(r_c.exprs.at(read_imm_c.get()).value.data);
     uint64_t got_imm = 0;
     std::memcpy(&got_imm, imm_val.ptr, sizeof(got_imm));
     assert(got_imm == 99);
@@ -426,13 +426,13 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
         make_raw1(0),
     }));
     auto r_sb = Opt::const_propagation(make_deref(blk_sb), ao);
-    const auto& fs_sb = r_sb.frame_summaries.at(blk_sb.get());
+    const auto& fs_sb = r_sb.exprs.at(blk_sb.get()).frame.value();
     assert(fs_sb.is_static_layout && fs_sb.body_size >= 32 && fs_sb.body_align == 8 && fs_sb.closed_src_offsets == (std::vector<uint64_t>{0}));
     assert(eval_snap(make_deref(blk_sb)).u64() == 42);
 
     auto blk_rb = make_block(S({make_bind("a", make_raw8(1)), make_bind("b", make_raw8(2)), B(BuiltinKind::Drop, {make_this_field("a")}), make_bind("a", make_raw1(7)), make_raw1(0)}));
     auto r_rb = Opt::const_propagation(make_deref(blk_rb), ao);
-    assert(r_rb.frame_summaries.at(blk_rb.get()).is_static_layout && r_rb.frame_summaries.at(blk_rb.get()).closed_src_offsets == (std::vector<uint64_t>{8, 16}));
+    assert(r_rb.exprs.at(blk_rb.get()).frame.value().is_static_layout && r_rb.exprs.at(blk_rb.get()).frame.value().closed_src_offsets == (std::vector<uint64_t>{8, 16}));
     assert(eval_snap(Opt::const_propagation(make_deref(blk_rb)).root) == eval_snap(make_deref(blk_rb)));
 
     // 9b. Tail-Reclaim offset reuse: alloc_id catches stale pointer in straight-line code,
@@ -446,8 +446,8 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
         B(BuiltinKind::Drop, {make_deref_field("p1")}),
         fresh_d, make_break(make_deref(make_deref_field("p1"))),
     }), warn_ao);
-    const auto &s1 = std::get<Opt::SymbolicSlot>(r_tr.expr_summaries.at(p1a.get()).data), &s2 = std::get<Opt::SymbolicSlot>(r_tr.expr_summaries.at(p2a.get()).data);
-    assert(s1.offset == 24 && s2.offset == 24 && s1.alloc_id != s2.alloc_id && as_u64(r_tr.expr_summaries.at(fresh_d.get())) == 22);
+    const auto &s1 = std::get<Opt::SymbolicSlot>(r_tr.exprs.at(p1a.get()).value.data), &s2 = std::get<Opt::SymbolicSlot>(r_tr.exprs.at(p2a.get()).value.data);
+    assert(s1.offset == 24 && s2.offset == 24 && s1.alloc_id != s2.alloc_id && as_u64(r_tr.exprs.at(fresh_d.get()).value) == 22);
     assert(!r_tr.diagnostics.empty() && r_tr.diagnostics[0].kind == Opt::Diagnostic::Kind::DerefUninitOrDropped);
 
     auto read_bx = make_deref_field("x");
@@ -460,44 +460,44 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
         make_break(read_bx),
     }));
     auto r_btr = Opt::const_propagation(make_deref(blk_br_tr), ao);
-    assert(r_btr.frame_summaries.at(blk_br_tr.get()).is_static_layout && as_u64(r_btr.expr_summaries.at(read_bx.get())) == 10);
+    assert(r_btr.exprs.at(blk_br_tr.get()).frame.value().is_static_layout && as_u64(r_btr.exprs.at(read_bx.get()).value) == 10);
 
     // 9c. #write(unknown_ptr): degrades only if is_mut && Uninit exists; all-Live stays static
     auto blk_wu = make_block(S({B(BuiltinKind::Bind, {make_symbol_expr("u"), B(BuiltinKind::Allocate, {B(BuiltinKind::Shape, {make_raw8(0)}), make_raw1(1)})}), B(BuiltinKind::Write, {B(BuiltinKind::In), make_raw8(1)}), make_raw1(0)}));
-    assert(!Opt::const_propagation(make_deref(blk_wu), ao).frame_summaries.at(blk_wu.get()).is_static_layout);
+    assert(!Opt::const_propagation(make_deref(blk_wu), ao).exprs.at(blk_wu.get()).frame.value().is_static_layout);
     auto read_m = make_deref_field("m");
     auto blk_wl = make_block(S({make_bind("m", make_raw8(10), 1), B(BuiltinKind::Write, {B(BuiltinKind::In), make_raw8(1)}), make_break(read_m)}));
     auto r_wl = Opt::const_propagation(make_deref(blk_wl), ao);
-    assert(r_wl.frame_summaries.at(blk_wl.get()).is_static_layout && !r_wl.expr_summaries.at(read_m.get()).is_const());
+    assert(r_wl.exprs.at(blk_wl.get()).frame.value().is_static_layout && !r_wl.exprs.at(read_m.get()).value.is_const());
 
     // 9d. Dynamic #allocate / #bind / #drop preserve local tracked-slot folding
     auto rx = make_deref(B(BuiltinKind::Field, {make_deref_field("ts"), make_symbol_expr("x")})), fy_miss = B(BuiltinKind::Field, {make_deref_field("ts"), make_symbol_expr("y")});
     auto blk_da = make_block(S({B(BuiltinKind::Allocate, {B(BuiltinKind::In), make_raw1(0)}), make_bind("x", make_raw8(99)), make_bind("ts", B(BuiltinKind::This)), make_bind("y", make_raw8(1)), fy_miss, make_break(rx)}));
     auto r_da = Opt::const_propagation(make_deref(blk_da), ao);
-    Runtime::PointerLayout miss_p{}; std::memcpy(&miss_p, std::get<Runtime::Value>(r_da.expr_summaries.at(fy_miss.get()).data).ptr, sizeof(miss_p));
-    assert(!r_da.frame_summaries.at(blk_da.get()).is_static_layout && as_u64(r_da.expr_summaries.at(rx.get())) == 99 && miss_p.is_null());
+    Runtime::PointerLayout miss_p{}; std::memcpy(&miss_p, std::get<Runtime::Value>(r_da.exprs.at(fy_miss.get()).value.data).ptr, sizeof(miss_p));
+    assert(!r_da.exprs.at(blk_da.get()).frame.value().is_static_layout && as_u64(r_da.exprs.at(rx.get()).value) == 99 && miss_p.is_null());
 
     auto ra_f = make_deref_field("a"), dp_b = make_deref(B(BuiltinKind::AllocateVal, {make_raw8(55), make_raw1(0)}));
     auto blk_db = make_block(S({make_bind("a", make_raw8(10)), B(BuiltinKind::Bind, {make_deref(B(BuiltinKind::In)), B(BuiltinKind::AllocateVal, {make_raw8(1), make_raw1(0)})}), ra_f, make_break(dp_b)}));
     auto r_db = Opt::const_propagation(make_deref(blk_db), ao);
-    assert(!r_db.frame_summaries.at(blk_db.get()).is_static_layout && as_u64(r_db.expr_summaries.at(ra_f.get())) == 10 && as_u64(r_db.expr_summaries.at(dp_b.get())) == 55);
+    assert(!r_db.exprs.at(blk_db.get()).frame.value().is_static_layout && as_u64(r_db.exprs.at(ra_f.get()).value) == 10 && as_u64(r_db.exprs.at(dp_b.get()).value) == 55);
 
     auto ro_d = make_deref_field("old"), dp_d = make_deref(B(BuiltinKind::AllocateVal, {make_raw8(77), make_raw1(0)}));
     auto blk_dd = make_block(S({make_bind("old", make_raw8(3)), B(BuiltinKind::Drop, {B(BuiltinKind::In)}), ro_d, make_break(dp_d)}));
     auto r_dd = Opt::const_propagation(make_deref(blk_dd), ao);
-    assert(!r_dd.frame_summaries.at(blk_dd.get()).is_static_layout && !r_dd.expr_summaries.at(ro_d.get()).is_const() && as_u64(r_dd.expr_summaries.at(dp_d.get())) == 77);
+    assert(!r_dd.exprs.at(blk_dd.get()).frame.value().is_static_layout && !r_dd.exprs.at(ro_d.get()).value.is_const() && as_u64(r_dd.exprs.at(dp_d.get()).value) == 77);
 
-    // 9e. #this lazy open_shape snapshot immutability + #branch single-arm #break peak_size + expr_is_pure
+    // 9e. #this lazy open_shape snapshot immutability + #branch single-arm #break peak_size + ExprInfo::is_pure
     auto th1 = B(BuiltinKind::This), th2 = B(BuiltinKind::This);
     auto fb1 = B(BuiltinKind::Field, {make_deref_field("t1"), make_symbol_expr("b")});
     auto db2 = make_deref(B(BuiltinKind::Field, {make_deref_field("t2"), make_symbol_expr("b")}));
     auto blk_th = make_block(S({make_bind("a", make_raw8(10)), make_bind("t1", th1), make_bind("b", make_raw8(20)), B(BuiltinKind::Drop, {make_this_field("a")}), make_bind("t2", th2), fb1, make_break(db2)}));
     auto r_th = Opt::const_propagation(make_deref(blk_th), ao);
-    const auto &sf1 = std::get<Opt::SymbolicFrame>(r_th.expr_summaries.at(th1.get()).data), &sf2 = std::get<Opt::SymbolicFrame>(r_th.expr_summaries.at(th2.get()).data);
+    const auto &sf1 = std::get<Opt::SymbolicFrame>(r_th.exprs.at(th1.get()).value.data), &sf2 = std::get<Opt::SymbolicFrame>(r_th.exprs.at(th2.get()).value.data);
     const auto *os1 = sf1.intern_open_shape(r_th.rt->shapes), *os2 = sf2.intern_open_shape(r_th.rt->shapes);
     assert(os1 && os2 && os1 != os2 && !os1->fields.find(r_th.rt->symbols.intern("b")) && os2->fields.find(r_th.rt->symbols.intern("b")));
-    Runtime::PointerLayout np{}; std::memcpy(&np, std::get<Runtime::Value>(r_th.expr_summaries.at(fb1.get()).data).ptr, sizeof(np));
-    assert(np.is_null() && as_u64(r_th.expr_summaries.at(db2.get())) == 20 && eval_snap(make_deref(blk_th)).u64() == 20);
+    Runtime::PointerLayout np{}; std::memcpy(&np, std::get<Runtime::Value>(r_th.exprs.at(fb1.get()).value.data).ptr, sizeof(np));
+    assert(np.is_null() && as_u64(r_th.exprs.at(db2.get()).value) == 20 && eval_snap(make_deref(blk_th)).u64() == 20);
 
     auto lit5 = make_raw8(5), imp_a = B(BuiltinKind::AllocateVal, {make_raw8(1), make_raw1(0)});
     auto blk_pk = make_block(S({
@@ -505,7 +505,7 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
         imp_a, make_break(make_raw8(9)),
     }));
     auto r_pk = Opt::const_propagation(make_deref(blk_pk), ao);
-    assert(r_pk.frame_summaries.at(blk_pk.get()).is_static_layout && r_pk.frame_summaries.at(blk_pk.get()).body_size >= 32 && r_pk.expr_is_pure.at(lit5.get()) && !r_pk.expr_is_pure.at(imp_a.get()));
+    assert(r_pk.exprs.at(blk_pk.get()).frame.value().is_static_layout && r_pk.exprs.at(blk_pk.get()).frame.value().body_size >= 32 && r_pk.exprs.at(lit5.get()).is_pure && !r_pk.exprs.at(imp_a.get()).is_pure);
 
     // 9f. Recursive fixpoint (> kMaxConstUnroll) with local #allocate_val + #drop widens and preserves closed static frame layout
     auto add_op = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "a", "step"}}));
@@ -533,9 +533,9 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
             std::get<Ast::AstProtoVal>(std::get<Ast::ValueExpr>(std::get<Ast::BuiltinExpr>(blk_fix->node).args[0]->node).value.data).ast->node
         ).items.back()->node).args[0];
     auto r_fix = Opt::const_propagation(make_deref(blk_fix), ao);
-    assert(r_fix.frame_summaries.at(blk_fix.get()).is_static_layout);
-    assert(!r_fix.expr_summaries.at(read_i_after.get()).is_const());
-    assert(r_fix.expr_summaries.at(read_i_after.get()).shape_layout(r_fix.rt->shapes) ==
+    assert(r_fix.exprs.at(blk_fix.get()).frame.value().is_static_layout);
+    assert(!r_fix.exprs.at(read_i_after.get()).value.is_const());
+    assert(r_fix.exprs.at(read_i_after.get()).value.shape_layout(r_fix.rt->shapes) ==
            reinterpret_cast<const Runtime::ShapeLayout*>(r_fix.rt->shapes.raw8_shape));
 
     // 9g. Short bounded constant loop (<= kMaxConstUnroll) folds to exact constant
@@ -552,10 +552,10 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
             std::get<Ast::AstProtoVal>(std::get<Ast::ValueExpr>(std::get<Ast::BuiltinExpr>(blk_unroll->node).args[0]->node).value.data).ast->node
         ).items.back()->node).args[0];
     auto r_unroll = Opt::const_propagation(make_deref(blk_unroll), ao);
-    assert(r_unroll.expr_summaries.at(read_u_after.get()).is_const());
+    assert(r_unroll.exprs.at(read_u_after.get()).value.is_const());
     {
         uint64_t v = 0;
-        std::memcpy(&v, std::get<Runtime::Value>(r_unroll.expr_summaries.at(read_u_after.get()).data).ptr, 8);
+        std::memcpy(&v, std::get<Runtime::Value>(r_unroll.exprs.at(read_u_after.get()).value.data).ptr, 8);
         assert(v == 3);
     }
 
@@ -583,7 +583,7 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
     auto check_probe = [&](const char* sym, uint8_t expected) {
         auto root = zptr_probe(sym);
         auto r = Opt::const_propagation(root, ao);
-        const auto& av = r.expr_summaries.at(root.get());
+        const auto& av = r.exprs.at(root.get()).value;
         assert(av.is_const());
         assert(std::get<Runtime::Value>(av.data).ptr[0] == expected);
     };
