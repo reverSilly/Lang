@@ -8,10 +8,10 @@ namespace reverSilly::Lang::Opt {
 
 struct InlineOptions {
     bool enabled = true;
-    size_t max_body_nodes = 64;        // Max Expr nodes for inlining `#evaluate(AstProtoVal)`.
-    size_t max_block_clone_nodes = 256;// Max Expr nodes for cloning shared `#block(AstProtoVal, ...)` bodies (0 disables).
-    size_t max_inline_depth = 4;       // Max nested #evaluate/#block expansion depth.
-    size_t max_added_nodes = 8192;     // Global cap on added Expr nodes across the whole AST.
+    size_t max_body_nodes = 256;       // Max shallow Expr nodes for inlining `#evaluate(AstProtoVal)`.
+    size_t max_block_clone_nodes = 256;// Max shallow Expr nodes for cloning shared `#block`/`#branch` bodies (0 disables).
+    size_t max_inline_depth = 1;       // Layer-by-layer expansion: 1 layer per pass, letting ConstProp simplify in between.
+    size_t max_added_nodes = 8192;    // Global cap on added Expr nodes per pass.
     size_t max_recursive_unroll = 0;   // 0 disables recursive expansion; >0 allows bounded self-unrolling.
 };
 

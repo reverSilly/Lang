@@ -286,7 +286,7 @@ static void test_ffi_bind_ptr_two_stage_indirect_call() {
                rt.allocate_val(rt.push<int32_t>(rt.shapes.raw4_shape, 23), false));
 
     // Stage 1 (compile-time): bind_ptr({ fn := target_fn, abi }) -> FfiBindPtrProto (stageable)
-    // Stage 2 (runtime): #evaluate(binder) reading `target_fn` -> BoundFfiProto (non-stageable)
+    // Stage 2 (runtime): #evaluate(binder) reading `target_fn` -> NativeProto (non-stageable)
     // Stage 3 (runtime): #evaluate(bound) reading clean `0`, `1` args -> 42
     Value res = ev.run(fe.parse(R"(
         #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;

@@ -165,63 +165,23 @@ std::string make_snippet(const Ast::ExprPtr& ast, const Analysis::AstIndex* idx 
 
 std::map<int32_t, ProtoMeta> compute_proto_meta(const Analysis::ExtractedFacts& facts) {
     std::map<int32_t, int> shallow;
-    std::unordered_map<int32_t, int32_t> e2p, ecval, vproto, eb, arg0;
+    std::unordered_map<int32_t, int32_t> e2p;
     for (auto [e, p] : facts.in_proto) {
         e2p[e] = p;
         shallow[p]++;
     }
-    for (auto [e, v] : facts.expr_const_val) ecval[e] = v;
-    for (auto [v, p] : facts.val_proto) vproto[v] = p;
-    for (auto [e, k] : facts.expr_builtin) eb[e] = k;
-    for (auto [e, idx, a] : facts.expr_arg) {
-        if (idx == 0) arg0[e] = a;
-    }
-
-    // Build proto -> referenced child AST protos adjacency for transitive expr count.
     std::unordered_set<int32_t> ast_protos(facts.is_ast_proto.begin(), facts.is_ast_proto.end());
-    std::unordered_map<int32_t, std::vector<int32_t>> val_children;
-    for (auto [v, sym, cv] : facts.struct_field) {
-        (void)sym;
-        val_children[v].push_back(cv);
-    }
-
-    auto collect_val_protos = [&](int32_t root_v, std::unordered_set<int32_t>& out_p) {
-        std::vector<int32_t> stack{root_v};
-        std::unordered_set<int32_t> seen_v;
-        while (!stack.empty()) {
-            int32_t v = stack.back();
-            stack.pop_back();
-            if (!seen_v.insert(v).second) continue;
-            if (auto it = vproto.find(v); it != vproto.end() && ast_protos.count(it->second)) {
-                out_p.insert(it->second);
-            }
-            if (auto it = val_children.find(v); it != val_children.end()) {
-                for (int32_t cv : it->second) stack.push_back(cv);
-            }
-        }
-    };
-
     std::unordered_map<int32_t, std::unordered_set<int32_t>> proto_deps;
     std::map<int32_t, int> refs, eval_refs, block_refs;
-    for (auto [e, v] : facts.expr_const_val) {
-        if (auto it = vproto.find(v); it != vproto.end() && ast_protos.count(it->second)) {
-            refs[it->second]++;
-        }
-        collect_val_protos(v, proto_deps[e2p[e]]);
+    for (auto [ev, p] : facts.cp_eval_target) {
+        if (ast_protos.count(p)) { eval_refs[p]++; refs[p]++; proto_deps[e2p[ev]].insert(p); }
     }
-
-    const int32_t k_eval = static_cast<int32_t>(Ast::BuiltinKind::Evaluate);
-    const int32_t k_block = static_cast<int32_t>(Ast::BuiltinKind::Block);
-    for (auto [e, k] : eb) {
-        if (k != k_eval && k != k_block) continue;
-        auto a0 = arg0.find(e);
-        if (a0 == arg0.end()) continue;
-        auto cv = ecval.find(a0->second);
-        if (cv == ecval.end()) continue;
-        auto vp = vproto.find(cv->second);
-        if (vp == vproto.end() || !ast_protos.count(vp->second)) continue;
-        if (k == k_eval) eval_refs[vp->second]++;
-        else block_refs[vp->second]++;
+    for (auto [blk, p] : facts.cp_block_target) {
+        if (ast_protos.count(p)) { block_refs[p]++; refs[p]++; proto_deps[e2p[blk]].insert(p); }
+    }
+    for (auto [br, idx, p] : facts.cp_branch_target) {
+        (void)idx;
+        if (ast_protos.count(p)) { refs[p]++; proto_deps[e2p[br]].insert(p); }
     }
 
     std::map<int32_t, ProtoMeta> meta;
@@ -282,22 +242,24 @@ void dump_facts(const fs::path& dir,
     write_facts_2(dir, "proto_root", facts.proto_root);
     write_facts_2(dir, "expr_builtin", facts.expr_builtin);
     write_facts_3(dir, "expr_arg", facts.expr_arg);
-    write_facts_2(dir, "expr_seq_last", facts.expr_seq_last);
     write_facts_3(dir, "expr_seq_item", facts.expr_seq_item);
     write_facts_2(dir, "expr_seq_len", facts.expr_seq_len);
     write_facts_2(dir, "expr_arg_count", facts.expr_arg_count);
-    write_facts_2(dir, "expr_const_val", facts.expr_const_val);
-    write_facts_2(dir, "val_type_shape", facts.val_type_shape);
-    write_facts_2(dir, "val_sym", facts.val_sym);
-    write_facts_2(dir, "val_proto", facts.val_proto);
-    write_facts_2(dir, "val_shape", facts.val_shape);
-    write_facts_2(dir, "val_raw1", facts.val_raw1);
-    write_facts_3(dir, "struct_field", facts.struct_field);
-    write_facts_3(dir, "shape_field", facts.shape_field);
+    write_facts_1(dir, "expr_is_value", facts.expr_is_value);
     write_facts_1(dir, "is_ast_proto", facts.is_ast_proto);
-    write_facts_2(dir, "proto_return_shape", facts.proto_return_shape);
+    write_facts_1(dir, "is_non_ast_proto", facts.is_non_ast_proto);
     write_facts_1(dir, "proto_may_escape_this", facts.proto_may_escape_this);
-    write_facts_2(dir, "intrinsic_reads_slot", facts.intrinsic_reads_slot);
+    write_facts_2(dir, "cp_eval_target", facts.cp_eval_target);
+    write_facts_1(dir, "cp_eval_unknown", facts.cp_eval_unknown);
+    write_facts_2(dir, "cp_block_target", facts.cp_block_target);
+    write_facts_1(dir, "cp_block_unknown", facts.cp_block_unknown);
+    write_facts_3(dir, "cp_branch_target", facts.cp_branch_target);
+    write_facts_2(dir, "cp_branch_unknown", facts.cp_branch_unknown);
+    write_facts_2(dir, "cp_branch_dead", facts.cp_branch_dead);
+    write_facts_1(dir, "cp_frame_layout_ok", facts.cp_frame_layout_ok);
+    write_facts_2(dir, "cp_expr_ptr_frame", facts.cp_expr_ptr_frame);
+    write_facts_2(dir, "cp_expr_ptr_slot", facts.cp_expr_ptr_slot);
+    write_facts_1(dir, "cp_expr_ptr_unknown", facts.cp_expr_ptr_unknown);
 
     {
         std::ofstream f(dir / "sym_table.tsv");
@@ -332,8 +294,12 @@ int main(int argc, char** argv) {
             root_ast = std::move(inl.root);
             inline_stats = inl.stats;
         }
-        auto facts = Analysis::extract_facts(root_ast);
-        auto res = Analysis::analyze_ast(root_ast);
+        Opt::ConstPropOptions cp_opts;
+        cp_opts.analyze_only = true;
+        cp_opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
+        auto cp = Opt::const_propagation(root_ast, cp_opts);
+        auto facts = Analysis::extract_facts(root_ast, cp);
+        auto res = Analysis::analyze_ast(root_ast, cp);
         auto meta = compute_proto_meta(facts);
 
         if (!opts.dump_facts_dir.empty()) {
@@ -361,7 +327,7 @@ int main(int argc, char** argv) {
                       << " static_frames=" << res.stats.static_frames
                       << " monomorphic_blocks=" << res.stats.monomorphic_blocks
                       << " always_breaks=" << res.frame_always_breaks.size()
-                      << " ft_plans=" << res.frame_fallthrough_plans.size() << "\n";
+                      << " cp_frames=" << cp.frame_summaries.size() << "\n";
             std::cout << "evals=" << res.stats.total_eval_sites
                       << " monomorphic_evals=" << res.stats.monomorphic_evals << "\n";
 

@@ -192,6 +192,7 @@ std::vector<std::pair<std::string_view, Runtime::Value>> tier1_modules(Runtime::
         {"field_map", build_field_map_module(rt)},
         {"shapes", build_shapes_module(rt)},
         {"symbols", build_symbols_module(rt)},
+        {"cli", build_cli_module(rt)},
         {"intrinsics", build_intrinsics_module(rt)},
     };
 }

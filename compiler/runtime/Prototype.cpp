@@ -73,7 +73,6 @@ uint64_t PrototypeArena::create_native(std::string extern_name, NativeFn fn) {
 }
 uint64_t PrototypeArena::create_ffi_extern(FfiBinding binding) { return emplace(FfiProto{std::move(binding)}); }
 uint64_t PrototypeArena::create_ffi_bind_ptr(FfiBindPtrSpec spec) { return emplace(FfiBindPtrProto{spec}); }
-uint64_t PrototypeArena::create_bound_ffi(BoundFfiSpec spec) { return emplace(BoundFfiProto{spec}); }
 uint64_t PrototypeArena::create_intrinsic(IntrinsicSpec spec) { return emplace(IntrinsicProto{spec}); }
 
 const PrototypeObject* PrototypeArena::get(uint64_t addr) const {
@@ -300,12 +299,6 @@ Value eval_intrinsic(RuntimeContext& rt, const IntrinsicSpec& spec) {
                         rt.as<FieldMapInline>(in[0]), rt.as<SymbolId>(in[1]), rt.as<PointerLayout>(in[2]));
                     return rt.push(rt.shapes.field_map_shape, next);
                 }
-                case K::FieldMapPtrShape: {
-                    auto ptr = rt.as<PointerLayout>(in[0]);
-                    PointerLayout out{};
-                    lang_bc_field_map_ptr_shape(&ptr, rt.shapes.shape_meta, &out);
-                    return rt.make_pointer(out);
-                }
                 case K::InternShape:
                     return rt.make_pointer(rt.intern_shape(rt.as<ShapeLayout>(in[0])));
                 case K::SymbolByteLen:
@@ -322,6 +315,10 @@ Value eval_intrinsic(RuntimeContext& rt, const IntrinsicSpec& spec) {
                     return rt.bytes_slice(in[0], rt.as<uint64_t>(in[1]), rt.as<uint64_t>(in[2]));
                 case K::BytesConcat:
                     return rt.bytes_concat(in[0], in[1]);
+                case K::CliArgCount:
+                    return rt.push<uint64_t>(rt.shapes.raw8_shape, rt.cli_arg_count());
+                case K::CliArgAt:
+                    return rt.cli_arg_at(rt.as<uint64_t>(in[0]));
             }
             throw std::runtime_error("Runtime::eval_intrinsic: unknown RuntimeIntrinsicKind");
         },
@@ -349,10 +346,9 @@ EvalOutcome eval_sync_proto(RuntimeContext& rt, uint64_t proto_addr) {
         if (!fn_ptr) {
             throw std::runtime_error("#evaluate: ffi.bind_ptr received null function pointer");
         }
-        val = rt.make_proto(rt.prototypes.create_bound_ffi(BoundFfiSpec{
-            fn_ptr, p->spec.args_shape_addr, p->spec.ret_shape_addr, p->spec.cc}));
-    } else if (const auto* p = std::get_if<BoundFfiProto>(&obj->payload)) {
-        val = rt.ffi_cache.call_bound(rt, p->spec);
+        NativeFn bound_fn = rt.ffi_cache.bind_fn_ptr(
+            rt, fn_ptr, p->spec.args_shape_addr, p->spec.ret_shape_addr, p->spec.cc);
+        val = rt.make_proto(rt.prototypes.create_native("ffi.bound_ptr", std::move(bound_fn)));
     } else if (const auto* p = std::get_if<IntrinsicProto>(&obj->payload)) {
         val = eval_intrinsic(rt, p->spec);
     }

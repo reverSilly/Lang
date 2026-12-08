@@ -258,6 +258,14 @@ Value lang_rt_bytes_slice(LangRtCtx* ctx, Value bytes_val, uint64_t start, uint6
     return aot_try([&] { return ctx->rt.bytes_slice(bytes_val, start, len); });
 }
 
+uint64_t lang_rt_cli_arg_count(LangRtCtx* ctx) {
+    return ctx ? ctx->rt.cli_arg_count() : 0;
+}
+
+Value lang_rt_cli_arg_at(LangRtCtx* ctx, uint64_t index) {
+    return aot_try([&] { return ctx->rt.cli_arg_at(index); });
+}
+
 Value lang_rt_bytes_concat(LangRtCtx* ctx, Value lhs_val, Value rhs_val) {
     return aot_try([&] { return ctx->rt.bytes_concat(lhs_val, rhs_val); });
 }
@@ -301,6 +309,15 @@ Value lang_rt_bind(LangRtCtx* ctx, Value sym_val, Value ptr_val) {
 void lang_rt_drop(LangRtCtx* ctx, Value ptr_val) {
     const auto p = unbox<PointerLayout>(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#drop: argument must be a Pointer");
     aot_try([&] { ctx->rt.active_coro->drop_in_chain(p); return 0; });
+}
+
+Value lang_rt_move(LangRtCtx* ctx, Value ptr_val) {
+    const auto p = unbox<PointerLayout>(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#move: argument must be a Pointer");
+    return aot_try([&] {
+        Value val = ctx->rt.deref(p);
+        ctx->rt.active_coro->drop_in_chain(p);
+        return val;
+    });
 }
 
 Value lang_rt_deref(LangRtCtx* ctx, Value ptr_val) {

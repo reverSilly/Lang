@@ -74,11 +74,14 @@ static void test_cli_args_and_slots() {
     LangRtCtx* ctx = lang_rt_ctx_create_with_stacks(2, argv, 0, 0);
 
     uint8_t* m0 = lang_rt_scratch_mark(ctx);
+    assert(lang_rt_cli_arg_count(ctx) == 2);
+    Value arg1 = lang_rt_cli_arg_at(ctx, 1);
+    assert(arg1.shape()->size == 5 && std::memcmp(arg1.ptr, "hello", 5) == 0);
     Value self = lang_rt_this(ctx);
     Value p_args = aot_field(ctx, self, "args");
-    Value p_cnt = aot_field(ctx, p_args, "count");
-    Value v_cnt = lang_rt_deref(ctx, p_cnt);
-    assert(read_u64(ctx, v_cnt) == 2);
+    reverSilly::Lang::Runtime::PointerLayout pl{};
+    std::memcpy(&pl, p_args.ptr, sizeof(pl));
+    assert(pl.is_null());
     lang_rt_scratch_reset(ctx, m0);
 
     // Mutable slot write + deref + drop

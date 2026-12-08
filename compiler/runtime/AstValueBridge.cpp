@@ -76,7 +76,7 @@ Ast::AstShape reify_shape(const Utility::SymbolPool& symbols, const ShapeLayout*
         for (uint32_t i = 0; i < sl->fields.count; ++i) {
             const auto* sub = reinterpret_cast<const ShapeLayout*>(arr[i].sub_shape_addr());
             out.fields.push_back(Ast::AstField{
-                std::string(symbols.name(arr[i].sym)),
+                arr[i].sym == 0 ? std::string{} : std::string(symbols.name(arr[i].sym)),
                 arr[i].offset(),
                 reify_shape(symbols, sub),
                 arr[i].mutability(),
@@ -103,7 +103,7 @@ uint64_t intern_ast_shape(Utility::SymbolPool& symbols, ShapeArena& shapes, cons
     entries.reserve(ordered.size());
     for (const Ast::AstField* f : ordered) {
         FieldEntry fe{};
-        fe.sym = symbols.intern(f->name);
+        fe.sym = f->name.empty() ? 0ULL : symbols.intern(f->name);
         fe.state = static_cast<uint8_t>(SlotState::Live);
         fe.rel_ptr = PointerLayout{f->offset, intern_ast_shape(symbols, shapes, f->shape), f->mutability};
         entries.push_back(fe);
@@ -114,7 +114,14 @@ uint64_t intern_ast_shape(Utility::SymbolPool& symbols, ShapeArena& shapes, cons
 Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val) {
     if (val.shape_addr == rt.shapes.symbol_shape) {
         auto id = rt.as<SymbolId>(val);
-        return Ast::AstValue{Ast::SymbolVal{std::string(rt.symbols.name(id))}};
+        try {
+            return Ast::AstValue{Ast::SymbolVal{std::string(rt.symbols.name(id))}};
+        } catch (const std::out_of_range& ex) {
+            throw std::runtime_error(ex.what());
+        }
+    }
+    if (val.shape_addr == rt.shapes.field_map_shape || val.shape_addr == rt.shapes.field_entry_shape) {
+        throw std::runtime_error("ast.value: runtime FieldMap/FieldEntry cannot be embedded");
     }
     if (val.shape_addr == rt.shapes.shape_meta) {
         throw std::runtime_error(
@@ -166,11 +173,7 @@ Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val) {
             [&](const NativeProto& p) -> Ast::AstValue {
                 throw std::runtime_error(
                     "ast.value: NativeProto '" + p.extern_name +
-                    "' is host-only and cannot be embedded in standalone Ast");
-            },
-            [&](const BoundFfiProto&) -> Ast::AstValue {
-                throw std::runtime_error(
-                    "ast.value: BoundFfiProto holds a runtime function pointer and cannot be embedded in standalone Ast");
+                    "' is runtime-bound and cannot be embedded in standalone Ast");
             },
         }, obj->payload);
     }
@@ -193,7 +196,7 @@ Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val) {
         const auto* sub = reinterpret_cast<const ShapeLayout*>(arr[i].sub_shape_addr());
         Value fv{arr[i].sub_shape_addr(), (sub && sub->size > 0) ? (val.ptr + arr[i].offset()) : nullptr};
         st.fields.push_back(Ast::AstStructField{
-            std::string(rt.symbols.name(arr[i].sym)),
+            arr[i].sym == 0 ? std::string{} : std::string(rt.symbols.name(arr[i].sym)),
             arr[i].offset(),
             reify_ast_value(rt, fv),
             arr[i].mutability(),

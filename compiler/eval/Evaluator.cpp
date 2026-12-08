@@ -49,10 +49,13 @@ CoroEntry Evaluator::run_proto_entry(uint64_t proto_addr, bool* out_is_break) {
 }
 
 EvalTask Evaluator::eval_block_into(
-    uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr) {
+    uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr, uint8_t* scratch_mark) {
     Runtime::BlockScope scope(rt);
     for (const auto& seed : seeds) {
         scope.bind_seed(seed.sym, seed.val, seed.is_mut);
+    }
+    if (scratch_mark) {
+        rt.reset(scratch_mark);
     }
     EvalOutcome out = co_await eval_proto(proto_addr);
     co_return EvalOutcome{scope.finish(out.is_break, out.value, dst_ptr), false};
@@ -206,7 +209,9 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
 
         case K::Evaluate: {
             expect_shape(args[0], rt.shapes.prototype_shape, "#evaluate: argument must be a Prototype");
-            EvalOutcome out = co_await eval_proto(rt.as<uint64_t>(args[0]));
+            const uint64_t proto_addr = rt.as<uint64_t>(args[0]);
+            rt.reset(m);
+            EvalOutcome out = co_await eval_proto(proto_addr);
             out.value = rt.commit(m, out.value);
             co_return out;
         }
@@ -232,7 +237,7 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
                 });
             }
             uint8_t* dst_ptr = rt.active_coro->frame_stack.mark();
-            EvalOutcome block_out = co_await eval_block_into(proto_addr, seeds, dst_ptr);
+            EvalOutcome block_out = co_await eval_block_into(proto_addr, seeds, dst_ptr, m);
             rt.reset(m);
             Runtime::PointerLayout slot_ptr = rt.current_frame()->register_live_slot(
                 block_out.value.ptr, block_out.value.shape_addr, is_mut);
@@ -313,6 +318,13 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
             rt.reset(m);
             co_return EvalOutcome{rt.make_unit(), false};
         }
+        case K::Move: {
+            expect_shape(args[0], rt.shapes.pointer_shape, "#move: argument must be a Pointer");
+            const auto ptr = rt.as<Runtime::PointerLayout>(args[0]);
+            Runtime::Value val = rt.deref(ptr);
+            rt.active_coro->drop_in_chain(ptr);
+            co_return EvalOutcome{rt.commit(m, val), false};
+        }
 
         case K::Deref: {
             expect_shape(args[0], rt.shapes.pointer_shape, "#deref: argument must be a Pointer");
@@ -371,6 +383,7 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
             expect_shape(args[2], rt.shapes.prototype_shape, "#branch: arg 2 must be a Prototype");
             bool cond = rt.as<uint8_t>(args[0]) != 0;
             uint64_t chosen = rt.as<uint64_t>(cond ? args[1] : args[2]);
+            rt.reset(m);
             EvalOutcome out = co_await eval_proto(chosen);
             out.value = rt.commit(m, out.value);
             co_return out;

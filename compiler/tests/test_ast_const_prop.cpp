@@ -506,6 +506,89 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
     }));
     auto r_pk = Opt::const_propagation(make_deref(blk_pk), ao);
     assert(r_pk.frame_summaries.at(blk_pk.get()).is_static_layout && r_pk.frame_summaries.at(blk_pk.get()).body_size >= 32 && r_pk.expr_is_pure.at(lit5.get()) && !r_pk.expr_is_pure.at(imp_a.get()));
+
+    // 9f. Recursive fixpoint (> kMaxConstUnroll) with local #allocate_val + #drop widens and preserves closed static frame layout
+    auto add_op = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "a", "step"}}));
+    auto lt_op = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::ULt, 8, "a", "lim"}}));
+    auto loop_step = P(B(BuiltinKind::Branch, {
+        B(BuiltinKind::Evaluate, {lt_op}),
+        P(S({
+            make_bind("tmp", make_raw8(99)),
+            B(BuiltinKind::Write, {make_this_field("a"), B(BuiltinKind::Evaluate, {add_op})}),
+            B(BuiltinKind::Drop, {make_this_field("tmp")}),
+            B(BuiltinKind::Evaluate, {make_deref_field("loop")}),
+        })),
+        P(make_raw1(0)),
+    }));
+    auto blk_fix = make_block(S({
+        make_bind("a", make_raw8(0), true),
+        make_bind("step", make_raw8(1)),
+        make_bind("lim", make_raw8(100)),
+        make_bind("loop", loop_step),
+        B(BuiltinKind::Evaluate, {make_deref_field("loop")}),
+        make_break(make_deref_field("a")),
+    }));
+    auto read_i_after = std::get<Ast::BuiltinExpr>(
+        std::get<Ast::SequenceExpr>(
+            std::get<Ast::AstProtoVal>(std::get<Ast::ValueExpr>(std::get<Ast::BuiltinExpr>(blk_fix->node).args[0]->node).value.data).ast->node
+        ).items.back()->node).args[0];
+    auto r_fix = Opt::const_propagation(make_deref(blk_fix), ao);
+    assert(r_fix.frame_summaries.at(blk_fix.get()).is_static_layout);
+    assert(!r_fix.expr_summaries.at(read_i_after.get()).is_const());
+    assert(r_fix.expr_summaries.at(read_i_after.get()).shape_layout(r_fix.rt->shapes) ==
+           reinterpret_cast<const Runtime::ShapeLayout*>(r_fix.rt->shapes.raw8_shape));
+
+    // 9g. Short bounded constant loop (<= kMaxConstUnroll) folds to exact constant
+    auto blk_unroll = make_block(S({
+        make_bind("a", make_raw8(0), true),
+        make_bind("step", make_raw8(1)),
+        make_bind("lim", make_raw8(3)),
+        make_bind("loop", loop_step),
+        B(BuiltinKind::Evaluate, {make_deref_field("loop")}),
+        make_break(make_deref_field("a")),
+    }));
+    auto read_u_after = std::get<Ast::BuiltinExpr>(
+        std::get<Ast::SequenceExpr>(
+            std::get<Ast::AstProtoVal>(std::get<Ast::ValueExpr>(std::get<Ast::BuiltinExpr>(blk_unroll->node).args[0]->node).value.data).ast->node
+        ).items.back()->node).args[0];
+    auto r_unroll = Opt::const_propagation(make_deref(blk_unroll), ao);
+    assert(r_unroll.expr_summaries.at(read_u_after.get()).is_const());
+    {
+        uint64_t v = 0;
+        std::memcpy(&v, std::get<Runtime::Value>(r_unroll.expr_summaries.at(read_u_after.get()).data).ptr, 8);
+        assert(v == 3);
+    }
+
+    auto W = [](const char* s) { return make_expr<ValueExpr>(AstValue(SymbolVal{std::string(s)})); };
+    // 9h. ShapedValue(pointer_shape) #field probing (z_ptr pattern: missing -> null ptr, present -> non-null shape_ptr)
+    auto eq8_op = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::EqBytes, 8, "lhs", "rhs"}}));
+    auto zptr_probe = [&](const char* probe_sym) {
+        auto mk_zptr = B(BuiltinKind::Block, {
+            P(S({make_bind("__ptr_tag", make_deref(make_block(S({}))))})),
+            make_raw1(0),
+            W("addr"), make_raw8(0), make_raw1(0),
+            W("shape_ptr"), make_deref(B(BuiltinKind::Field, {make_this_field("target_s"), W("addr")})), make_raw1(0),
+            W("mutability"), make_raw1(0), make_raw1(0),
+        });
+        auto target_val = make_deref(make_block(S({make_bind("x", make_raw8(7))})));
+        return make_deref(make_block(S({
+            make_bind("target_s", B(BuiltinKind::Shape, {target_val})),
+            make_bind("z_ptr", make_deref(mk_zptr)),
+            make_bind("dp", B(BuiltinKind::Field, {make_deref_field("z_ptr"), W(probe_sym)})),
+            make_bind("lhs", make_deref(B(BuiltinKind::Field, {make_this_field("dp"), W("shape_ptr")}))),
+            make_bind("rhs", make_raw8(0)),
+            make_break(B(BuiltinKind::Evaluate, {eq8_op})),
+        })));
+    };
+    auto check_probe = [&](const char* sym, uint8_t expected) {
+        auto root = zptr_probe(sym);
+        auto r = Opt::const_propagation(root, ao);
+        const auto& av = r.expr_summaries.at(root.get());
+        assert(av.is_const());
+        assert(std::get<Runtime::Value>(av.data).ptr[0] == expected);
+    };
+    check_probe("__destroy", 1);
+    check_probe("x", 0);
 }
 
 } // namespace

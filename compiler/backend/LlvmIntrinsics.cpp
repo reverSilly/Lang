@@ -55,10 +55,10 @@ LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
     };
     auto try_static_raw_bytes_slot = [&](std::string_view slot_name)
         -> std::optional<std::pair<llvm::Value*, uint64_t>> {
-        if (const StaticSlotLayout* slot = find_current_static_slot_by_name(slot_name)) {
-            const Ast::AstShape* sh = analysis_.shape_layout(slot->shape_id);
+        if (auto sp = find_current_intrinsic_slot(slot_name)) {
+            const Ast::AstShape* sh = analysis_.shape_layout(sp->target_shape_id);
             if (sh && sh->fields.empty() && sh->align == 1) {
-                return std::pair{emit_sf_slot_ptr(fn_ctx_.cur_sf_ptr, *slot), sh->size};
+                return std::pair{emit_static_place_ptr(*sp), sh->size};
             }
         }
         return std::nullopt;
@@ -176,15 +176,6 @@ LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
                         return DynVal{emit_push_bytes(
                             emit_builtin_shape_addr_const(BuiltinShapeKind::FieldEntry), out, 40, 8)};
                     }
-                    case K::FieldMapPtrShape: {
-                        llvm::Value* p = emit_read_slot_data_ptr("ptr");
-                        llvm::AllocaInst* out = create_entry_alloca(
-                            llvm_type_for_shape(Analysis::SH_POINTER), "fm.ptrsh");
-                        builder_.CreateCall(
-                            rt_fn("lang_bc_field_map_ptr_shape", void_ty_, {ptr_ty_, i64_ty_, ptr_ty_}),
-                            {p, emit_builtin_shape_addr_const(BuiltinShapeKind::Meta), out});
-                        return TypedVal{Analysis::SH_POINTER, out};
-                    }
                     case K::FieldMapInsert: {
                         llvm::Value* fm = emit_read_slot_data_ptr("map");
                         llvm::Value* sym = emit_read_slot_scalar("sym", i64_ty_);
@@ -270,6 +261,19 @@ LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
                         return DynVal{builder_.CreateCall(
                             rt_fn("lang_rt_bytes_concat", lang_val_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
                             {rt_ctx_arg(), lv, rv})};
+                    }
+                    case K::CliArgCount: {
+                        llvm::Value* r = builder_.CreateCall(
+                            rt_fn("lang_rt_cli_arg_count", i64_ty_, {ptr_ty_}),
+                            {rt_ctx_arg()});
+                        return emit_typed_scalar(Analysis::SH_RAW8, r);
+                    }
+                    case K::CliArgAt: {
+                        llvm::Value* idx = emit_read_slot_scalar("index", i64_ty_);
+                        ++fn_ctx_.scratch_ops_counter;
+                        return DynVal{builder_.CreateCall(
+                            rt_fn("lang_rt_cli_arg_at", lang_val_ty_, {ptr_ty_, i64_ty_}),
+                            {rt_ctx_arg(), idx})};
                     }
                 }
                 throw std::runtime_error("LlvmBackend: unknown RuntimeIntrinsicKind");

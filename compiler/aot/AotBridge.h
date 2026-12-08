@@ -82,6 +82,8 @@ reverSilly::Lang::Runtime::Value lang_rt_bytes_slice(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value bytes_val, uint64_t start, uint64_t len);
 reverSilly::Lang::Runtime::Value lang_rt_bytes_concat(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value lhs_val, reverSilly::Lang::Runtime::Value rhs_val);
+uint64_t lang_rt_cli_arg_count(LangRtCtx* ctx);
+reverSilly::Lang::Runtime::Value lang_rt_cli_arg_at(LangRtCtx* ctx, uint64_t index);
 
 // --- Core Builtins ---
 reverSilly::Lang::Runtime::Value lang_rt_this(LangRtCtx* ctx);
@@ -96,6 +98,7 @@ void lang_rt_touch(LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val);
 reverSilly::Lang::Runtime::Value lang_rt_bind(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value sym_val, reverSilly::Lang::Runtime::Value ptr_val);
 void lang_rt_drop(LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val);
+reverSilly::Lang::Runtime::Value lang_rt_move(LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val);
 
 reverSilly::Lang::Runtime::Value lang_rt_deref(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value ptr_val);

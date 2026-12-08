@@ -158,9 +158,21 @@ bool ShapeLayoutEq::layout_eq(const ShapeLayout& a, const ShapeLayout& b) noexce
     if (first_diff == n) return true;
 
     const uint32_t m = n - first_diff;
+    auto cmp = [](const FieldEntry* x, const FieldEntry* y) noexcept {
+        return entry_key_tuple(*x) < entry_key_tuple(*y);
+    };
+    constexpr uint32_t kStackCap = 64;
+    if (m <= kStackCap) {
+        const FieldEntry* sa[kStackCap];
+        const FieldEntry* sb[kStackCap];
+        for (uint32_t k = 0; k < m; ++k) { sa[k] = &ea[first_diff + k]; sb[k] = &eb[first_diff + k]; }
+        std::sort(sa, sa + m, cmp);
+        std::sort(sb, sb + m, cmp);
+        for (uint32_t k = 0; k < m; ++k) if (!entry_eq(*sa[k], *sb[k])) return false;
+        return true;
+    }
     std::vector<const FieldEntry*> sa(m), sb(m);
     for (uint32_t k = 0; k < m; ++k) { sa[k] = &ea[first_diff + k]; sb[k] = &eb[first_diff + k]; }
-    auto cmp = [](const FieldEntry* x, const FieldEntry* y) noexcept { return entry_key_tuple(*x) < entry_key_tuple(*y); };
     std::sort(sa.begin(), sa.end(), cmp);
     std::sort(sb.begin(), sb.end(), cmp);
     for (uint32_t k = 0; k < m; ++k) if (!entry_eq(*sa[k], *sb[k])) return false;

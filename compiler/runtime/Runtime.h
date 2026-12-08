@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 namespace reverSilly::Lang::Runtime {
 
@@ -28,6 +29,7 @@ public:
     Coroutine* active_coro = nullptr;
     uint64_t pending_reclaim_coro = 0;
     FfiDispatchCache ffi_cache;
+    std::vector<std::string> cli_args;
 
     explicit RuntimeContext(
         size_t frame_reserve = Utility::VirtualStack::kDefaultReserveBytes,
@@ -104,6 +106,8 @@ public:
     uint8_t bytes_at(Value v, uint64_t idx) const;
     Value bytes_slice(Value v, uint64_t start, uint64_t len);
     Value bytes_concat(Value lhs, Value rhs);
+    uint64_t cli_arg_count() const noexcept { return cli_args.size(); }
+    Value cli_arg_at(uint64_t index);
 
     // Unified single-path #field: zero open-frame special cases.
     PointerLayout field(const PointerLayout& ptr, SymbolId sym) const noexcept {

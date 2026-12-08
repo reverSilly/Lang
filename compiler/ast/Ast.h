@@ -41,6 +41,9 @@ enum class BuiltinKind : uint8_t {
     Branch,
     Break,
     Resume,
+
+    // Destructive move-out (deref + drop)
+    Move,
 };
 
 // Signedness is encoded directly into LLVM-aligned opcodes — zero redundant fields across all 5 variants.
@@ -72,7 +75,6 @@ enum class RuntimeIntrinsicKind : uint8_t {
     FieldMapGet,
     FieldMapAt,
     FieldMapInsert,
-    FieldMapPtrShape,
     InternShape,
     SymbolByteLen,
     SymbolByteAt,
@@ -81,6 +83,8 @@ enum class RuntimeIntrinsicKind : uint8_t {
     BytesAt,
     BytesSlice,
     BytesConcat,
+    CliArgCount,
+    CliArgAt,
 };
 
 struct Expr;
@@ -118,7 +122,7 @@ using AstIntrinsicSpec = std::variant<
     AstRuntimeOp>;
 
 // 8-variant standalone compile-time constant value (zero RuntimeContext dependency).
-// Strictly excludes all Pointer, Handle, NativeProto, and runtime-bound BoundFfiProto values.
+// Strictly excludes all Pointer, Handle, and runtime-bound NativeProto values.
 struct AstStructField;
 
 struct RawBytes {

@@ -55,10 +55,6 @@ private:
                 for (const auto& arg : b->args) if (arg) stack.push_back(arg.get());
             } else if (const auto* s = std::get_if<SequenceExpr>(&cur->node)) {
                 for (const auto& item : s->items) if (item) stack.push_back(item.get());
-            } else if (const auto* v = std::get_if<ValueExpr>(&cur->node)) {
-                if (const auto* ap = std::get_if<AstProtoVal>(&v->value.data); ap && ap->ast) {
-                    stack.push_back(ap->ast.get());
-                }
             }
         }
         return body_size_cache_.emplace(root.get(), visited.size()).first->second;
@@ -70,14 +66,19 @@ private:
         return count;
     }
 
-    static const ExprPtr* match_direct_proto(const BuiltinExpr& b) noexcept {
-        if (!((b.kind == BuiltinKind::Evaluate && b.args.size() == 1) ||
-              (b.kind == BuiltinKind::Block && b.args.size() >= 2)) || !b.args[0]) {
-            return nullptr;
-        }
-        const auto* ve = std::get_if<ValueExpr>(&b.args[0]->node);
+    static const ExprPtr* match_direct_proto_val(const ExprPtr& arg) noexcept {
+        if (!arg) return nullptr;
+        const auto* ve = std::get_if<ValueExpr>(&arg->node);
         const auto* ap = ve ? std::get_if<AstProtoVal>(&ve->value.data) : nullptr;
         return (ap && ap->ast) ? &ap->ast : nullptr;
+    }
+
+    static const ExprPtr* match_direct_proto(const BuiltinExpr& b) noexcept {
+        if (!((b.kind == BuiltinKind::Evaluate && b.args.size() == 1) ||
+              (b.kind == BuiltinKind::Block && b.args.size() >= 2))) {
+            return nullptr;
+        }
+        return match_direct_proto_val(b.args[0]);
     }
 
     void count_block_refs(const Expr* e, std::unordered_set<const Expr*>& seen) {
@@ -85,6 +86,10 @@ private:
         if (const auto* b = std::get_if<BuiltinExpr>(&e->node)) {
             if (b->kind == BuiltinKind::Block) {
                 if (const ExprPtr* body = match_direct_proto(*b)) ++block_proto_refs_[body->get()];
+            } else if (b->kind == BuiltinKind::Branch && b->args.size() == 3) {
+                for (size_t i = 1; i <= 2; ++i) {
+                    if (const ExprPtr* arm = match_direct_proto_val(b->args[i])) ++block_proto_refs_[arm->get()];
+                }
             }
             for (const auto& arg : b->args) count_block_refs(arg.get(), seen);
         } else if (const auto* s = std::get_if<SequenceExpr>(&e->node)) {
@@ -157,6 +162,13 @@ private:
         if (!expr) return nullptr;
         if (auto it = cow_cache_.find(expr.get()); it != cow_cache_.end()) return it->second;
 
+        if (const auto* b = std::get_if<BuiltinExpr>(&expr->node); b && b->args.empty()) {
+            if (!seen_zero_arg_.insert(expr.get()).second) {
+                return Ast::make_expr<BuiltinExpr>(b->kind, std::vector<ExprPtr>{});
+            }
+            return expr;
+        }
+
         ExprPtr result = expr;
         if (const auto* b = std::get_if<BuiltinExpr>(&expr->node)) {
             if (const ExprPtr* body = match_direct_proto(*b)) {
@@ -173,6 +185,35 @@ private:
                         return Ast::make_expr<BuiltinExpr>(b->kind, std::move(new_args));
                     }
                 }
+            } else if (b->kind == BuiltinKind::Branch && b->args.size() == 3) {
+                std::vector<ExprPtr> new_args;
+                bool branch_changed = false;
+                for (size_t i = 0; i < 3; ++i) {
+                    ExprPtr next_arg;
+                    if (i >= 1) {
+                        if (const ExprPtr* arm = match_direct_proto_val(b->args[i])) {
+                            if (auto it = block_proto_refs_.find(arm->get()); it != block_proto_refs_.end() && it->second > 1) {
+                                if (ExprPtr cloned = try_clone_body(*arm, 0, opts_.max_block_clone_nodes, stats_.cloned_block_sites)) {
+                                    next_arg = Ast::make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(cloned)}));
+                                    branch_changed = true;
+                                }
+                            }
+                        }
+                    }
+                    if (!next_arg) {
+                        next_arg = rewrite_cow(b->args[i]);
+                        if (next_arg.get() != b->args[i].get()) branch_changed = true;
+                    }
+                    if (branch_changed && new_args.empty()) {
+                        new_args.reserve(3);
+                        for (size_t j = 0; j < i; ++j) new_args.push_back(b->args[j]);
+                    }
+                    if (branch_changed) new_args.push_back(std::move(next_arg));
+                }
+                if (branch_changed) {
+                    return Ast::make_expr<BuiltinExpr>(b->kind, std::move(new_args));
+                }
+                return expr;
             }
             if (auto new_args = map_exprs_cow(b->args)) {
                 result = Ast::make_expr<BuiltinExpr>(b->kind, std::move(*new_args));
@@ -198,6 +239,9 @@ private:
 
         ExprPtr cloned;
         if (const auto* b = std::get_if<BuiltinExpr>(&expr->node)) {
+            if (b->args.empty()) {
+                return Ast::make_expr<BuiltinExpr>(b->kind, std::vector<ExprPtr>{});
+            }
             if (b->kind == BuiltinKind::Evaluate) {
                 if (const ExprPtr* body = match_direct_proto(*b)) {
                     if (ExprPtr inlined = try_clone_body(*body, depth, opts_.max_body_nodes, stats_.inlined_eval_sites)) {
@@ -211,9 +255,10 @@ private:
         } else if (const auto* s = std::get_if<SequenceExpr>(&expr->node)) {
             cloned = Ast::make_expr<SequenceExpr>(map_exprs_clone(s->items, depth, clone_map));
         } else if (const auto* v = std::get_if<ValueExpr>(&expr->node)) {
-            if (const auto* ap = std::get_if<AstProtoVal>(&v->value.data)) {
-                ExprPtr inner = ap->ast ? instantiate_cloned(ap->ast, depth, clone_map) : nullptr;
-                cloned = Ast::make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(inner)}));
+            if (std::holds_alternative<AstProtoVal>(v->value.data) || std::holds_alternative<StructVal>(v->value.data)) {
+                // Shallow layer-by-layer clone: keep nested AstProtoVal bodies untouched so
+                // AstConstProp can prune dead branches/fold targets before the next inline pass.
+                cloned = Ast::make_expr<ValueExpr>(v->value);
             } else if (std::holds_alternative<StructVal>(v->value.data)) {
                 AstValue copy = v->value;
                 (void)rewrite_value_cow(copy);
@@ -230,6 +275,7 @@ private:
     std::unordered_map<const Expr*, size_t> body_size_cache_;
     std::unordered_map<const Expr*, size_t> block_proto_refs_;
     std::unordered_map<const Expr*, ExprPtr> cow_cache_;
+    std::unordered_set<const Expr*> seen_zero_arg_;
     std::vector<const Expr*> active_stack_;
 };
 

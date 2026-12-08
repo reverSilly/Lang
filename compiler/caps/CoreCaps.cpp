@@ -96,7 +96,6 @@ Runtime::Value build_field_map_module(Runtime::RuntimeContext& rt) {
         {"get", runtime_intrinsic(rt, RK::FieldMapGet)},
         {"at", runtime_intrinsic(rt, RK::FieldMapAt)},
         {"insert", runtime_intrinsic(rt, RK::FieldMapInsert)},
-        {"ptr_shape", runtime_intrinsic(rt, RK::FieldMapPtrShape)},
     });
 }
 
@@ -206,6 +205,13 @@ Runtime::Value build_intrinsics_module(Runtime::RuntimeContext& rt) {
         {"bytes_at", runtime_intrinsic(rt, Runtime::RuntimeIntrinsicKind::BytesAt)},
         {"bytes_slice", runtime_intrinsic(rt, Runtime::RuntimeIntrinsicKind::BytesSlice)},
         {"bytes_concat", runtime_intrinsic(rt, Runtime::RuntimeIntrinsicKind::BytesConcat)},
+    });
+}
+
+Runtime::Value build_cli_module(Runtime::RuntimeContext& rt) {
+    return build_struct(rt, {
+        {"count", runtime_intrinsic(rt, Runtime::RuntimeIntrinsicKind::CliArgCount)},
+        {"at", runtime_intrinsic(rt, Runtime::RuntimeIntrinsicKind::CliArgAt)},
     });
 }
 

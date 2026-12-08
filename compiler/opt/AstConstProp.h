@@ -109,6 +109,7 @@ struct FrameSummary {
     uint64_t body_align = 1;
     const Runtime::ShapeLayout* closed_shape = nullptr;
     std::vector<uint64_t> closed_src_offsets;
+    const Runtime::ShapeLayout* break_shape = nullptr;
 };
 
 struct Diagnostic {
@@ -148,6 +149,7 @@ struct ConstPropResult {
     std::unordered_map<const Ast::Expr*, AbstractValue> expr_summaries;
     std::unordered_map<const Ast::Expr*, FrameSummary> frame_summaries;
     std::unordered_map<const Ast::Expr*, bool> expr_is_pure;
+    std::unordered_map<const Ast::Expr*, std::shared_ptr<const AbstractFrameShape>> intrinsic_frame_shapes;
 };
 
 ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptions& opts = {});

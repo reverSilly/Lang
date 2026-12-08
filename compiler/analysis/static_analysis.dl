@@ -1,14 +1,12 @@
 // ============================================================================
-// compiler/analysis/static_analysis.dl — Lang Core Static Analysis (0-CFA)
+// compiler/analysis/static_analysis.dl — Lang Core Static Analysis (RFC-006)
 //
-// Operates strictly on Standalone Core AST (3 Expr nodes, 8 AstValue variants,
-// 21 BuiltinKinds). Zero Layer 1 syntax assumptions.
-// See `std/design/STATIC_ANALYSIS.md` for full schema and stratification docs.
+// Consumes structural AST EDB + Expr*-keyed AstConstProp EDB (SSOT for values,
+// shapes, pointers, dead branch arms, and frame layouts). Computes call graph,
+// frame hierarchy, control-flow fallthrough greatest fixpoint, escape/suspension
+// propagation, cross-frame #drop guards, and StaticFrame eligibility.
 // ============================================================================
 
-// ----------------------------------------------------------------------------
-// Well-known BuiltinKind & primitive ShapeId constants
-// ----------------------------------------------------------------------------
 #define K_THIS            0
 #define K_CALLER          1
 #define K_IN              2
@@ -29,22 +27,12 @@
 #define K_BRANCH          17
 #define K_BREAK           18
 #define K_RESUME          19
-
-#define SH_UNIT           1
-#define SH_RAW1           2
-#define SH_RAW2           3
-#define SH_RAW4           4
-#define SH_RAW8           5
-#define SH_SYMBOL         6
-#define SH_POINTER        7
-#define SH_PROTOTYPE      8
-#define SH_HANDLE         9
+#define K_MOVE            20
 
 // ============================================================================
-// EDB (Input Facts extracted from deduplicated Core AST DAG by FactExtractor)
+// EDB: Structural AST + AstConstProp Facts
 // ============================================================================
 
-// Structural ownership & expression edges
 .decl in_proto(e: number, p: number)
 .input in_proto
 .decl proto_root(p: number, root_e: number)
@@ -53,440 +41,93 @@
 .input expr_builtin
 .decl expr_arg(e: number, idx: number, arg_e: number)
 .input expr_arg
-.decl expr_seq_last(seq_e: number, last_e: number)
-.input expr_seq_last
 .decl expr_seq_item(seq_e: number, idx: number, item_e: number)
 .input expr_seq_item
 .decl expr_seq_len(seq_e: number, len: number)
 .input expr_seq_len
 .decl expr_arg_count(e: number, cnt: number)
 .input expr_arg_count
+.decl expr_is_value(e: number)
+.input expr_is_value
 
-// Unified AstValue facts (symmetric across all 8 AstValue variants)
-.decl expr_const_val(e: number, v: number)
-.input expr_const_val
-.decl val_type_shape(v: number, sh: number)
-.input val_type_shape
-.decl val_sym(v: number, sym: number)
-.input val_sym
-.decl val_proto(v: number, p: number)
-.input val_proto
-.decl val_shape(v: number, sh: number)
-.input val_shape
-.decl val_raw1(v: number, byte_val: number)
-.input val_raw1
-.decl struct_field(v: number, field_sym: number, child_v: number)
-.input struct_field
-.decl shape_field(sh: number, field_sym: number, field_sh: number)
-.input shape_field
-
-// Prototype metadata
 .decl is_ast_proto(p: number)
 .input is_ast_proto
-.decl proto_return_shape(p: number, sh: number)
-.input proto_return_shape
+.decl is_non_ast_proto(p: number)
+.input is_non_ast_proto
 .decl proto_may_escape_this(p: number)
 .input proto_may_escape_this
-.decl intrinsic_reads_slot(p: number, sym: number)
-.input intrinsic_reads_slot
+
+// AstConstProp SSOT facts (Expr*-keyed)
+.decl cp_eval_target(ev_e: number, callee_p: number)
+.input cp_eval_target
+.decl cp_eval_unknown(ev_e: number)
+.input cp_eval_unknown
+.decl cp_block_target(blk_e: number, callee_p: number)
+.input cp_block_target
+.decl cp_block_unknown(blk_e: number)
+.input cp_block_unknown
+.decl cp_branch_target(br_e: number, idx: number, callee_p: number)
+.input cp_branch_target
+.decl cp_branch_unknown(br_e: number, idx: number)
+.input cp_branch_unknown
+.decl cp_branch_dead(br_e: number, idx: number)
+.input cp_branch_dead
+.decl cp_frame_layout_ok(f: number)
+.input cp_frame_layout_ok
+.decl cp_expr_ptr_frame(e: number, target_f: number)
+.input cp_expr_ptr_frame
+.decl cp_expr_ptr_slot(e: number, target_f: number)
+.input cp_expr_ptr_slot
+.decl cp_expr_ptr_unknown(e: number)
+.input cp_expr_ptr_unknown
 
 // ============================================================================
-// Stratum 1: Positive Mutual Fixed-Point (Call Graph, Frames, Values, Shapes)
+// Stratum 1: Positive Fixpoint (Call Graph, Frames, Fallthrough, Safety)
 // ============================================================================
 
-// Call graph & active expressions per frame (Frame 0 = root; #block b = Frame b)
 .decl proto_runs_in(p: number, f: number)
 .decl frame_parent(child_f: number, parent_f: number)
+.decl frame_ancestor(f: number, anc: number)
 .decl is_block_frame(f: number)
-.output is_block_frame
 .decl active_expr(f: number, e: number)
 .decl active_builtin(f: number, e: number, k: number)
-.decl active_seq_last(f: number, seq: number, last: number)
 
-// Call / target resolution per expression site
 .decl eval_target(ev_e: number, p: number)
 .decl block_target(blk_e: number, p: number)
 .decl branch_target(br_e: number, idx: number, p: number)
-.decl eval_has_unknown(ev_e: number)
-.decl block_has_unknown(blk_e: number)
-.decl branch_has_unknown(br_e: number, idx: number)
-.decl call_result_src(f: number, call_e: number, callee_p: number)
 
-// Abstract pointer relations (scoped by executing frame f)
-.decl ptr_frame(f: number, e: number, target_f: number)
-.decl ptr_slot(f: number, e: number, target_f: number, sym: number)
-.decl ptr_const_val(f: number, e: number, v: number)
-.decl ptr_alloc_val(f: number, e: number, alloc_e: number)
-.decl ptr_alloc_shape(f: number, e: number, sh: number)
-.decl ptr_field_shape(f: number, e: number, sh: number)
-.decl slot_ptr_frame(f: number, sym: number, target_f: number)
-.decl slot_ptr_slot(f: number, sym: number, target_f: number, target_sym: number)
-.decl slot_ptr_const_val(f: number, sym: number, v: number)
-.decl slot_ptr_field_shape(f: number, sym: number, sh: number)
-.decl slot_ptr_unknown(f: number, sym: number)
-
-// Values, static shapes, and ShapeVal targets (expressions, slots, proto exits)
-.decl expr_val(f: number, e: number, v: number)
-.decl slot_val(f: number, sym: number, v: number)
-.decl expr_type_shape(f: number, e: number, sh: number)
-.decl slot_type_shape(f: number, sym: number, sh: number)
-.decl expr_shape_val(f: number, e: number, sh: number)
-.decl slot_shape_val(f: number, sym: number, sh: number)
-.decl proto_result_val(p: number, f: number, v: number)
-.decl proto_result_shape(p: number, f: number, sh: number)
-.decl proto_result_shape_val(p: number, f: number, sh: number)
-.decl proto_result_unknown_val(p: number, f: number)
-.decl proto_result_unknown_shape(p: number, f: number)
-
-// Soundness: runtime-unknown values or shapes
-.decl expr_unknown_val(f: number, e: number)
-.decl expr_unknown_shape(f: number, e: number)
-.decl slot_unknown_val(f: number, sym: number)
-.decl slot_unknown_shape(f: number, sym: number)
-
-// Frame-level facts & StaticFrame disqualifiers
-.decl frame_has_slot(f: number, sym: number)
-.decl frame_escapes(f: number)
-.decl frame_dynamic_alloc(f: number)
-.decl frame_has_coro_or_unknown_write(f: number)
-
-// ----------------------------------------------------------------------------
-// 1.1 Entry & Control Flow (proto_runs_in / frame_parent / call targets)
-// ----------------------------------------------------------------------------
 proto_runs_in(0, 0).
 
 active_expr(f, e) :- in_proto(e, p), proto_runs_in(p, f).
 active_builtin(f, e, k) :- active_expr(f, e), expr_builtin(e, k).
-active_seq_last(f, seq, last) :- active_expr(f, seq), expr_seq_last(seq, last).
 
 is_block_frame(b),
 frame_parent(b, caller_f) :-
     active_builtin(caller_f, b, K_BLOCK).
 
+frame_ancestor(f, p) :- frame_parent(f, p).
+frame_ancestor(f, anc) :- frame_parent(f, p), frame_ancestor(p, anc).
+
 block_target(b, callee_p),
 proto_runs_in(callee_p, b) :-
-    active_builtin(caller_f, b, K_BLOCK),
-    expr_arg(b, 0, p_e), expr_val(caller_f, p_e, v), val_proto(v, callee_p).
-
-block_has_unknown(b) :-
-    active_builtin(caller_f, b, K_BLOCK),
-    expr_arg(b, 0, p_e), expr_unknown_val(caller_f, p_e).
+    active_builtin(_, b, K_BLOCK), cp_block_target(b, callee_p).
 
 eval_target(ev, callee_p),
 proto_runs_in(callee_p, f) :-
-    active_builtin(f, ev, K_EVALUATE),
-    expr_arg(ev, 0, p_e), expr_val(f, p_e, v), val_proto(v, callee_p).
-
-eval_has_unknown(ev) :-
-    active_builtin(f, ev, K_EVALUATE),
-    expr_arg(ev, 0, p_e), expr_unknown_val(f, p_e).
+    active_builtin(f, ev, K_EVALUATE), cp_eval_target(ev, callee_p).
 
 branch_target(br, idx, callee_p),
 proto_runs_in(callee_p, f) :-
-    active_builtin(f, br, K_BRANCH),
-    (idx = 1 ; idx = 2),
-    expr_arg(br, idx, p_e), expr_val(f, p_e, v), val_proto(v, callee_p).
+    active_builtin(f, br, K_BRANCH), (idx = 1 ; idx = 2),
+    !cp_branch_dead(br, idx), cp_branch_target(br, idx, callee_p).
 
-branch_has_unknown(br, idx) :-
-    active_builtin(f, br, K_BRANCH),
-    (idx = 1 ; idx = 2),
-    expr_arg(br, idx, p_e), expr_unknown_val(f, p_e).
-
-// ----------------------------------------------------------------------------
-// 1.2 Constants, Sequences, and Primitive Builtin Result Shapes
-// ----------------------------------------------------------------------------
-expr_val(f, e, v) :- active_expr(f, e), expr_const_val(e, v).
-expr_type_shape(f, e, sh) :- expr_val(f, e, v), val_type_shape(v, sh).
-expr_shape_val(f, e, sh) :- expr_val(f, e, v), val_shape(v, sh).
-
-// SequenceExpr inherits value, shape, shape_val, pointers, and unknownness from its last item
-expr_val(f, seq, v) :- active_seq_last(f, seq, last), expr_val(f, last, v).
-expr_type_shape(f, seq, sh) :- active_seq_last(f, seq, last), expr_type_shape(f, last, sh).
-expr_shape_val(f, seq, sh) :- active_seq_last(f, seq, last), expr_shape_val(f, last, sh).
-expr_unknown_val(f, seq) :- active_seq_last(f, seq, last), expr_unknown_val(f, last).
-expr_unknown_shape(f, seq) :- active_seq_last(f, seq, last), expr_unknown_shape(f, last).
-ptr_frame(f, seq, tf) :- active_seq_last(f, seq, last), ptr_frame(f, last, tf).
-ptr_slot(f, seq, tf, sym) :- active_seq_last(f, seq, last), ptr_slot(f, last, tf, sym).
-ptr_const_val(f, seq, v) :- active_seq_last(f, seq, last), ptr_const_val(f, last, v).
-ptr_alloc_val(f, seq, a) :- active_seq_last(f, seq, last), ptr_alloc_val(f, last, a).
-ptr_alloc_shape(f, seq, sh) :- active_seq_last(f, seq, last), ptr_alloc_shape(f, last, sh).
-
-// Known static result shapes of Core Builtins
-expr_type_shape(f, e, SH_POINTER) :-
-    active_builtin(f, e, k),
-    (k = K_THIS ; k = K_IN ; k = K_FIELD ; k = K_SHAPE ;
-     k = K_ALLOCATE ; k = K_ALLOCATE_VAL ; k = K_BLOCK ; k = K_CORO_ROOT_FRAME).
-expr_type_shape(f, e, SH_RAW1) :- active_builtin(f, e, k), (k = K_BIND ; k = K_DESTROY).
-expr_type_shape(f, e, SH_UNIT) :- active_builtin(f, e, k), (k = K_TOUCH ; k = K_DROP ; k = K_WRITE ; k = K_RESUME).
-expr_type_shape(f, e, SH_HANDLE) :- active_builtin(f, e, k), (k = K_NEW ; k = K_CALLER).
-
-// Builtins whose runtime value is not a static AstValue constant
-expr_unknown_val(f, e) :-
-    active_builtin(f, e, k),
-    (k = K_THIS ; k = K_CALLER ; k = K_IN ;
-     k = K_NEW ; k = K_DESTROY ; k = K_CORO_ROOT_FRAME ;
-     k = K_ALLOCATE ; k = K_ALLOCATE_VAL ; k = K_TOUCH ;
-     k = K_BIND ; k = K_DROP ; k = K_WRITE ; k = K_FIELD ;
-     k = K_BLOCK ; k = K_RESUME).
-
-// #shape(x) bridges expr_type_shape(x) -> expr_shape_val(#shape(x))
-expr_shape_val(f, e, sh) :- active_builtin(f, e, K_SHAPE), expr_arg(e, 0, x), expr_type_shape(f, x, sh).
-expr_unknown_val(f, e) :- active_builtin(f, e, K_SHAPE), expr_arg(e, 0, x), expr_unknown_shape(f, x).
-
-// ----------------------------------------------------------------------------
-// 1.3 Pointer Navigation (#this, #field) & Single-Hop Struct Projection
-// ----------------------------------------------------------------------------
-ptr_frame(f, e, f) :- active_builtin(f, e, K_THIS).
-
-.decl field_access(f: number, e: number, base: number, sym: number)
-field_access(f, e, base, sym) :-
-    active_builtin(f, e, K_FIELD),
-    expr_arg(e, 0, base), expr_arg(e, 1, key_e),
-    expr_val(f, key_e, kv), val_sym(kv, sym).
-
-ptr_slot(f, e, target_f, sym) :-
-    field_access(f, e, base, sym), ptr_frame(f, base, target_f).
-
-ptr_const_val(f, e, child_v) :-
-    field_access(f, e, base, field_sym),
-    ptr_slot(f, base, target_f, slot_sym),
-    slot_val(target_f, slot_sym, sv),
-    struct_field(sv, field_sym, child_v).
-
-ptr_const_val(f, e, child_v) :-
-    field_access(f, e, base, field_sym),
-    ptr_const_val(f, base, parent_v),
-    struct_field(parent_v, field_sym, child_v).
-
-ptr_field_shape(f, e, field_sh) :-
-    field_access(f, e, base, field_sym),
-    ptr_slot(f, base, target_f, slot_sym),
-    slot_type_shape(target_f, slot_sym, sh),
-    shape_field(sh, field_sym, field_sh).
-
-ptr_field_shape(f, e, field_sh) :-
-    field_access(f, e, base, field_sym),
-    ptr_field_shape(f, base, parent_sh),
-    shape_field(parent_sh, field_sym, field_sh).
-
-// ----------------------------------------------------------------------------
-// 1.4 Allocation, Binding, Deref, and Write (with #write Shape Invariance)
-// ----------------------------------------------------------------------------
-ptr_alloc_val(f, e, e) :- active_builtin(f, e, K_ALLOCATE_VAL).
-
-ptr_alloc_shape(f, e, sh) :-
-    active_builtin(f, e, K_ALLOCATE), expr_arg(e, 0, sh_e), expr_shape_val(f, sh_e, sh).
-
-frame_dynamic_alloc(f) :-
-    active_builtin(f, e, K_ALLOCATE), expr_arg(e, 0, sh_e), expr_unknown_val(f, sh_e).
-
-// Common #bind(const_sym, ptr_e) pattern
-.decl bind_target(f: number, b: number, sym: number, ptr_e: number)
-bind_target(f, b, sym, ptr_e) :-
-    active_builtin(f, b, K_BIND),
-    expr_arg(b, 0, sym_e), expr_val(f, sym_e, sv), val_sym(sv, sym),
-    expr_arg(b, 1, ptr_e).
-
-frame_has_slot(f, sym) :- bind_target(f, _, sym, _).
-
-.decl bind_alloc_val(f: number, sym: number, val_e: number)
-bind_alloc_val(f, sym, val_e) :-
-    bind_target(f, _, sym, ptr_e),
-    ptr_alloc_val(f, ptr_e, alloc_e),
-    expr_arg(alloc_e, 0, val_e).
-
-slot_val(f, sym, v) :- bind_alloc_val(f, sym, val_e), expr_val(f, val_e, v).
-slot_type_shape(f, sym, sh) :- bind_alloc_val(f, sym, val_e), expr_type_shape(f, val_e, sh).
-slot_shape_val(f, sym, sh) :- bind_alloc_val(f, sym, val_e), expr_shape_val(f, val_e, sh).
-slot_ptr_frame(f, sym, tf) :- bind_alloc_val(f, sym, val_e), ptr_frame(f, val_e, tf).
-slot_ptr_slot(f, sym, tf, tsym) :- bind_alloc_val(f, sym, val_e), ptr_slot(f, val_e, tf, tsym).
-slot_ptr_const_val(f, sym, v) :- bind_alloc_val(f, sym, val_e), ptr_const_val(f, val_e, v).
-slot_ptr_field_shape(f, sym, sh) :- bind_alloc_val(f, sym, val_e), ptr_field_shape(f, val_e, sh).
-slot_unknown_val(f, sym) :- bind_alloc_val(f, sym, val_e), expr_unknown_val(f, val_e).
-slot_unknown_shape(f, sym) :- bind_alloc_val(f, sym, val_e), expr_unknown_shape(f, val_e).
-
-// #bind(sym, #allocate(shape_ptr, _)) has known shape, unknown initial value
-slot_type_shape(f, sym, sh),
-slot_unknown_val(f, sym) :-
-    bind_target(f, _, sym, ptr_e), ptr_alloc_shape(f, ptr_e, sh).
-
-// #bind(sym, #block(...)) inherits block break/trivial-unit shape (fallthrough closed shapes resolved in post-pass)
-slot_type_shape(f, sym, sh),
-slot_unknown_val(f, sym) :-
-    bind_target(f, _, sym, ptr_e), expr_builtin(ptr_e, K_BLOCK),
-    frame_break_shape(ptr_e, sh).
-slot_type_shape(f, sym, SH_UNIT),
-slot_unknown_val(f, sym) :-
-    bind_target(f, _, sym, ptr_e), expr_builtin(ptr_e, K_BLOCK),
-    expr_arg_count(ptr_e, 2), block_target(ptr_e, bp),
-    proto_may_fallthrough(bp, ptr_e), proto_is_trivial_unit_fallthrough(bp).
-slot_unknown_val(f, sym),
-slot_unknown_shape(f, sym) :-
-    bind_target(f, _, sym, ptr_e), expr_builtin(ptr_e, K_BLOCK),
-    (block_has_unknown(ptr_e) ; frame_break_unknown_shape(ptr_e)).
-slot_unknown_val(f, sym),
-slot_unknown_shape(f, sym) :-
-    bind_target(f, _, sym, ptr_e), expr_builtin(ptr_e, K_BLOCK),
-    block_target(ptr_e, bp), proto_may_fallthrough(bp, ptr_e),
-    !proto_is_trivial_unit_fallthrough(bp).
-slot_unknown_val(f, sym),
-slot_unknown_shape(f, sym) :-
-    bind_target(f, _, sym, ptr_e), expr_builtin(ptr_e, K_BLOCK),
-    expr_arg_count(ptr_e, n), n > 2,
-    block_target(ptr_e, bp), proto_may_fallthrough(bp, ptr_e).
-
-// #bind(sym, ptr) from any other non-alloc/non-block pointer -> conservatively unknown
-slot_unknown_val(f, sym),
-slot_unknown_shape(f, sym) :-
-    bind_target(f, _, sym, ptr_e), expr_builtin(ptr_e, k), k != K_ALLOCATE_VAL, k != K_ALLOCATE, k != K_BLOCK.
-
-// #block(proto, is_mut, sym_i, val_i, mut_i, ...) initial frame seeding:
-// Each (sym_i, val_i, mut_i) triple is evaluated in caller_f and bound in child frame b.
-.decl block_seed(caller_f: number, child_f: number, sym: number, val_e: number)
-block_seed(caller_f, b, sym, val_e) :-
-    active_builtin(caller_f, b, K_BLOCK),
-    expr_arg(b, idx, sym_e), idx >= 2, (idx - 2) % 3 = 0,
-    expr_val(caller_f, sym_e, sv), val_sym(sv, sym),
-    expr_arg(b, idx + 1, val_e).
-
-frame_has_slot(b, sym) :- block_seed(_, b, sym, _).
-slot_val(b, sym, v) :- block_seed(cf, b, sym, val_e), expr_val(cf, val_e, v).
-slot_type_shape(b, sym, sh) :- block_seed(cf, b, sym, val_e), expr_type_shape(cf, val_e, sh).
-slot_shape_val(b, sym, sh) :- block_seed(cf, b, sym, val_e), expr_shape_val(cf, val_e, sh).
-slot_ptr_frame(b, sym, tf) :- block_seed(cf, b, sym, val_e), ptr_frame(cf, val_e, tf).
-slot_ptr_slot(b, sym, tf, tsym) :- block_seed(cf, b, sym, val_e), ptr_slot(cf, val_e, tf, tsym).
-slot_ptr_const_val(b, sym, v) :- block_seed(cf, b, sym, val_e), ptr_const_val(cf, val_e, v).
-slot_ptr_field_shape(b, sym, sh) :- block_seed(cf, b, sym, val_e), ptr_field_shape(cf, val_e, sh).
-slot_unknown_val(b, sym) :- block_seed(cf, b, sym, val_e), expr_unknown_val(cf, val_e).
-slot_unknown_shape(b, sym) :- block_seed(cf, b, sym, val_e), expr_unknown_shape(cf, val_e).
-
-// #write(dst_slot, val_e): Lang enforces shape invariance, while runtime value becomes unknown
-slot_unknown_val(target_f, sym),
-slot_ptr_unknown(target_f, sym) :-
-    active_builtin(f, w, K_WRITE), expr_arg(w, 0, dst_e), ptr_slot(f, dst_e, target_f, sym).
-
-// Common #deref(slot_ptr) pattern
-.decl deref_slot(f: number, e: number, target_f: number, sym: number)
-deref_slot(f, e, target_f, sym) :-
-    active_builtin(f, e, K_DEREF), expr_arg(e, 0, ptr_e), ptr_slot(f, ptr_e, target_f, sym).
-
-expr_val(f, e, v) :- deref_slot(f, e, tf, sym), slot_val(tf, sym, v).
-expr_type_shape(f, e, sh) :- deref_slot(f, e, tf, sym), slot_type_shape(tf, sym, sh).
-expr_shape_val(f, e, sh) :- deref_slot(f, e, tf, sym), slot_shape_val(tf, sym, sh).
-ptr_frame(f, e, tf2) :- deref_slot(f, e, tf, sym), slot_ptr_frame(tf, sym, tf2).
-ptr_slot(f, e, tf2, tsym2) :- deref_slot(f, e, tf, sym), slot_ptr_slot(tf, sym, tf2, tsym2).
-ptr_const_val(f, e, v) :- deref_slot(f, e, tf, sym), slot_ptr_const_val(tf, sym, v).
-ptr_field_shape(f, e, sh) :- deref_slot(f, e, tf, sym), slot_ptr_field_shape(tf, sym, sh).
-expr_unknown_val(f, e) :- deref_slot(f, e, tf, sym), slot_unknown_val(tf, sym).
-expr_unknown_shape(f, e) :- deref_slot(f, e, tf, sym), slot_unknown_shape(tf, sym).
-
-expr_unknown_val(f, e),
-expr_unknown_shape(f, e) :-
-    active_builtin(f, e, K_DEREF), expr_arg(e, 0, ptr_e),
-    expr_builtin(ptr_e, K_DEREF), expr_arg(ptr_e, 0, inner_p),
-    ptr_slot(f, inner_p, target_f, sym), slot_ptr_unknown(target_f, sym).
-
-// #deref(const_struct_field_ptr) and #deref(ptr_field_shape)
-expr_val(f, e, child_v) :-
-    active_builtin(f, e, K_DEREF), expr_arg(e, 0, ptr_e), ptr_const_val(f, ptr_e, child_v).
-expr_type_shape(f, e, field_sh) :-
-    active_builtin(f, e, K_DEREF), expr_arg(e, 0, ptr_e), ptr_field_shape(f, ptr_e, field_sh).
-
-// #deref(#in) is always runtime-unknown
-expr_unknown_val(f, e),
-expr_unknown_shape(f, e) :-
-    active_builtin(f, e, K_DEREF), expr_arg(e, 0, ptr_e), expr_builtin(ptr_e, K_IN).
-
-// Frame-level #break(val_e) results (distinct from proto normal exit; #block discards root on fallthrough)
-.decl proto_break_expr(p: number, f: number, val_e: number)
-proto_break_expr(p, f, val_e) :-
-    proto_runs_in(p, f), in_proto(brk, p),
-    expr_builtin(brk, K_BREAK), expr_arg(brk, 0, val_e).
-
-.decl frame_break_val(f: number, v: number)
-.decl frame_break_shape(f: number, sh: number)
-.decl frame_break_unknown_val(f: number)
-.decl frame_break_unknown_shape(f: number)
-
-frame_break_val(f, v) :- proto_break_expr(_, f, val_e), expr_val(f, val_e, v).
-frame_break_shape(f, sh) :- proto_break_expr(_, f, val_e), expr_type_shape(f, val_e, sh).
-frame_break_unknown_val(f) :- proto_break_expr(_, f, val_e), expr_unknown_val(f, val_e).
-frame_break_unknown_shape(f) :- proto_break_expr(_, f, val_e), expr_unknown_shape(f, val_e).
-
-// Pure EDB predicate: proto whose root is trivially empty/unit-fallthrough (no #bind)
-.decl proto_is_trivial_unit_fallthrough(p: number)
-proto_is_trivial_unit_fallthrough(p) :- is_ast_proto(p), proto_root(p, r), expr_builtin(r, K_THIS).
-proto_is_trivial_unit_fallthrough(p) :- is_ast_proto(p), proto_root(p, r), expr_seq_len(r, 0).
-proto_is_trivial_unit_fallthrough(p) :- is_ast_proto(p), proto_root(p, r), expr_const_val(r, _).
-
-// #deref(#block(p, _)): #break(v) yields break result; fallthrough yields SH_UNIT for trivial blocks
-.decl deref_block(f: number, e: number, blk_e: number)
-deref_block(f, e, blk_e) :-
-    active_builtin(f, e, K_DEREF), expr_arg(e, 0, blk_e), expr_builtin(blk_e, K_BLOCK).
-
-expr_val(f, e, v) :- deref_block(f, e, blk_e), frame_break_val(blk_e, v).
-expr_type_shape(f, e, sh) :- deref_block(f, e, blk_e), frame_break_shape(blk_e, sh).
-expr_type_shape(f, e, SH_UNIT) :-
-    deref_block(f, e, blk_e), expr_arg_count(blk_e, 2), block_target(blk_e, callee_p),
-    proto_may_fallthrough(callee_p, blk_e), proto_is_trivial_unit_fallthrough(callee_p).
-
-expr_unknown_val(f, e) :- deref_block(f, e, blk_e), block_has_unknown(blk_e).
-expr_unknown_val(f, e) :- deref_block(f, e, blk_e), frame_break_unknown_val(blk_e).
-expr_unknown_val(f, e) :-
-    deref_block(f, e, blk_e), block_target(blk_e, callee_p), proto_may_fallthrough(callee_p, blk_e).
-
-expr_unknown_shape(f, e) :- deref_block(f, e, blk_e), block_has_unknown(blk_e).
-expr_unknown_shape(f, e) :- deref_block(f, e, blk_e), frame_break_unknown_shape(blk_e).
-expr_unknown_shape(f, e) :-
-    deref_block(f, e, blk_e), block_target(blk_e, callee_p),
-    proto_may_fallthrough(callee_p, blk_e), !proto_is_trivial_unit_fallthrough(callee_p).
-expr_unknown_shape(f, e) :-
-    deref_block(f, e, blk_e), expr_arg_count(blk_e, n), n > 2,
-    block_target(blk_e, callee_p), proto_may_fallthrough(callee_p, blk_e).
-
-// ----------------------------------------------------------------------------
-// 1.5 Prototype Return Value / Shape Propagation (#evaluate, #branch, #break)
-// ----------------------------------------------------------------------------
-.decl proto_exit_expr(p: number, f: number, e: number)
-proto_exit_expr(p, f, r) :- proto_runs_in(p, f), is_ast_proto(p), proto_root(p, r).
-proto_exit_expr(p, f, val_e) :- proto_break_expr(p, f, val_e).
-
-proto_result_val(p, f, v) :- proto_exit_expr(p, f, e), expr_val(f, e, v).
-proto_result_shape(p, f, sh) :- proto_exit_expr(p, f, e), expr_type_shape(f, e, sh).
-proto_result_shape_val(p, f, sh) :- proto_exit_expr(p, f, e), expr_shape_val(f, e, sh).
-proto_result_unknown_val(p, f) :- proto_exit_expr(p, f, e), expr_unknown_val(f, e).
-proto_result_unknown_shape(p, f) :- proto_exit_expr(p, f, e), expr_unknown_shape(f, e).
-
-// Non-AST prototypes (Intrinsic / FfiExtern / FfiBindPtr): known return shape, runtime-unknown value
-proto_result_shape(p, f, sh),
-proto_result_unknown_val(p, f) :-
-    proto_runs_in(p, f), proto_return_shape(p, sh).
-
-// #evaluate(p) and #branch(c, t_p, e_p) both merge target prototypes' results
-call_result_src(f, ev, callee_p) :- active_builtin(f, ev, K_EVALUATE), eval_target(ev, callee_p).
-call_result_src(f, br, callee_p) :- active_builtin(f, br, K_BRANCH), branch_target(br, _, callee_p).
-
-expr_val(f, e, v) :- call_result_src(f, e, callee_p), proto_result_val(callee_p, f, v).
-expr_type_shape(f, e, sh) :- call_result_src(f, e, callee_p), proto_result_shape(callee_p, f, sh).
-expr_shape_val(f, e, sh) :- call_result_src(f, e, callee_p), proto_result_shape_val(callee_p, f, sh).
-expr_unknown_val(f, e) :- call_result_src(f, e, callee_p), proto_result_unknown_val(callee_p, f).
-expr_unknown_shape(f, e) :- call_result_src(f, e, callee_p), proto_result_unknown_shape(callee_p, f).
-
-expr_unknown_val(f, ev),
-expr_unknown_shape(f, ev) :-
-    active_builtin(f, ev, K_EVALUATE), eval_has_unknown(ev).
-
-// ----------------------------------------------------------------------------
-// 1.6 Control-Flow Fallthrough, Branch Scoping & Frame Disqualifiers (Stratum 1)
-// ----------------------------------------------------------------------------
-// Positive least-fixpoint `expr_may_fallthrough(f, e)`:
-// `!expr_may_fallthrough` in Stratum 2 is the exact greatest fixpoint of `always_breaks`.
+// Control-flow fallthrough least fixpoint (!expr_may_fallthrough == always_breaks greatest fixpoint)
 .decl expr_may_fallthrough(f: number, e: number)
 .decl seq_falls_through_after(f: number, seq_e: number, idx: number)
 .decl builtin_args_fallthrough_after(f: number, e: number, idx: number)
 .decl proto_may_fallthrough(p: number, f: number)
 
-expr_may_fallthrough(f, e) :- active_expr(f, e), expr_const_val(e, _).
+expr_may_fallthrough(f, e) :- active_expr(f, e), expr_is_value(e).
 expr_may_fallthrough(f, seq) :- active_expr(f, seq), expr_seq_len(seq, 0).
 
 seq_falls_through_after(f, seq, 0) :-
@@ -503,80 +144,48 @@ builtin_args_fallthrough_after(f, e, idx) :-
     builtin_args_fallthrough_after(f, e, idx - 1),
     expr_arg(e, idx, ai), expr_may_fallthrough(f, ai).
 
-// Non-control-flow builtins fall through iff all their arguments fall through.
 expr_may_fallthrough(f, e) :-
     active_builtin(f, e, k), k != K_BREAK, k != K_EVALUATE, k != K_BRANCH, expr_arg_count(e, 0).
 expr_may_fallthrough(f, e) :-
     active_builtin(f, e, k), k != K_BREAK, k != K_EVALUATE, k != K_BRANCH,
     expr_arg_count(e, n), n > 0, builtin_args_fallthrough_after(f, e, n - 1).
 
-// #evaluate falls through iff arg0 falls through and target may fall through.
 expr_may_fallthrough(f, ev) :-
-    active_builtin(f, ev, K_EVALUATE), builtin_args_fallthrough_after(f, ev, 0), eval_has_unknown(ev).
+    active_builtin(f, ev, K_EVALUATE), builtin_args_fallthrough_after(f, ev, 0), cp_eval_unknown(ev).
 expr_may_fallthrough(f, ev) :-
     active_builtin(f, ev, K_EVALUATE), builtin_args_fallthrough_after(f, ev, 0),
     eval_target(ev, callee_p), proto_may_fallthrough(callee_p, f).
 
-// #branch falls through iff cond falls through and at least one arm may fall through.
 expr_may_fallthrough(f, br) :-
-    active_builtin(f, br, K_BRANCH), builtin_args_fallthrough_after(f, br, 0), branch_has_unknown(br, _).
+    active_builtin(f, br, K_BRANCH), builtin_args_fallthrough_after(f, br, 0),
+    (idx = 1 ; idx = 2), !cp_branch_dead(br, idx), cp_branch_unknown(br, idx).
 expr_may_fallthrough(f, br) :-
     active_builtin(f, br, K_BRANCH), builtin_args_fallthrough_after(f, br, 0),
     branch_target(br, idx, callee_p), expr_arg(br, idx, arm_e),
     expr_may_fallthrough(f, arm_e), proto_may_fallthrough(callee_p, f).
 
 proto_may_fallthrough(p, f) :- proto_runs_in(p, f), is_ast_proto(p), proto_root(p, r), expr_may_fallthrough(f, r).
-proto_may_fallthrough(p, f) :- proto_runs_in(p, f), proto_return_shape(p, _).
+proto_may_fallthrough(p, f) :- proto_runs_in(p, f), is_non_ast_proto(p).
 
-// Track prototypes executing conditionally inside a #branch arm of frame f.
-.decl proto_runs_in_branch(p: number, f: number)
-proto_runs_in_branch(callee_p, f) :-
-    active_builtin(f, br, K_BRANCH), branch_target(br, _, callee_p).
-proto_runs_in_branch(callee_p, f) :-
-    proto_runs_in_branch(caller_p, f), in_proto(ev, caller_p),
-    expr_builtin(ev, K_EVALUATE), eval_target(ev, callee_p).
-proto_runs_in_branch(callee_p, f) :-
-    proto_runs_in_branch(caller_p, f), in_proto(br, caller_p),
-    expr_builtin(br, K_BRANCH), branch_target(br, _, callee_p).
+// Escape & coroutine suspension propagation (only #resume can suspend & expose ancestor frames)
+.decl ptr_into_frame(e: number, target_f: number)
+ptr_into_frame(e, tf) :- cp_expr_ptr_frame(e, tf).
+ptr_into_frame(e, tf) :- cp_expr_ptr_slot(e, tf).
 
-.decl frame_has_conditional_bind_or_drop(f: number)
-frame_has_conditional_bind_or_drop(f) :-
-    proto_runs_in_branch(p, f), in_proto(e, p), expr_builtin(e, k), (k = K_BIND ; k = K_DROP).
-
-// Frame escape & unsupported primitive checks (CORE_SPEC.md §4)
-.decl ptr_into_frame(f: number, e: number, target_f: number)
-ptr_into_frame(f, e, target_f) :- ptr_frame(f, e, target_f).
-ptr_into_frame(f, e, target_f) :- ptr_slot(f, e, target_f, _).
-
+.decl frame_escapes(f: number)
 frame_escapes(target_f) :-
-    active_builtin(f, r, K_RESUME), expr_arg(r, 1, val_e), ptr_into_frame(f, val_e, target_f).
+    active_builtin(_, r, K_RESUME), expr_arg(r, 1, val_e), ptr_into_frame(val_e, target_f).
 frame_escapes(f) :-
     proto_runs_in(p, f), proto_may_escape_this(p).
 
-frame_has_coro_or_unknown_write(f) :-
-    active_builtin(f, _, k),
-    (k = K_NEW ; k = K_CORO_ROOT_FRAME ; k = K_RESUME ;
-     k = K_CALLER ; k = K_IN ; k = K_DESTROY ; k = K_TOUCH).
+.decl frame_may_suspend(f: number)
+frame_may_suspend(f) :- active_builtin(f, _, K_RESUME).
+frame_may_suspend(anc) :- frame_may_suspend(f), frame_ancestor(f, anc).
 
 // ============================================================================
-// Stratum 2+: Stratified Negations, Aggregations, and Public IDB Outputs
+// Stratum 2+: Stratified Outputs (Monomorphic Calls, Always-Breaks, StaticFrame)
 // ============================================================================
 
-// Helpers: project across frames for expression-level facts
-.decl expr_sym_any(e: number, sym: number)
-expr_sym_any(e, sym) :- expr_val(_, e, v), val_sym(v, sym).
-.decl expr_raw1_any(e: number, b: number)
-expr_raw1_any(e, b) :- expr_val(_, e, v), val_raw1(v, b).
-.decl expr_has_unknown_val_any(e: number)
-expr_has_unknown_val_any(e) :- expr_unknown_val(_, e).
-.decl expr_has_unknown_shape_any(e: number)
-expr_has_unknown_shape_any(e) :- expr_unknown_shape(_, e).
-.decl expr_type_shape_any(e: number, sh: number)
-expr_type_shape_any(e, sh) :- expr_type_shape(_, e, sh).
-.decl expr_shape_val_any(e: number, sh: number)
-expr_shape_val_any(e, sh) :- expr_shape_val(_, e, sh).
-
-// 1-4. Unique constants, shapes, and monomorphic call sites
 #define UNIQUE_1_OUTPUT(OUT, CNT, IN, UNK) \
     .decl CNT(k: number, c: number) \
     CNT(k, c) :- IN(k, _), c = count : { IN(k, _) }. \
@@ -584,184 +193,45 @@ expr_shape_val_any(e, sh) :- expr_shape_val(_, e, sh).
     .output OUT \
     OUT(k, v) :- IN(k, v), CNT(k, 1), !UNK(k).
 
-UNIQUE_1_OUTPUT(expr_const_sym,       expr_sym_count,        expr_sym_any,       expr_has_unknown_val_any)
-UNIQUE_1_OUTPUT(expr_const_raw1,      expr_raw1_count,       expr_raw1_any,      expr_has_unknown_val_any)
-UNIQUE_1_OUTPUT(expr_static_shape,    expr_type_shape_count, expr_type_shape_any, expr_has_unknown_shape_any)
-UNIQUE_1_OUTPUT(expr_const_shape_val, expr_shape_val_count,  expr_shape_val_any, expr_has_unknown_val_any)
-UNIQUE_1_OUTPUT(monomorphic_eval,     eval_target_count,     eval_target,        eval_has_unknown)
-UNIQUE_1_OUTPUT(monomorphic_block,    block_target_count,    block_target,       block_has_unknown)
+UNIQUE_1_OUTPUT(monomorphic_block, block_target_count, block_target, cp_block_unknown)
+UNIQUE_1_OUTPUT(monomorphic_eval, eval_target_count, eval_target, cp_eval_unknown)
 
 .decl branch_target_count(br_e: number, idx: number, c: number)
 branch_target_count(br, idx, c) :- branch_target(br, idx, _), c = count : { branch_target(br, idx, _) }.
 .decl monomorphic_branch(br_e: number, idx: number, p: number)
 .output monomorphic_branch
 monomorphic_branch(br, idx, p) :-
-    branch_target(br, idx, p), branch_target_count(br, idx, 1), !branch_has_unknown(br, idx).
-
-// 5. Unique static pointer targets (frame pointers & slot pointers)
-.decl expr_frame_any(e: number, target_f: number)
-expr_frame_any(e, tf) :- ptr_frame(_, e, tf).
-.decl expr_slot_any(e: number, target_f: number, sym: number)
-expr_slot_any(e, tf, sym) :- ptr_slot(_, e, tf, sym).
-
-.decl expr_has_other_ptr(e: number)
-expr_has_other_ptr(e) :- ptr_const_val(_, e, _).
-expr_has_other_ptr(e) :- ptr_alloc_val(_, e, _).
-expr_has_other_ptr(e) :- ptr_alloc_shape(_, e, _).
-
-.decl expr_has_non_frame_ptr(e: number)
-expr_has_non_frame_ptr(e) :- expr_has_other_ptr(e).
-expr_has_non_frame_ptr(e) :- ptr_slot(_, e, _, _).
-
-.decl expr_has_non_slot_ptr(e: number)
-expr_has_non_slot_ptr(e) :- expr_has_other_ptr(e).
-expr_has_non_slot_ptr(e) :- ptr_frame(_, e, _).
-
-UNIQUE_1_OUTPUT(expr_static_frame, expr_frame_count, expr_frame_any, expr_has_non_frame_ptr)
-
-.decl expr_slot_count(e: number, c: number)
-expr_slot_count(e, c) :- expr_slot_any(e, _, _), c = count : { expr_slot_any(e, _, _) }.
-.decl expr_static_slot(e: number, target_f: number, sym: number)
-.output expr_static_slot
-expr_static_slot(e, tf, sym) :-
-    expr_slot_any(e, tf, sym), expr_slot_count(e, 1), !expr_has_non_slot_ptr(e).
-
-// 6. Per-slot unique static shape & frame-level always-breaks (Stratum 2->3)
-.decl slot_shape_count(f: number, sym: number, c: number)
-slot_shape_count(f, sym, c) :- slot_type_shape(f, sym, _), c = count : { slot_type_shape(f, sym, _) }.
-
-.decl frame_slot_unique_shape(f: number, sym: number, sh: number)
-.output frame_slot_unique_shape
-frame_slot_unique_shape(f, sym, sh) :-
-    frame_has_slot(f, sym), slot_type_shape(f, sym, sh),
-    slot_shape_count(f, sym, 1), !slot_unknown_shape(f, sym).
+    branch_target(br, idx, p), branch_target_count(br, idx, 1), !cp_branch_unknown(br, idx).
 
 .decl frame_always_breaks(f: number)
 .output frame_always_breaks
 frame_always_breaks(f) :-
     is_block_frame(f), monomorphic_block(f, p), !proto_may_fallthrough(p, f).
 
-.decl frame_has_break(f: number)
-.output frame_has_break
-frame_has_break(f) :-
-    is_block_frame(f), proto_break_expr(_, f, _).
-
-.decl frame_break_shape_count_all(f: number, c: number)
-frame_break_shape_count_all(f, c) :-
-    is_block_frame(f), c = count : { frame_break_shape(f, _) }.
-
-.decl frame_break_unique_shape(f: number, sh: number)
-.output frame_break_unique_shape
-frame_break_unique_shape(f, sh) :-
-    is_block_frame(f), !frame_break_unknown_shape(f),
-    frame_break_shape_count_all(f, 1), frame_break_shape(f, sh).
-
-// 7. Sunk can_lower_static_block checks (Stratum 3)
-.decl frame_dynamic_field(f: number)
-frame_dynamic_field(f) :-
-    active_builtin(f, be, K_BIND), expr_arg(be, 0, key_e), !expr_const_sym(key_e, _).
-frame_dynamic_field(b) :-
-    active_builtin(_, b, K_BLOCK), expr_arg(b, idx, key_e),
-    idx >= 2, (idx - 2) % 3 = 0, !expr_const_sym(key_e, _).
-
 .decl frame_has_non_mono_call(f: number)
 frame_has_non_mono_call(f) :- active_builtin(f, ev, K_EVALUATE), !monomorphic_eval(ev, _).
-frame_has_non_mono_call(f) :- active_builtin(f, br, K_BRANCH), (idx = 1 ; idx = 2), !monomorphic_branch(br, idx, _).
-
-.decl frame_has_bad_bind(f: number)
-frame_has_bad_bind(f) :-
-    active_builtin(f, be, K_BIND), expr_arg(be, 0, sym_e),
-    expr_const_sym(sym_e, sym), !frame_slot_unique_shape(f, sym, _).
-frame_has_bad_bind(f) :-
-    active_builtin(f, be, K_BIND), expr_arg(be, 1, ptr_e),
-    expr_builtin(ptr_e, k), k != K_ALLOCATE_VAL, k != K_ALLOCATE, k != K_BLOCK.
-frame_has_bad_bind(f) :-
-    active_builtin(f, be, K_BIND), expr_arg(be, 1, ptr_e), !expr_builtin(ptr_e, _).
-frame_has_bad_bind(b) :-
-    block_seed(_, b, sym, _), !frame_slot_unique_shape(b, sym, _).
-
-.decl frame_has_bad_intrinsic(f: number)
-frame_has_bad_intrinsic(f) :-
-    proto_runs_in(p, f), intrinsic_reads_slot(p, sym), !frame_slot_unique_shape(f, sym, _).
-
-// Fallthrough closure requires deterministic binds/drops & constant mutability when !frame_always_breaks.
-.decl frame_has_non_const_bind_mut(f: number)
-frame_has_non_const_bind_mut(f) :-
-    active_builtin(f, be, K_BIND), expr_arg(be, 1, alloc_e),
-    expr_builtin(alloc_e, k), (k = K_ALLOCATE_VAL ; k = K_ALLOCATE),
-    expr_arg(alloc_e, 1, mut_e), !expr_const_raw1(mut_e, _).
-frame_has_non_const_bind_mut(b) :-
-    active_builtin(_, b, K_BLOCK), expr_arg(b, idx, mut_e),
-    idx >= 4, (idx - 4) % 3 = 0, !expr_const_raw1(mut_e, _).
-
-.decl frame_has_bad_fallthrough(f: number)
-frame_has_bad_fallthrough(f) :- is_block_frame(f), !frame_always_breaks(f), frame_has_conditional_bind_or_drop(f).
-frame_has_bad_fallthrough(f) :- is_block_frame(f), !frame_always_breaks(f), frame_has_non_const_bind_mut(f).
-
-// 8. StaticFrame eligibility (RFC-002: open-static decoupled from child frames; guarded against cross-frame #drop)
-.decl frame_ancestor(f: number, anc: number)
-frame_ancestor(f, p) :- frame_parent(f, p).
-frame_ancestor(f, anc) :- frame_parent(f, p), frame_ancestor(p, anc).
+frame_has_non_mono_call(f) :-
+    active_builtin(f, br, K_BRANCH), (idx = 1 ; idx = 2),
+    !cp_branch_dead(br, idx), !monomorphic_branch(br, idx, _).
 
 .decl frame_disqualified(f: number)
+frame_disqualified(f) :- is_block_frame(f), !cp_frame_layout_ok(f).
+frame_disqualified(f) :- active_builtin(f, t, K_THIS), cp_expr_ptr_unknown(t).
+frame_disqualified(f) :- active_builtin(f, t, K_THIS), cp_expr_ptr_frame(t, tf), tf != f.
+frame_disqualified(f) :- (active_builtin(f, a, K_BLOCK) ; active_builtin(f, a, K_ALLOCATE) ; active_builtin(f, a, K_ALLOCATE_VAL)), !cp_expr_ptr_slot(a, f).
 frame_disqualified(f) :- frame_escapes(f).
-frame_disqualified(f) :- frame_dynamic_field(f).
-frame_disqualified(f) :- frame_dynamic_alloc(f).
-frame_disqualified(f) :- frame_has_coro_or_unknown_write(f).
+frame_disqualified(f) :- frame_may_suspend(f).
 frame_disqualified(f) :- frame_has_non_mono_call(f).
-frame_disqualified(f) :- frame_has_bad_bind(f).
-frame_disqualified(f) :- frame_has_bad_intrinsic(f).
-frame_disqualified(f) :- frame_has_bad_fallthrough(f).
 frame_disqualified(f) :- is_block_frame(f), !monomorphic_block(f, _).
 frame_disqualified(f) :- is_block_frame(f), monomorphic_block(f, bp), !is_ast_proto(bp).
-// Cross-frame #drop guard: static frames can never be dropped by a dynamic child frame.
+// Cross-frame #drop/#move guard: same-frame static #drop/#move is allowed; ancestor #drop/#move disqualifies target/ancestors.
 frame_disqualified(target_f) :-
-    active_builtin(f, d, K_DROP), expr_arg(d, 0, ptr_e),
-    ptr_slot(f, ptr_e, target_f, _), target_f != f.
+    (active_builtin(f, d, K_DROP) ; active_builtin(f, d, K_MOVE)), expr_arg(d, 0, ptr_e),
+    cp_expr_ptr_slot(ptr_e, target_f), target_f != f.
 frame_disqualified(anc) :-
-    active_builtin(f, d, K_DROP), expr_arg(d, 0, ptr_e),
-    !expr_static_slot(ptr_e, f, _), frame_ancestor(f, anc).
+    (active_builtin(f, d, K_DROP) ; active_builtin(f, d, K_MOVE)), expr_arg(d, 0, ptr_e),
+    cp_expr_ptr_unknown(ptr_e), frame_ancestor(f, anc).
 
 .decl static_frame(f: number)
 .output static_frame
 static_frame(f) :- is_block_frame(f), !frame_disqualified(f).
-
-// Anonymous slot-producing expressions (#block / #allocate / #allocate_val) not directly bound via #bind.
-.decl bound_slot_expr(f: number, e: number)
-bound_slot_expr(f, ptr_e) :- active_builtin(f, b, K_BIND), expr_arg(b, 1, ptr_e).
-
-.decl frame_anon_slot_expr(f: number, e: number, k: number)
-.output frame_anon_slot_expr
-frame_anon_slot_expr(f, e, k) :-
-    static_frame(f), active_builtin(f, e, k),
-    (k = K_BLOCK ; k = K_ALLOCATE ; k = K_ALLOCATE_VAL),
-    !bound_slot_expr(f, e).
-
-// 9. Static slot shapes for StaticFrames
-.decl frame_static_slot(f: number, sym: number, sh: number)
-.output frame_static_slot
-frame_static_slot(f, sym, sh) :- static_frame(f), frame_slot_unique_shape(f, sym, sh).
-
-// 10. Static-frame sret return shapes (single source of truth for LlvmBackend)
-.decl proto_sret_shape_count(f: number, p: number, c: number)
-proto_sret_shape_count(f, p, c) :-
-    static_frame(f), proto_runs_in(p, f), is_ast_proto(p),
-    c = count : { proto_result_shape(p, f, _) }.
-
-.decl proto_sret_shape(f: number, p: number, sh: number)
-.output proto_sret_shape
-proto_sret_shape(f, p, sh) :-
-    static_frame(f), proto_runs_in(p, f), is_ast_proto(p),
-    !proto_result_unknown_shape(p, f), proto_sret_shape_count(f, p, 1),
-    proto_result_shape(p, f, sh), sh != SH_POINTER.
-proto_sret_shape(f, p, SH_UNIT) :-
-    static_frame(f), proto_runs_in(p, f), is_ast_proto(p),
-    !proto_result_unknown_shape(p, f), proto_sret_shape_count(f, p, 0).
-
-.decl frame_break_sret_shape(f: number, sh: number)
-.output frame_break_sret_shape
-frame_break_sret_shape(f, sh) :-
-    static_frame(f), !frame_break_unknown_shape(f),
-    frame_break_shape_count_all(f, 1), frame_break_shape(f, sh), sh != SH_POINTER.
-frame_break_sret_shape(f, SH_UNIT) :-
-    static_frame(f), !frame_break_unknown_shape(f), frame_break_shape_count_all(f, 0).

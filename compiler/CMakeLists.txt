@@ -207,7 +207,7 @@ endif()
 add_library(lang_compiler STATIC
     parser/Peg.cpp parser/Layer0.cpp
     caps/Capabilities.cpp caps/CoreCaps.cpp caps/FfiCaps.cpp caps/CompilerCaps.cpp
-    ast/AstPrinter.cpp opt/AstInline.cpp opt/AstConstProp.cpp analysis/AstIndex.cpp analysis/StaticAnalysis.cpp
+    ast/AstPrinter.cpp opt/AstInline.cpp opt/AstConstProp.cpp opt/AstConstPropLattice.cpp opt/AstConstPropRewriter.cpp analysis/AstIndex.cpp analysis/StaticAnalysis.cpp
     backend/LlvmBackend.cpp backend/LlvmConstTable.cpp
     backend/LlvmIntrinsics.cpp backend/LlvmStaticFrame.cpp
     "${EMBEDDED_STUB_CPP}" ${EMBEDDED_PURE_OPS_SOURCES}

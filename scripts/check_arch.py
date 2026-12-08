@@ -27,7 +27,7 @@ ALLOWED_DEPS: dict[str, set[str]] = {
     "runtime":  {"ast", "utility"},
     "eval":     {"ast", "runtime", "utility"},
     "opt":      {"ast", "runtime", "utility"},
-    "analysis": {"ast", "runtime", "utility"},
+    "analysis": {"ast", "opt", "runtime", "utility"},
     "aot":      {"ast", "runtime", "utility"},
     "backend":  {"analysis", "aot", "ast", "opt", "runtime", "utility"},
     "caps":     {"ast", "backend", "eval", "opt", "parser", "runtime", "utility"},

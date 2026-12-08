@@ -1,4 +1,5 @@
 #include "LlvmLowerer.h"
+#include "../runtime/AstValueBridge.h"
 
 #include <cstring>
 #include <stdexcept>
@@ -59,7 +60,18 @@ void HybridLowerer::emit_entry(const Ast::ExprPtr& root) {
     if (!root) {
         throw std::runtime_error("LlvmBackend: null AST root");
     }
-    analysis_ = Analysis::analyze_ast(root);
+    Opt::ConstPropOptions cp_opts;
+    cp_opts.analyze_only = true;
+    cp_opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
+    cp_ = Opt::const_propagation(root, cp_opts);
+    analysis_ = Analysis::analyze_ast(root, cp_);
+    cp_fid_to_eid_.clear();
+    cp_fid_to_eid_.emplace(0u, 0);
+    for (const auto& [blk_e, fsum] : cp_.frame_summaries) {
+        if (auto eid = analysis_.index ? analysis_.index->expr_id(blk_e) : std::nullopt) {
+            cp_fid_to_eid_.emplace(fsum.frame_id, *eid);
+        }
+    }
 
     const_ctx_gv_ = new llvm::GlobalVariable(
         mod_, ptr_ty_, false, llvm::GlobalValue::InternalLinkage,
@@ -124,6 +136,29 @@ llvm::Value* HybridLowerer::get_or_create_sub_brk_slot() {
         fn_ctx_.sub_brk_slot = create_entry_alloca(i8_ty_, "sub.brk");
     }
     return fn_ctx_.sub_brk_slot;
+}
+
+HybridLowerer::ScratchScope::ScratchScope(HybridLowerer& s)
+    : self(s),
+      before_ops(s.fn_ctx_.scratch_ops_counter),
+      start_bb(s.builder_.GetInsertBlock()),
+      before_inst(start_bb->empty() ? nullptr : &start_bb->back()) {}
+
+void HybridLowerer::ScratchScope::reset_now() {
+    if (!active) return;
+    active = false;
+    if (self.fn_ctx_.scratch_ops_counter == before_ops) return;
+    llvm::IRBuilder<> mark_builder(self.ctx_);
+    if (before_inst) {
+        mark_builder.SetInsertPoint(start_bb, std::next(before_inst->getIterator()));
+    } else {
+        mark_builder.SetInsertPoint(start_bb, start_bb->begin());
+    }
+    llvm::Value* stmt_mark = mark_builder.CreateCall(
+        self.rt_fn("lang_rt_scratch_mark", self.ptr_ty_, {self.ptr_ty_}), {self.rt_ctx_arg()});
+    self.builder_.CreateCall(
+        self.rt_fn("lang_rt_scratch_reset", self.void_ty_, {self.ptr_ty_, self.ptr_ty_}),
+        {self.rt_ctx_arg(), stmt_mark});
 }
 
 llvm::Value* HybridLowerer::get_or_create_entry_mark() {
@@ -265,7 +300,7 @@ llvm::FunctionCallee HybridLowerer::rt_fn(
             } else if (sv == "lang_rt_scratch_mark" || sv == "lang_rt_frame_stack_mark" ||
                        sv == "lang_rt_this" || sv == "lang_rt_caller" || sv == "lang_rt_in" ||
                        sv == "lang_rt_symbol_byte_len" || sv == "lang_rt_symbol_byte_at" ||
-                       sv == "lang_rt_extract_exit_code") {
+                       sv == "lang_rt_cli_arg_count" || sv == "lang_rt_extract_exit_code") {
                 fn->addFnAttr(llvm::Attribute::getWithMemoryEffects(ctx_, llvm::MemoryEffects::readOnly()));
                 fn->addFnAttr(llvm::Attribute::WillReturn);
             } else if (sv == "lang_rt_scratch_alloc" || sv == "lang_rt_scratch_push" ||
@@ -441,8 +476,11 @@ void HybridLowerer::emit_copy_typed_value(
 
 void HybridLowerer::emit_store_static_place_as_ptr(llvm::Value* dst_ptr, const StaticPlace& p) {
     llvm::Value* addr_i64 = builder_.CreatePtrToInt(emit_static_place_ptr(p), i64_ty_);
+    const Runtime::ShapeLayout* frame_sl = (p.is_frame && p.frame_shape && cp_.rt)
+        ? reinterpret_cast<const Runtime::ShapeLayout*>(p.frame_shape->dyn.intern_open_shape(cp_.rt->shapes))
+        : nullptr;
     llvm::Value* target_sh = p.is_frame
-        ? emit_sf_shape_addr(p.frame_id)
+        ? emit_cp_shape_addr(frame_sl)
         : emit_runtime_shape_addr(p.target_shape_id);
     emit_store_pointer_layout(
         dst_ptr, addr_i64, target_sh, llvm::ConstantInt::get(i64_ty_, p.mutability));
@@ -692,37 +730,6 @@ llvm::Function* HybridLowerer::try_monomorphic_target(const Ast::Expr* expr, int
     return pid ? resolve_direct_proto_fn(*pid) : nullptr;
 }
 
-std::optional<uint8_t> HybridLowerer::emit_init_static_slot(
-    const StaticSlotLayout& slot, const Ast::BuiltinExpr& alloc_b) {
-    auto arg0 = lower_expr(alloc_b.args[0]);
-    if (!arg0) return std::nullopt;
-    auto m = lower_expr(alloc_b.args[1]);
-    if (!m) return std::nullopt;
-
-    uint8_t mut_u8 = slot.mutability;
-    if (auto mb = try_const_raw1(*m)) {
-        mut_u8 = *mb ? 1 : 0;
-        if (slot.sym_id != 0) {
-            fn_ctx_.cur_sf_slot_mut[slot.sym_id] = mut_u8;
-        }
-    }
-
-    llvm::Value* data_ptr = emit_sf_slot_ptr(fn_ctx_.cur_sf_ptr, slot);
-    if (alloc_b.kind == Ast::BuiltinKind::AllocateVal) {
-        emit_store_lowered_to_ptr(data_ptr, slot.shape_id, *arg0);
-    } else if (slot.size > 0) {
-        if (slot.scalar_ty) {
-            builder_.CreateStore(llvm::Constant::getNullValue(slot.scalar_ty), data_ptr);
-        } else {
-            builder_.CreateMemSet(
-                data_ptr, llvm::ConstantInt::get(i8_ty_, 0),
-                llvm::ConstantInt::get(i64_ty_, slot.size),
-                llvm::MaybeAlign(static_cast<unsigned>(slot.align)));
-        }
-    }
-    return mut_u8;
-}
-
 std::optional<LoweredVal> HybridLowerer::emit_eval_proto_expr(
     const Ast::ExprPtr& proto_expr, const Ast::Expr* call_expr, int branch_idx) {
     if (fn_ctx_.cur_sf_id > 0) {
@@ -730,12 +737,16 @@ std::optional<LoweredVal> HybridLowerer::emit_eval_proto_expr(
             ? analysis_.monomorphic_eval_proto(call_expr)
             : analysis_.monomorphic_branch_proto(call_expr, branch_idx);
         if (pid) {
+            ScratchScope sc(*this);
             if (!lower_expr(proto_expr)) return std::nullopt;
-            return emit_monomorphic_proto_in_static_frame(*pid);
+            sc.reset_now();
+            return emit_monomorphic_proto_in_static_frame(*pid, call_expr);
         }
     }
     if (llvm::Function* direct_fn = try_monomorphic_target(call_expr, branch_idx)) {
+        ScratchScope sc(*this);
         if (!lower_expr(proto_expr)) return std::nullopt;
+        sc.reset_now();
         return emit_direct_proto_and_check_break(direct_fn);
     }
     auto pv = lower_expr(proto_expr);
@@ -751,7 +762,13 @@ std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
 
     if (b.kind == K::This) {
         handled = true;
-        return StaticPlace{fn_ctx_.cur_sf_id, 0, 0, 1, /*is_frame=*/true, /*is_subfield=*/false, fn_ctx_.cur_sf_ptr};
+        const Opt::AbstractFrameShape* fsh = nullptr;
+        if (const Opt::AbstractValue* av = cp_expr_summary(expr); av && cp_.rt) {
+            if (const auto* sf = std::get_if<Opt::SymbolicFrame>(&av->data)) {
+                fsh = sf->shape.get();
+            }
+        }
+        return StaticPlace{fn_ctx_.cur_sf_id, 0, 0, 1, /*is_frame=*/true, /*is_subfield=*/false, fn_ctx_.cur_sf_ptr, fsh};
     }
     if (b.kind == K::Field) {
         handled = true;
@@ -761,7 +778,7 @@ std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
         if (!sym) return std::nullopt;
         if (const auto* sp = std::get_if<StaticPlace>(&*base)) {
             auto field_name = try_const_symbol(*sym);
-            if (!field_name) field_name = analysis_.expr_const_symbol(b.args[1].get());
+            if (!field_name) field_name = cp_const_symbol(b.args[1].get());
             if (field_name) {
                 if (auto stepped = try_step_static_field(*sp, *field_name)) return *stepped;
             }
@@ -770,35 +787,47 @@ std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
     }
     if (b.kind == K::Bind) {
         handled = true;
-        if (auto eid = analysis_.index ? analysis_.index->expr_id(b.args[0].get()) : std::nullopt) {
-            if (auto sit = analysis_.expr_const_syms.find(*eid); sit != analysis_.expr_const_syms.end()) {
-                const StaticSlotLayout* slot = find_static_slot(fn_ctx_.cur_sf_id, sit->second);
-                const auto* rhs_b = std::get_if<Ast::BuiltinExpr>(&b.args[1]->node);
-                if (slot && rhs_b) {
-                    if (rhs_b->kind == K::Block) {
-                        if (!emit_block_unified(*rhs_b, b.args[1].get(), slot)) return std::nullopt;
-                        return ConstAstVal{&true_raw1_ast_val_};
-                    }
-                    if (rhs_b->kind == K::AllocateVal || rhs_b->kind == K::Allocate) {
-                        if (!emit_init_static_slot(*slot, *rhs_b)) return std::nullopt;
-                        return ConstAstVal{&true_raw1_ast_val_};
-                    }
-                }
-            }
-        }
-        // Statically ill-formed #bind in a static frame: evaluate args for side effects/breaks, then trap.
         if (!lower_expr(b.args[0])) return std::nullopt;
         if (!lower_expr(b.args[1])) return std::nullopt;
-        emit_trap("#bind: invalid pointer in static frame");
-        return std::nullopt;
+        if (const Opt::AbstractValue* av = cp_expr_summary(expr); av && cp_.rt) {
+            if (const auto* cv = std::get_if<Runtime::Value>(&av->data);
+                cv && cv->shape_addr == cp_.rt->shapes.raw1_shape && cv->ptr) {
+                uint8_t ok = 0;
+                std::memcpy(&ok, cv->ptr, 1);
+                return ConstAstVal{ok ? &true_raw1_ast_val_ : &false_raw1_ast_val_};
+            }
+        }
+        return ConstAstVal{&true_raw1_ast_val_};
+    }
+    if (b.kind == K::Touch) {
+        handled = true;
+        auto arg0 = lower_expr(b.args[0]);
+        if (!arg0) return std::nullopt;
+        if (const auto* sp = std::get_if<StaticPlace>(&*arg0); sp && !sp->is_frame && !sp->is_subfield) {
+            return ConstAstVal{&unit_ast_val_};
+        }
+        builder_.CreateCall(
+            rt_fn("lang_rt_touch", void_ty_, {ptr_ty_, lang_val_ty_}),
+            {rt_ctx_arg(), materialize_dyn(*arg0)});
+        return ConstAstVal{&unit_ast_val_};
     }
     if (b.kind == K::Allocate || b.kind == K::AllocateVal) {
-        if (auto eid = analysis_.index ? analysis_.index->expr_id(expr) : std::nullopt) {
-            if (const StaticSlotLayout* slot = find_static_anon_slot(fn_ctx_.cur_sf_id, *eid)) {
+        if (const Opt::AbstractValue* av = cp_expr_summary(expr)) {
+            if (const auto* ss = std::get_if<Opt::SymbolicSlot>(&av->data);
+                ss && ss->frame_id == fn_ctx_.cur_sf_cp_fid) {
                 handled = true;
-                auto mut_u8 = emit_init_static_slot(*slot, b);
-                if (!mut_u8) return std::nullopt;
-                return make_slot_place(*slot, *mut_u8);
+                auto arg0 = lower_expr(b.args[0]);
+                if (!arg0) return std::nullopt;
+                auto m = lower_expr(b.args[1]);
+                if (!m) return std::nullopt;
+                const int32_t sh_id = intern_cp_shape(ss->target_shape);
+                if (b.kind == K::AllocateVal) {
+                    emit_store_lowered_to_ptr(emit_sf_offset_ptr(fn_ctx_.cur_sf_ptr, ss->offset, "sf.alloc"), sh_id, *arg0);
+                }
+                return StaticPlace{
+                    fn_ctx_.cur_sf_id, ss->offset, sh_id, ss->mutability,
+                    /*is_frame=*/false, /*is_subfield=*/false, fn_ctx_.cur_sf_ptr, nullptr,
+                };
             }
         }
     }
@@ -811,13 +840,19 @@ std::optional<LoweredVal> HybridLowerer::lower_memory_builtin(const Ast::Builtin
         auto ptr_val = lower_expr(b.args[0]);
         if (!ptr_val) return std::nullopt;
         if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val); sp && !sp->is_frame) {
-            if (auto target_f = analysis_.expr_static_frame(expr);
-                target_f && *target_f > 0 && analysis_.static_frames.count(*target_f) != 0) {
-                // PointerLayout.addr is at offset 0 of the slot -> load directly as StaticPlace frame pointer.
-                llvm::Value* slot_ptr = emit_static_place_ptr(*sp);
-                llvm::Value* p_addr = builder_.CreateLoad(i64_ty_, slot_ptr, "sf.deref.faddr");
-                llvm::Value* p_ptr = builder_.CreateIntToPtr(p_addr, ptr_ty_, "sf.deref.fptr");
-                return StaticPlace{*target_f, 0, 0, 1, /*is_frame=*/true, /*is_subfield=*/false, p_ptr};
+            if (const Opt::AbstractValue* av = cp_expr_summary(expr); av && cp_.rt) {
+                if (const auto* sf = std::get_if<Opt::SymbolicFrame>(&av->data)) {
+                    if (auto fit = cp_fid_to_eid_.find(sf->frame_id);
+                        fit != cp_fid_to_eid_.end() && fit->second > 0 && analysis_.static_frames.contains(fit->second)) {
+                        llvm::Value* slot_ptr = emit_static_place_ptr(*sp);
+                        llvm::Value* p_addr = builder_.CreateLoad(i64_ty_, slot_ptr, "sf.deref.faddr");
+                        llvm::Value* p_ptr = builder_.CreateIntToPtr(p_addr, ptr_ty_, "sf.deref.fptr");
+                        return StaticPlace{
+                            fit->second, 0, 0, 1, /*is_frame=*/true, /*is_subfield=*/false, p_ptr,
+                            sf->shape.get(),
+                        };
+                    }
+                }
             }
             return emit_load_static_place(*sp);
         }
@@ -844,6 +879,16 @@ std::optional<LoweredVal> HybridLowerer::lower_memory_builtin(const Ast::Builtin
 
     auto ptr_val = lower_expr(b.args[0]);
     if (!ptr_val) return std::nullopt;
+    if (b.kind == K::Move) {
+        if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val);
+            sp && !sp->is_frame && !sp->is_subfield) {
+            return emit_load_static_place(*sp);
+        }
+        ++fn_ctx_.scratch_ops_counter;
+        return DynVal{builder_.CreateCall(
+            rt_fn("lang_rt_move", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
+            {rt_ctx_arg(), materialize_dyn(*ptr_val)})};
+    }
     if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val);
         sp && !sp->is_frame && !sp->is_subfield) {
         return ConstAstVal{&unit_ast_val_};
@@ -866,15 +911,33 @@ std::optional<LoweredVal> HybridLowerer::lower_control_builtin(
 
     if (b.kind == K::Block) {
         handled = true;
-        return emit_block_unified(b, expr, nullptr);
+        return emit_block_unified(b, expr);
     }
 
     if (b.kind == K::Branch) {
         handled = true;
+        ScratchScope cond_sc(*this);
         auto cond_val = lower_expr(b.args[0]);
         if (!cond_val) return std::nullopt;
+        std::optional<uint8_t> const_cond = try_const_raw1(*cond_val);
+        if (!const_cond && cp_.rt) {
+            if (const Opt::AbstractValue* cav = cp_expr_summary(b.args[0].get())) {
+                if (const auto* cv = std::get_if<Runtime::Value>(&cav->data);
+                    cv && cv->shape_addr == cp_.rt->shapes.raw1_shape && cv->ptr) {
+                    uint8_t c = 0;
+                    std::memcpy(&c, cv->ptr, 1);
+                    const_cond = c;
+                }
+            }
+        }
+        if (const_cond) {
+            cond_sc.reset_now();
+            const int live_arm = (*const_cond != 0) ? 1 : 2;
+            return emit_eval_proto_expr(b.args[static_cast<size_t>(live_arm)], expr, live_arm);
+        }
         llvm::Value* cond_i8 = emit_read_i8(*cond_val);
         llvm::Value* cond_i1 = builder_.CreateICmpNE(cond_i8, llvm::ConstantInt::get(i8_ty_, 0), "br.cond");
+        cond_sc.reset_now();
 
         auto* then_bb = llvm::BasicBlock::Create(ctx_, "br.then", current_fn());
         auto* else_bb = llvm::BasicBlock::Create(ctx_, "br.else", current_fn());
@@ -1018,6 +1081,7 @@ std::optional<LoweredVal> HybridLowerer::lower_dynamic_builtin(const Ast::Builti
         case K::Deref:
         case K::Write:
         case K::Drop:
+        case K::Move:
         case K::Branch:
         case K::Break:
             break;
@@ -1031,7 +1095,7 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
     if (auto res = try_lower_static_frame_builtin(b, expr, handled); handled) {
         return res;
     }
-    if (b.kind == K::Deref || b.kind == K::Write || b.kind == K::Drop) {
+    if (b.kind == K::Deref || b.kind == K::Write || b.kind == K::Drop || b.kind == K::Move) {
         return lower_memory_builtin(b, expr);
     }
     if (auto res = lower_control_builtin(b, expr, handled); handled) {
@@ -1043,6 +1107,19 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
 std::optional<LoweredVal> HybridLowerer::lower_expr(const Ast::ExprPtr& expr) {
     if (!expr) {
         throw std::runtime_error("LlvmBackend: null ExprPtr");
+    }
+    if (!std::holds_alternative<Ast::ValueExpr>(expr->node) && cp_.rt) {
+        if (auto pit = cp_.expr_is_pure.find(expr.get()); pit != cp_.expr_is_pure.end() && pit->second) {
+            if (auto sit = cp_.expr_summaries.find(expr.get()); sit != cp_.expr_summaries.end() && sit->second.is_const()) {
+                try {
+                    auto av = std::make_unique<Ast::AstValue>(
+                        Runtime::reify_ast_value(*cp_.rt, std::get<Runtime::Value>(sit->second.data)));
+                    const Ast::AstValue* ptr = av.get();
+                    cp_folded_vals_.push_back(std::move(av));
+                    return ConstAstVal{ptr};
+                } catch (const std::runtime_error&) {}
+            }
+        }
     }
     return std::visit(
         Utility::Overloaded{
@@ -1056,28 +1133,13 @@ std::optional<LoweredVal> HybridLowerer::lower_expr(const Ast::ExprPtr& expr) {
                 std::optional<LoweredVal> last;
                 for (size_t i = 0; i < node.items.size(); ++i) {
                     const bool is_last = (i + 1 == node.items.size());
-                    const uint64_t before_scratch_ops = fn_ctx_.scratch_ops_counter;
-                    llvm::BasicBlock* start_bb = builder_.GetInsertBlock();
-                    llvm::Instruction* before_inst = start_bb->empty() ? nullptr : &start_bb->back();
-
+                    ScratchScope stmt_sc(*this);
                     auto v = lower_expr(node.items[i]);
                     if (!v) {
                         return std::nullopt;
                     }
                     if (!is_last) {
-                        if (fn_ctx_.scratch_ops_counter != before_scratch_ops) {
-                            llvm::IRBuilder<> mark_builder(ctx_);
-                            if (before_inst) {
-                                mark_builder.SetInsertPoint(start_bb, std::next(before_inst->getIterator()));
-                            } else {
-                                mark_builder.SetInsertPoint(start_bb, start_bb->begin());
-                            }
-                            llvm::Value* stmt_mark = mark_builder.CreateCall(
-                                rt_fn("lang_rt_scratch_mark", ptr_ty_, {ptr_ty_}), {rt_ctx_arg()});
-                            builder_.CreateCall(
-                                rt_fn("lang_rt_scratch_reset", void_ty_, {ptr_ty_, ptr_ty_}),
-                                {rt_ctx_arg(), stmt_mark});
-                        }
+                        stmt_sc.reset_now();
                     } else {
                         last = std::move(*v);
                     }

@@ -11,6 +11,7 @@
 
 _F := false ; F_raw := $._F.__raw ;
 _0 := 0 ; R0 := $._0.__raw ;
+_1 := 1 ; R1 := $._1.__raw ;
 _2 := 2 ; R2 := $._2.__raw ;
 _5 := 5 ; R5 := $._5.__raw ;
 _16 := 16 ; R16 := $._16.__raw ;
@@ -19,13 +20,17 @@ assert_true := ^(
     ok if $.cond else #deref(#field(#this, __assertion_failed__))
 ) ;
 
-! 1. Verify no compile-time `capabilities` leaked into runtime !
+! 1. Verify no compile-time `capabilities` or implicit `args` leaked into root `#this` !
 caps_p := #field(#this, capabilities) ;
 cond := $.caps_p.addr == $.R0 ; #evaluate($.assert_true) ; #drop(.cond) ;
+args_p := #field(#this, args) ;
+cond := $.args_p.addr == $.R0 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
-! 2. Verify verbatim CLI args: argv[0] + argv[1] ("hello") => count == 2, len("hello") == 5 !
-cond := $.args.count == $.R2 ; #evaluate($.assert_true) ; #drop(.cond) ;
-arg1 := $.args.\1 ;
+! 2. Verify verbatim CLI args via staged `cli` intrinsics: argv[0] + argv[1] ("hello") => count == 2, len("hello") == 5 !
+argc := #evaluate($.cli.count) ;
+cond := $.argc == $.R2 ; #evaluate($.assert_true) ; #drop(.cond) ;
+index := $.R1 ;
+arg1 := #evaluate($.cli.at) ; #drop(.index) ;
 arg1_sh := #shape($.arg1) ;
 cond := $(($.arg1_sh).size) == $.R5 ; #evaluate($.assert_true) ; #drop(.cond) ;
 

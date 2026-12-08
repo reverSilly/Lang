@@ -26,8 +26,13 @@ public:
     // Invoke a declarative external symbol (lazily opens lib & resolves symbol in this RuntimeContext).
     Value call_extern(RuntimeContext& rt, const FfiBinding& binding);
 
-    // Invoke a runtime-bound C function pointer (Stage 3 of ffi.bind_ptr).
-    Value call_bound(RuntimeContext& rt, const BoundFfiSpec& spec);
+    // Materialize a runtime C function pointer + ABI into a NativeFn (Stage 2 of ffi.bind_ptr).
+    NativeFn bind_fn_ptr(
+        RuntimeContext& rt,
+        void* fn_ptr,
+        uint64_t args_shape_addr,
+        uint64_t ret_shape_addr,
+        SymbolId cc);
 
 private:
     struct Impl;

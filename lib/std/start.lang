@@ -44,8 +44,10 @@
 #drop(#field(#this, ast)) ;
 #evaluate(#deref(#field(#this, l1_p))) ;
 
-! 3. Parse & evaluate user compile script from CLI `#this.args.0` !
-#bind(path, #allocate_val(#deref(#field(#field(#this, args), 0)), #deref(#field(#this, F)))) ;
+! 3. Parse & evaluate user compile script from CLI `capabilities.cli.at(0)` !
+#bind(index, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), u64_zero)), #deref(#field(#this, F)))) ;
+#bind(path, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), cli), at))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, index)) ;
 #bind(src, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), io), read_file))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, path)) ;
 #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
