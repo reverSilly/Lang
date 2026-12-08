@@ -258,6 +258,14 @@ Value lang_rt_bytes_slice(LangRtCtx* ctx, Value bytes_val, uint64_t start, uint6
     return aot_try([&] { return ctx->rt.bytes_slice(bytes_val, start, len); });
 }
 
+uint64_t lang_rt_cli_arg_count(LangRtCtx* ctx) {
+    return ctx ? ctx->rt.cli_arg_count() : 0;
+}
+
+Value lang_rt_cli_arg_at(LangRtCtx* ctx, uint64_t index) {
+    return aot_try([&] { return ctx->rt.cli_arg_at(index); });
+}
+
 Value lang_rt_bytes_concat(LangRtCtx* ctx, Value lhs_val, Value rhs_val) {
     return aot_try([&] { return ctx->rt.bytes_concat(lhs_val, rhs_val); });
 }

@@ -262,6 +262,19 @@ LoweredVal HybridLowerer::emit_intrinsic_body(const Ast::IntrinsicVal& iv) {
                             rt_fn("lang_rt_bytes_concat", lang_val_ty_, {ptr_ty_, lang_val_ty_, lang_val_ty_}),
                             {rt_ctx_arg(), lv, rv})};
                     }
+                    case K::CliArgCount: {
+                        llvm::Value* r = builder_.CreateCall(
+                            rt_fn("lang_rt_cli_arg_count", i64_ty_, {ptr_ty_}),
+                            {rt_ctx_arg()});
+                        return emit_typed_scalar(Analysis::SH_RAW8, r);
+                    }
+                    case K::CliArgAt: {
+                        llvm::Value* idx = emit_read_slot_scalar("index", i64_ty_);
+                        ++fn_ctx_.scratch_ops_counter;
+                        return DynVal{builder_.CreateCall(
+                            rt_fn("lang_rt_cli_arg_at", lang_val_ty_, {ptr_ty_, i64_ty_}),
+                            {rt_ctx_arg(), idx})};
+                    }
                 }
                 throw std::runtime_error("LlvmBackend: unknown RuntimeIntrinsicKind");
             },

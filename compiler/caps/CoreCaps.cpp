@@ -208,4 +208,11 @@ Runtime::Value build_intrinsics_module(Runtime::RuntimeContext& rt) {
     });
 }
 
+Runtime::Value build_cli_module(Runtime::RuntimeContext& rt) {
+    return build_struct(rt, {
+        {"count", runtime_intrinsic(rt, Runtime::RuntimeIntrinsicKind::CliArgCount)},
+        {"at", runtime_intrinsic(rt, Runtime::RuntimeIntrinsicKind::CliArgAt)},
+    });
+}
+
 } // namespace reverSilly::Lang::Caps::CapabilitiesDetail
