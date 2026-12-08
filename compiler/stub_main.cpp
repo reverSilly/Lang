@@ -110,6 +110,7 @@ int main(int argc, char** argv) {
             static_cast<size_t>(img.frame_bytes), static_cast<size_t>(img.scratch_bytes));
         reverSilly::Lang::Runtime::install_cli_args(rt, argc, argv, 0);
         reverSilly::Lang::Eval::Evaluator ev(rt);
+        ev.preload_ffi_externs(img.ast);
         const reverSilly::Lang::Runtime::Value res = ev.run(img.ast);
         return rt.extract_exit_code(res);
     } catch (const std::exception& ex) {

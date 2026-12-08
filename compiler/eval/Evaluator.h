@@ -6,6 +6,7 @@
 #include <coroutine>
 #include <cstdint>
 #include <exception>
+#include <unordered_map>
 #include <utility>
 
 namespace reverSilly::Lang::Eval {
@@ -112,6 +113,9 @@ public:
 
     explicit Evaluator(Runtime::RuntimeContext& runtime) : rt(runtime) {}
 
+    // Load-time materialization: resolve all FfiExternVal in `expr` into NativeProto before run().
+    void preload_ffi_externs(const Ast::ExprPtr& expr);
+
     Runtime::Value run(const Ast::ExprPtr& expr);
     Runtime::Value eval_proto_sync(uint64_t proto_addr, bool* out_is_break = nullptr);
     struct BlockSeed {
@@ -124,6 +128,7 @@ public:
 
 private:
     std::exception_ptr child_exception_ = nullptr;
+    std::unordered_map<const Ast::FfiExternVal*, uint64_t> preloaded_ffi_protos_;
 
     struct ResumeAwaiter {
         Evaluator& ev;

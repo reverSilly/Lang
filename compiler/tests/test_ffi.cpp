@@ -8,6 +8,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -321,10 +322,104 @@ static void test_ffi_bind_ptr_two_stage_indirect_call() {
     assert(bound_rejected);
 }
 
+static void test_ffi_extern_load_time_materialization() {
+    AstShape raw4{4, 4, {}};
+    AstShape abs_args{4, 4, {AstField{"0", 0, raw4, 0}}};
+
+    // 1. Valid symbol nested inside a StructVal + AstProtoVal -> materialized into NativeProto at load time.
+    FfiExternVal abs_fv{"", "abs", abs_args, raw4, "c"};
+    StructVal mod_sv{8, 8, {{"c_abs", 0, AstValue{abs_fv}, 0}}};
+    ExprPtr mod_expr = make_expr<ValueExpr>(AstValue{mod_sv});
+
+    int32_t neg77 = -77;
+    std::vector<uint8_t> neg77_bytes(4);
+    std::memcpy(neg77_bytes.data(), &neg77, 4);
+
+    ExprPtr body = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_expr<BuiltinExpr>(BuiltinKind::Bind, std::vector<ExprPtr>{
+            make_expr<ValueExpr>(AstValue{SymbolVal{"0"}}),
+            make_expr<BuiltinExpr>(BuiltinKind::AllocateVal, std::vector<ExprPtr>{
+                make_expr<ValueExpr>(AstValue{RawBytes{4, neg77_bytes}}),
+                make_expr<ValueExpr>(AstValue{RawBytes{1, {0}}}),
+            }),
+        }),
+        make_expr<BuiltinExpr>(BuiltinKind::Bind, std::vector<ExprPtr>{
+            make_expr<ValueExpr>(AstValue{SymbolVal{"m"}}),
+            make_expr<BuiltinExpr>(BuiltinKind::AllocateVal, std::vector<ExprPtr>{
+                mod_expr,
+                make_expr<ValueExpr>(AstValue{RawBytes{1, {0}}}),
+            }),
+        }),
+        make_expr<BuiltinExpr>(BuiltinKind::Evaluate, std::vector<ExprPtr>{
+            make_expr<BuiltinExpr>(BuiltinKind::Deref, std::vector<ExprPtr>{
+                make_expr<BuiltinExpr>(BuiltinKind::Field, std::vector<ExprPtr>{
+                    make_expr<BuiltinExpr>(BuiltinKind::Field, std::vector<ExprPtr>{
+                        make_expr<BuiltinExpr>(BuiltinKind::This, std::vector<ExprPtr>{}),
+                        make_expr<ValueExpr>(AstValue{SymbolVal{"m"}}),
+                    }),
+                    make_expr<ValueExpr>(AstValue{SymbolVal{"c_abs"}}),
+                }),
+            }),
+        }),
+    });
+    ExprPtr root = make_expr<BuiltinExpr>(BuiltinKind::Evaluate, std::vector<ExprPtr>{
+        make_expr<ValueExpr>(AstValue{AstProtoVal{body}}),
+    });
+
+    {
+        RuntimeContext rt;
+        Evaluator ev(rt);
+        ev.preload_ffi_externs(root);
+        Value res = ev.run(root);
+        assert(res.shape_addr == rt.shapes.raw4_shape);
+        assert(rt.as<int32_t>(res) == 77);
+
+        // Confirm the slot holds a materialized NativeProto (not FfiProto) and rejects reify.
+        PointerLayout m_ptr = rt.current_frame()->field(rt.symbols.intern("m"));
+        Value p_val = rt.deref(rt.field(m_ptr, rt.symbols.intern("c_abs")));
+        const PrototypeObject* pobj = rt.prototypes.get(rt.as<uint64_t>(p_val));
+        assert(std::holds_alternative<NativeProto>(pobj->payload));
+        bool reify_rejected = false;
+        try {
+            (void)reify_ast_value(rt, p_val);
+        } catch (const std::runtime_error&) {
+            reify_rejected = true;
+        }
+        assert(reify_rejected);
+    }
+
+    // 2. Missing symbol inside an untaken branch MUST fail eagerly during preload_ffi_externs.
+    {
+        FfiExternVal bad_fv{"", "__lang_nonexistent_ffi_symbol_12345", abs_args, raw4, "c"};
+        ExprPtr dead_arm = make_expr<ValueExpr>(AstValue{AstProtoVal{
+            make_expr<ValueExpr>(AstValue{bad_fv}),
+        }});
+        ExprPtr live_arm = make_expr<ValueExpr>(AstValue{AstProtoVal{
+            make_expr<ValueExpr>(AstValue{RawBytes{1, {0}}}),
+        }});
+        ExprPtr br = make_expr<BuiltinExpr>(BuiltinKind::Branch, std::vector<ExprPtr>{
+            make_expr<ValueExpr>(AstValue{RawBytes{1, {0}}}),
+            dead_arm,
+            live_arm,
+        });
+
+        RuntimeContext rt;
+        Evaluator ev(rt);
+        bool failed_at_load = false;
+        try {
+            ev.preload_ffi_externs(br);
+        } catch (const std::runtime_error&) {
+            failed_at_load = true;
+        }
+        assert(failed_at_load);
+    }
+}
+
 int main() {
     test_ffi_extern_symbol_named_and_positional();
     test_ffi_f64_tag_struct_by_value_and_layout_check();
     test_ffi_bind_ptr_two_stage_indirect_call();
+    test_ffi_extern_load_time_materialization();
     std::cout << "All FFI C++ tests passed!" << std::endl;
     return 0;
 }
