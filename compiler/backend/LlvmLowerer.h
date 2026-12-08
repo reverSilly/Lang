@@ -90,7 +90,7 @@ private:
         const Ast::Expr* cur_sf_block_expr = nullptr;
         uint32_t cur_sf_cp_fid = 0;
         llvm::Value* cur_sf_ptr = nullptr;   // this.addr (flat 0-offset open frame)
-        const Opt::AbstractFrameShape* cur_intr_shape = nullptr;
+        const Runtime::ShapeLayout* cur_intr_shape = nullptr;
     };
 
     struct FnScopeGuard {

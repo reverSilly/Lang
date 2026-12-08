@@ -327,7 +327,7 @@ int main(int argc, char** argv) {
                       << " static_frames=" << res.stats.static_frames
                       << " monomorphic_blocks=" << res.stats.monomorphic_blocks
                       << " always_breaks=" << res.frame_always_breaks.size()
-                      << " cp_frames=" << cp.frame_summaries.size() << "\n";
+                      << " cp_exprs=" << cp.exprs.size() << "\n";
             std::cout << "evals=" << res.stats.total_eval_sites
                       << " monomorphic_evals=" << res.stats.monomorphic_evals << "\n";
 

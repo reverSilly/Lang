@@ -194,18 +194,20 @@ uint64_t lang_rt_make_ffi_extern(
     uint64_t ret_shape,
     const char* cc,
     uint64_t cc_len) {
-    FfiBinding b{
-        std::string(lib_name ? lib_name : "", static_cast<size_t>(lib_len)),
-        std::string(sym_name ? sym_name : "", static_cast<size_t>(sym_len)),
-        args_shape,
-        ret_shape,
-        ctx->rt.symbols.intern(std::string_view(cc ? cc : "", static_cast<size_t>(cc_len))),
-    };
-    NativeFn fn = ctx->rt.ffi_cache.materialize_extern(ctx->rt, b);
-    std::string label = b.lib_name.empty()
-        ? ("ffi:" + b.symbol_name)
-        : ("ffi:" + b.lib_name + ":" + b.symbol_name);
-    return ctx->rt.prototypes.create_native(std::move(label), std::move(fn));
+    return aot_try([&] {
+        FfiBinding b{
+            std::string(lib_name ? lib_name : "", static_cast<size_t>(lib_len)),
+            std::string(sym_name ? sym_name : "", static_cast<size_t>(sym_len)),
+            args_shape,
+            ret_shape,
+            ctx->rt.symbols.intern(std::string_view(cc ? cc : "", static_cast<size_t>(cc_len))),
+        };
+        NativeFn fn = ctx->rt.ffi_cache.materialize_extern(ctx->rt, b);
+        std::string label = b.lib_name.empty()
+            ? ("ffi:" + b.symbol_name)
+            : ("ffi:" + b.lib_name + ":" + b.symbol_name);
+        return ctx->rt.prototypes.create_native(std::move(label), std::move(fn));
+    });
 }
 
 uint64_t lang_rt_make_ffi_bind_ptr(

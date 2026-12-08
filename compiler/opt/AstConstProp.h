@@ -6,7 +6,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -109,7 +111,15 @@ struct FrameSummary {
     uint64_t body_align = 1;
     const Runtime::ShapeLayout* closed_shape = nullptr;
     std::vector<uint64_t> closed_src_offsets;
+    std::vector<uint64_t> seed_offsets;
     const Runtime::ShapeLayout* break_shape = nullptr;
+};
+
+struct ExprInfo {
+    AbstractValue value = AbstractValue::bottom();
+    bool is_pure = false;
+    std::optional<FrameSummary> frame;
+    const Runtime::ShapeLayout* intrinsic_frame = nullptr;
 };
 
 struct Diagnostic {
@@ -146,10 +156,34 @@ struct ConstPropResult {
     std::vector<Diagnostic> diagnostics;
     std::shared_ptr<Runtime::RuntimeContext> rt;
     std::shared_ptr<Utility::VirtualStack> const_pool;
-    std::unordered_map<const Ast::Expr*, AbstractValue> expr_summaries;
-    std::unordered_map<const Ast::Expr*, FrameSummary> frame_summaries;
-    std::unordered_map<const Ast::Expr*, bool> expr_is_pure;
-    std::unordered_map<const Ast::Expr*, std::shared_ptr<const AbstractFrameShape>> intrinsic_frame_shapes;
+    std::unordered_map<const Ast::Expr*, ExprInfo> exprs;
+
+    const ExprInfo* info(const Ast::Expr* e) const noexcept {
+        if (!e) return nullptr;
+        auto it = exprs.find(e);
+        return it != exprs.end() ? &it->second : nullptr;
+    }
+
+    const FrameSummary* frame(const Ast::Expr* blk) const noexcept {
+        const ExprInfo* ei = info(blk);
+        return (ei && ei->frame) ? &*ei->frame : nullptr;
+    }
+
+    std::optional<Runtime::Value> const_value(const Ast::Expr* e) const noexcept {
+        const ExprInfo* ei = info(e);
+        if (!ei) return std::nullopt;
+        if (const auto* cv = std::get_if<Runtime::Value>(&ei->value.data)) return *cv;
+        return std::nullopt;
+    }
+
+    template <typename T>
+    std::optional<T> const_as(const Ast::Expr* e, uint64_t expected_shape) const noexcept {
+        auto cv = const_value(e);
+        if (!cv || cv->shape_addr != expected_shape || !cv->ptr) return std::nullopt;
+        T out{};
+        std::memcpy(&out, cv->ptr, sizeof(T));
+        return out;
+    }
 };
 
 ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptions& opts = {});
