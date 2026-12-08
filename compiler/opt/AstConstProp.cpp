@@ -466,7 +466,9 @@ private:
                     if (!f || !sf->shape) return {AbstractValue::shaped(ptr_sl), pure};
                     const FieldEntry* fe = sf->shape->dyn.field(*sym);
                     if (!fe) {
-                        return {!sf->shape->has_untracked_binds
+                        const bool maybe_runtime_root_args =
+                            (sf->frame_id == 0 && *sym == rt.symbols.intern("args"));
+                        return {(!sf->shape->has_untracked_binds && !maybe_runtime_root_args)
                                     ? push_const(pool, rt.shapes.pointer_shape, PointerLayout{})
                                     : AbstractValue::shaped(ptr_sl),
                                 pure};

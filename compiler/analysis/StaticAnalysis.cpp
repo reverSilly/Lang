@@ -97,7 +97,7 @@ private:
             const int32_t eid = *eid_opt;
 
             if (const auto* sf = std::get_if<Opt::SymbolicFrame>(&val.data)) {
-                if (auto fit = cp_fid_to_eid.find(sf->frame_id); fit != cp_fid_to_eid.end()) {
+                if (auto fit = cp_fid_to_eid.find(sf->frame_id); sf->shape && sf->shape->is_complete() && fit != cp_fid_to_eid.end()) {
                     out_.cp_expr_ptr_frame.emplace_back(eid, fit->second);
                 } else {
                     out_.cp_expr_ptr_unknown.push_back(eid);
