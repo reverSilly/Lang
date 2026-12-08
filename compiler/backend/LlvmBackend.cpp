@@ -67,9 +67,10 @@ void HybridLowerer::emit_entry(const Ast::ExprPtr& root) {
     analysis_ = Analysis::analyze_ast(root, cp_);
     cp_fid_to_eid_.clear();
     cp_fid_to_eid_.emplace(0u, 0);
-    for (const auto& [blk_e, fsum] : cp_.frame_summaries) {
+    for (const auto& [blk_e, ei] : cp_.exprs) {
+        if (!ei.frame) continue;
         if (auto eid = analysis_.index ? analysis_.index->expr_id(blk_e) : std::nullopt) {
-            cp_fid_to_eid_.emplace(fsum.frame_id, *eid);
+            cp_fid_to_eid_.emplace(ei.frame->frame_id, *eid);
         }
     }
 
@@ -789,12 +790,9 @@ std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
         handled = true;
         if (!lower_expr(b.args[0])) return std::nullopt;
         if (!lower_expr(b.args[1])) return std::nullopt;
-        if (const Opt::AbstractValue* av = cp_expr_summary(expr); av && cp_.rt) {
-            if (const auto* cv = std::get_if<Runtime::Value>(&av->data);
-                cv && cv->shape_addr == cp_.rt->shapes.raw1_shape && cv->ptr) {
-                uint8_t ok = 0;
-                std::memcpy(&ok, cv->ptr, 1);
-                return ConstAstVal{ok ? &true_raw1_ast_val_ : &false_raw1_ast_val_};
+        if (cp_.rt) {
+            if (auto ok = cp_.const_as<uint8_t>(expr, cp_.rt->shapes.raw1_shape)) {
+                return ConstAstVal{*ok ? &true_raw1_ast_val_ : &false_raw1_ast_val_};
             }
         }
         return ConstAstVal{&true_raw1_ast_val_};
@@ -921,14 +919,7 @@ std::optional<LoweredVal> HybridLowerer::lower_control_builtin(
         if (!cond_val) return std::nullopt;
         std::optional<uint8_t> const_cond = try_const_raw1(*cond_val);
         if (!const_cond && cp_.rt) {
-            if (const Opt::AbstractValue* cav = cp_expr_summary(b.args[0].get())) {
-                if (const auto* cv = std::get_if<Runtime::Value>(&cav->data);
-                    cv && cv->shape_addr == cp_.rt->shapes.raw1_shape && cv->ptr) {
-                    uint8_t c = 0;
-                    std::memcpy(&c, cv->ptr, 1);
-                    const_cond = c;
-                }
-            }
+            const_cond = cp_.const_as<uint8_t>(b.args[0].get(), cp_.rt->shapes.raw1_shape);
         }
         if (const_cond) {
             cond_sc.reset_now();
@@ -1109,16 +1100,14 @@ std::optional<LoweredVal> HybridLowerer::lower_expr(const Ast::ExprPtr& expr) {
         throw std::runtime_error("LlvmBackend: null ExprPtr");
     }
     if (!std::holds_alternative<Ast::ValueExpr>(expr->node) && cp_.rt) {
-        if (auto pit = cp_.expr_is_pure.find(expr.get()); pit != cp_.expr_is_pure.end() && pit->second) {
-            if (auto sit = cp_.expr_summaries.find(expr.get()); sit != cp_.expr_summaries.end() && sit->second.is_const()) {
-                try {
-                    auto av = std::make_unique<Ast::AstValue>(
-                        Runtime::reify_ast_value(*cp_.rt, std::get<Runtime::Value>(sit->second.data)));
-                    const Ast::AstValue* ptr = av.get();
-                    cp_folded_vals_.push_back(std::move(av));
-                    return ConstAstVal{ptr};
-                } catch (const std::runtime_error&) {}
-            }
+        if (const Opt::ExprInfo* ei = cp_.info(expr.get()); ei && ei->is_pure && ei->value.is_const()) {
+            try {
+                auto av = std::make_unique<Ast::AstValue>(
+                    Runtime::reify_ast_value(*cp_.rt, std::get<Runtime::Value>(ei->value.data)));
+                const Ast::AstValue* ptr = av.get();
+                cp_folded_vals_.push_back(std::move(av));
+                return ConstAstVal{ptr};
+            } catch (const std::runtime_error&) {}
         }
     }
     return std::visit(
