@@ -466,9 +466,7 @@ private:
                     if (!f || !sf->shape) return {AbstractValue::shaped(ptr_sl), pure};
                     const FieldEntry* fe = sf->shape->dyn.field(*sym);
                     if (!fe) {
-                        const bool maybe_runtime_root_args =
-                            (sf->frame_id == 0 && *sym == rt.symbols.intern("args"));
-                        return {(!sf->shape->has_untracked_binds && !maybe_runtime_root_args)
+                        return {!sf->shape->has_untracked_binds
                                     ? push_const(pool, rt.shapes.pointer_shape, PointerLayout{})
                                     : AbstractValue::shaped(ptr_sl),
                                 pure};
@@ -852,11 +850,11 @@ private:
                     has_unknown_call_ = true;
                     fs.clobber_all_frames();
                     return {AbstractValue::top(), false};
+                } else if constexpr (std::is_same_v<std::decay_t<decltype(ffi)>, FfiBindPtrProto>) {
+                    return {AbstractValue::shaped(sl_of(rt.shapes.prototype_shape)), false};
                 } else {
                     fs.weaken_all_mut(rt.shapes);
-                    uint64_t ret_addr = 0;
-                    if constexpr (std::is_same_v<std::decay_t<decltype(ffi)>, FfiProto>) ret_addr = ffi.binding.ret_shape_addr;
-                    else ret_addr = ffi.spec.ret_shape_addr;
+                    uint64_t ret_addr = ffi.binding.ret_shape_addr;
                     return {ret_addr ? AbstractValue::shaped(sl_of(ret_addr)) : AbstractValue::top(), false};
                 }
             },
@@ -923,6 +921,10 @@ private:
             abs_args[abs_count++] = &sit->second.value;
             if (const auto* cv = std::get_if<Value>(&sit->second.value.data)) seeds[seed_count++] = {req.sym, *cv};
             else all_const = false;
+        }
+        if (const auto* ro = std::get_if<RuntimeOp>(&spec);
+            ro && (ro->op == RuntimeIntrinsicKind::CliArgCount || ro->op == RuntimeIntrinsicKind::CliArgAt)) {
+            return {sig.ret_shape ? AbstractValue::shaped(sig.ret_shape) : AbstractValue::top(), false};
         }
         if (!all_const) {
             if (const auto* cmp = std::get_if<CmpOp>(&spec);
