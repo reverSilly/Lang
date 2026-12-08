@@ -9,10 +9,10 @@
 !   3. Writes UTF-8 text bytes to `args.2` (use `/dev/stdout` for terminal)    !
 ! ============================================================================ !
 
-path  := $.args.\1 ;
+_i1   := 1 ; index := $._i1.__raw ; path := #evaluate($.caps.cli.at) ; #drop(.index) ; #drop(._i1) ;
 src   := #evaluate($.c_io.read_file) ; #drop(.path) ;
 ast   := #evaluate($.c_syn.parse) ; #drop(.src) ;
 bytes := #evaluate($.c_ast.to_text) ; #drop(.ast) ;
-path  := $.args.\2 ;
+_i2   := 2 ; index := $._i2.__raw ; path := #evaluate($.caps.cli.at) ; #drop(.index) ; #drop(._i2) ;
 #evaluate($.c_io.write_file) ; #drop(.bytes) ; #drop(.path) ;
 ok

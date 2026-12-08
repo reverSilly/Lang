@@ -16,8 +16,8 @@ libc := #block($.libc_p, $.F, __parent, #this, $.F) ;
 ! 2. Reuse pre-staged pure `raii_mem` (staged by layer1/raii.lang before RAII hooks) !
 mem := #deref(.raii_mem) ;
 
-! 3. Read & parse target program from CLI `args.1` !
-path := $.args.\1 ;
+! 3. Read & parse target program from CLI `cli.at(1)` !
+_i1 := 1 ; index := $._i1.__raw ; path := #evaluate($.caps.cli.at) ; #drop(.index) ; #drop(._i1) ;
 src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
 user_ast := #evaluate($.c_syn.parse) ; #drop(.src) ;
 
@@ -34,7 +34,12 @@ a_v_mem      := #block($.ev, $.F, f, $.c_ast.value,   $.F, arena, $.arena, $.F, 
 a_alloc_mem  := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, allocate_val, $.F, \0, $.a_v_mem, $.F, \1, $.a_false, $.F) ;
 a_bind_mem   := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind,         $.F, \0, $.a_w_mem, $.F, \1, $.a_alloc_mem, $.F) ;
 
-ast := #block($.ev, $.F, f, $.c_ast.seq, $.F, arena, $.arena, $.F, \0, $.a_bind_libc, $.F, \1, $.a_bind_mem, $.F, \2, $.user_ast, $.F) ;
+a_w_cli      := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym, cli, $.F) ;
+a_v_cli      := #block($.ev, $.F, f, $.c_ast.value,   $.F, arena, $.arena, $.F, val, $.caps.cli, $.F) ;
+a_alloc_cli  := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, allocate_val, $.F, \0, $.a_v_cli, $.F, \1, $.a_false, $.F) ;
+a_bind_cli   := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind,         $.F, \0, $.a_w_cli, $.F, \1, $.a_alloc_cli, $.F) ;
+
+ast := #block($.ev, $.F, f, $.c_ast.seq, $.F, arena, $.arena, $.F, \0, $.a_bind_libc, $.F, \1, $.a_bind_mem, $.F, \2, $.a_bind_cli, $.F, \3, $.user_ast, $.F) ;
 
 ! 5. Execute in isolated target RuntimeContext + Evaluator !
 run_res := #evaluate($.caps.backends.interpreter.run) ; #drop(.ast) ;
