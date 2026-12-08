@@ -335,10 +335,16 @@ Value FfiDispatchCache::call_extern(RuntimeContext& rt, const FfiBinding& bindin
     return invoke_prepared(rt, cif, fn_ptr);
 }
 
-Value FfiDispatchCache::call_bound(RuntimeContext& rt, const BoundFfiSpec& spec) {
-    const PreparedCif& cif = impl_->get_or_prepare_cif(
-        rt, spec.args_shape_addr, spec.ret_shape_addr, spec.cc);
-    return invoke_prepared(rt, cif, spec.fn_ptr);
+NativeFn FfiDispatchCache::bind_fn_ptr(
+    RuntimeContext& rt,
+    void* fn_ptr,
+    uint64_t args_shape_addr,
+    uint64_t ret_shape_addr,
+    SymbolId cc) {
+    const PreparedCif* cif = &impl_->get_or_prepare_cif(rt, args_shape_addr, ret_shape_addr, cc);
+    return [cif, fn_ptr](RuntimeContext& call_rt) -> EvalOutcome {
+        return EvalOutcome{invoke_prepared(call_rt, *cif, fn_ptr), false};
+    };
 }
 
 } // namespace reverSilly::Lang::Runtime

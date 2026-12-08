@@ -173,11 +173,7 @@ Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val) {
             [&](const NativeProto& p) -> Ast::AstValue {
                 throw std::runtime_error(
                     "ast.value: NativeProto '" + p.extern_name +
-                    "' is host-only and cannot be embedded in standalone Ast");
-            },
-            [&](const BoundFfiProto&) -> Ast::AstValue {
-                throw std::runtime_error(
-                    "ast.value: BoundFfiProto holds a runtime function pointer and cannot be embedded in standalone Ast");
+                    "' is runtime-bound and cannot be embedded in standalone Ast");
             },
         }, obj->payload);
     }

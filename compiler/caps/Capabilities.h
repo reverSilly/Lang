@@ -59,6 +59,7 @@ Runtime::Value build_constants_module(Runtime::RuntimeContext& rt);
 Runtime::Value build_field_map_module(Runtime::RuntimeContext& rt);
 Runtime::Value build_shapes_module(Runtime::RuntimeContext& rt);
 Runtime::Value build_symbols_module(Runtime::RuntimeContext& rt);
+Runtime::Value build_cli_module(Runtime::RuntimeContext& rt);
 Runtime::Value build_intrinsics_module(Runtime::RuntimeContext& rt);
 
 // Tier 2: Unified Declarative FFI (FfiCaps.cpp)

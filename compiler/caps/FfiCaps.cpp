@@ -42,7 +42,7 @@ Runtime::Value build_ffi_module(Runtime::RuntimeContext& rt) {
 
         // Two-stage indirect C function pointer binder factory (stageable into Standalone Ast).
         // Stage 1: bind_ptr({ fn: Symbol, abi }) -> FfiBindPtrProto
-        // Stage 2: #evaluate(binder) reads #this.<fn> (8B c_ptr) -> BoundFfiProto
+        // Stage 2: #evaluate(binder) reads #this.<fn> (8B c_ptr) -> NativeProto
         // Stage 3: #evaluate(bound) reads abi.args from #this and invokes fn_ptr
         {"bind_ptr", native_proto(rt, "capabilities.ffi.bind_ptr", [](Runtime::RuntimeContext& r) {
             auto args = frame_view(r, "capabilities.ffi.bind_ptr");

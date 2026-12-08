@@ -49,14 +49,6 @@ struct FfiBindPtrSpec {
     SymbolId cc = 0;
 };
 
-// Runtime-bound indirect C function pointer (Stage 2 output of FfiBindPtrProto; non-stageable).
-struct BoundFfiSpec {
-    void* fn_ptr = nullptr;
-    uint64_t args_shape_addr = 0;
-    uint64_t ret_shape_addr = 0;
-    SymbolId cc = 0;
-};
-
 struct IntBinOp {
     IntBinKind op;
     uint8_t width = 0;
@@ -115,10 +107,6 @@ struct FfiBindPtrProto {
     FfiBindPtrSpec spec;
 };
 
-struct BoundFfiProto {
-    BoundFfiSpec spec;
-};
-
 struct IntrinsicProto {
     IntrinsicSpec spec;
 };
@@ -132,7 +120,6 @@ struct PrototypeObject {
         NativeProto,
         FfiProto,
         FfiBindPtrProto,
-        BoundFfiProto,
         IntrinsicProto> payload;
 };
 
@@ -153,7 +140,6 @@ public:
     uint64_t create_native(std::string extern_name, NativeFn fn);
     uint64_t create_ffi_extern(FfiBinding binding);
     uint64_t create_ffi_bind_ptr(FfiBindPtrSpec spec);
-    uint64_t create_bound_ffi(BoundFfiSpec spec);
     uint64_t create_intrinsic(IntrinsicSpec spec);
     const PrototypeObject* get(uint64_t addr) const;
 };
@@ -210,6 +196,8 @@ constexpr IntrinsicSignature runtime_intrinsic_signature(RuntimeIntrinsicKind op
         case K::BytesAt:           return {"intrinsics.bytes_at", {slot("bytes", nullptr), slot("index", &lang_builtin_shape_raw8)}, 2, &lang_builtin_shape_raw1, true};
         case K::BytesSlice:        return {"intrinsics.bytes_slice", {slot("bytes", nullptr), slot("start", &lang_builtin_shape_raw8), slot("len", &lang_builtin_shape_raw8)}, 3, nullptr, true};
         case K::BytesConcat:       return {"intrinsics.bytes_concat", {slot("lhs", nullptr), slot("rhs", nullptr)}, 2, nullptr, false};
+        case K::CliArgCount:       return {"cli.count", {}, 0, &lang_builtin_shape_raw8, false};
+        case K::CliArgAt:          return {"cli.at", {slot("index", &lang_builtin_shape_raw8)}, 1, nullptr, true};
     }
     return {"unknown", {}, 0, nullptr, false};
 }
