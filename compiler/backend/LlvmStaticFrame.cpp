@@ -10,9 +10,8 @@
 namespace reverSilly::Lang::Backend::Detail {
 
 const Opt::AbstractValue* HybridLowerer::cp_expr_summary(const Ast::Expr* expr) const {
-    if (!expr) return nullptr;
-    auto it = cp_.expr_summaries.find(expr);
-    return it != cp_.expr_summaries.end() ? &it->second : nullptr;
+    const Opt::ExprInfo* ei = cp_.info(expr);
+    return ei ? &ei->value : nullptr;
 }
 
 int32_t HybridLowerer::intern_cp_shape(const Runtime::ShapeLayout* sl) {
@@ -34,22 +33,17 @@ llvm::Value* HybridLowerer::emit_cp_shape_addr(const Runtime::ShapeLayout* sl) {
 }
 
 std::optional<std::string_view> HybridLowerer::cp_const_symbol(const Ast::Expr* expr) const {
-    if (!expr || !cp_.rt) return std::nullopt;
-    const Opt::AbstractValue* av = cp_expr_summary(expr);
-    if (!av) return std::nullopt;
-    const auto* cv = std::get_if<Runtime::Value>(&av->data);
-    if (!cv || cv->shape_addr != cp_.rt->shapes.symbol_shape || !cv->ptr) return std::nullopt;
-    Runtime::SymbolId sid = 0;
-    std::memcpy(&sid, cv->ptr, sizeof(sid));
-    return cp_.rt->symbols.name(sid);
+    if (!cp_.rt) return std::nullopt;
+    auto sid = cp_.const_as<Runtime::SymbolId>(expr, cp_.rt->shapes.symbol_shape);
+    return sid ? std::optional<std::string_view>(cp_.rt->symbols.name(*sid)) : std::nullopt;
 }
 
 int32_t HybridLowerer::compute_proto_sret_shape(const Ast::Expr* blk_expr, const Ast::Expr* proto_root) {
     if (!cp_.rt || !proto_root) return 0;
     const auto* ptr_sl = reinterpret_cast<const Runtime::ShapeLayout*>(cp_.rt->shapes.pointer_shape);
     const Runtime::ShapeLayout* brk_sl = nullptr;
-    if (auto fit = cp_.frame_summaries.find(blk_expr); fit != cp_.frame_summaries.end()) {
-        brk_sl = fit->second.break_shape;
+    if (const Opt::FrameSummary* fsum = cp_.frame(blk_expr)) {
+        brk_sl = fsum->break_shape;
     }
     const Opt::AbstractValue* rav = cp_expr_summary(proto_root);
     if (!rav) return 0;
@@ -128,7 +122,7 @@ std::optional<StaticPlace> HybridLowerer::try_step_static_field(
 std::optional<StaticPlace> HybridLowerer::find_current_intrinsic_slot(std::string_view slot_name) {
     if (fn_ctx_.cur_sf_id <= 0 || !fn_ctx_.cur_intr_shape || !cp_.rt) return std::nullopt;
     const Runtime::SymbolId sym = cp_.rt->symbols.intern(slot_name);
-    const Runtime::FieldEntry* fe = fn_ctx_.cur_intr_shape->dyn.field(sym);
+    const Runtime::FieldEntry* fe = fn_ctx_.cur_intr_shape->fields.find(sym);
     if (!fe) return std::nullopt;
     const auto* sub_sl = reinterpret_cast<const Runtime::ShapeLayout*>(fe->sub_shape_addr());
     return StaticPlace{
@@ -267,7 +261,7 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
     llvm::Value* dst_ptr,
     ScratchScope* args_sc) {
     const int32_t b_id = *analysis_.index->expr_id(block_expr);
-    const Opt::FrameSummary& fsum = cp_.frame_summaries.at(block_expr);
+    const Opt::FrameSummary& fsum = *cp_.frame(block_expr);
     const uint64_t body_size = std::max<uint64_t>(1, fsum.body_size);
     const uint64_t body_align = fsum.body_align ? fsum.body_align : 1;
 
@@ -280,19 +274,20 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
          llvm::ConstantPointerNull::get(ptr_ty_)},
         ("sf.frame." + std::to_string(b_id)).c_str());
 
-    // Store pre-evaluated seeds into exact offsets matching AstConstProp::eval_block.
-    uint64_t cur_off = 0;
+    // Store pre-evaluated seeds into exact offsets computed by AstConstProp::eval_block.
     for (size_t i = 0; i + 2 < seed_args.size(); i += 3) {
+        const size_t seed_idx = i / 3;
+        if (seed_idx >= fsum.seed_offsets.size()) break;
         const Ast::Expr* val_e = b.args[2 + i + 1].get();
         const Opt::AbstractValue* vav = cp_expr_summary(val_e);
         const Runtime::ShapeLayout* sl = (vav && cp_.rt)
             ? vav->shape_layout(cp_.rt->shapes)
             : nullptr;
         if (!sl) continue;
-        const uint64_t al = sl->align ? sl->align : 1;
-        const uint64_t off = align_up(cur_off, al);
-        cur_off = off + (sl->size ? sl->size : 1);
-        emit_store_lowered_to_ptr(emit_sf_offset_ptr(this_sf, off, "sf.seed"), intern_cp_shape(sl), seed_args[i + 1]);
+        emit_store_lowered_to_ptr(
+            emit_sf_offset_ptr(this_sf, fsum.seed_offsets[seed_idx], "sf.seed"),
+            intern_cp_shape(sl),
+            seed_args[i + 1]);
     }
 
     const auto* ptr_sl = reinterpret_cast<const Runtime::ShapeLayout*>(cp_.rt->shapes.pointer_shape);
@@ -409,7 +404,7 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
     if (auto pid = analysis_.monomorphic_block_proto(expr)) {
         if (const Ast::AstValue* av = lookup_proto_val(*pid)) {
             if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data); ap && ap->ast) {
-                if (analysis_.is_static_frame(expr) && cp_.frame_summaries.contains(expr)) {
+                if (analysis_.is_static_frame(expr) && cp_.frame(expr)) {
                     child_is_static = true;
                     static_body = ap->ast;
                 }
@@ -451,9 +446,9 @@ std::optional<LoweredVal> HybridLowerer::emit_monomorphic_proto_in_static_frame(
     const Ast::AstValue* av = lookup_proto_val(proto_id);
     if (!av) return std::nullopt;
     if (const auto* iv = std::get_if<Ast::IntrinsicVal>(&av->data)) {
-        const Opt::AbstractFrameShape* prev_shape = fn_ctx_.cur_intr_shape;
-        auto sit = cp_.intrinsic_frame_shapes.find(call_expr);
-        fn_ctx_.cur_intr_shape = (sit != cp_.intrinsic_frame_shapes.end()) ? sit->second.get() : nullptr;
+        const Runtime::ShapeLayout* prev_shape = fn_ctx_.cur_intr_shape;
+        const Opt::ExprInfo* ei = cp_.info(call_expr);
+        fn_ctx_.cur_intr_shape = ei ? ei->intrinsic_frame : nullptr;
         LoweredVal out = emit_intrinsic_body(*iv);
         fn_ctx_.cur_intr_shape = prev_shape;
         return out;
