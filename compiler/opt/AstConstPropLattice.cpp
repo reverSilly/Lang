@@ -79,7 +79,7 @@ AbstractValue field_at_idx(const AbstractValue& av, ShapeArena& shapes, const Sh
 
 namespace {
 
-void set_sparse_field(std::vector<std::pair<uint32_t, AbstractValue>>& known,
+void set_sparse_field(std::vector<ShapedField>& known,
                       uint32_t idx, AbstractValue val) {
     auto it = std::lower_bound(known.begin(), known.end(), idx,
                                [](const auto& kv, uint32_t k) { return kv.first < k; });
@@ -172,7 +172,7 @@ AbstractValue write_field_at(Utility::VirtualStack& pool, const ConstPropOptions
     if (depth >= opts.max_struct_depth || sl->fields.count > opts.max_struct_fields) {
         return AbstractValue::shaped(sl);
     }
-    std::vector<std::pair<uint32_t, AbstractValue>> known;
+    std::vector<ShapedField> known;
     if (const auto* sv = std::get_if<ShapedValue>(&root.data)) {
         known = sv->known_fields;
     } else if (const auto* cv = std::get_if<Value>(&root.data)) {
@@ -275,7 +275,7 @@ AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
         return AbstractValue::shaped(sl);
     }
 
-    std::vector<std::pair<uint32_t, AbstractValue>> known;
+    std::vector<ShapedField> known;
     auto merge_idx = [&](uint32_t idx) {
         AbstractValue fj = join_values(shapes, opts, field_at_idx(a, shapes, sl, idx), field_at_idx(b, shapes, sl, idx), depth + 1);
         if (!is_trivial_unknown(fj)) known.emplace_back(idx, std::move(fj));
@@ -388,7 +388,7 @@ CloseOutcome close_static_frame(RuntimeContext& rt, Utility::VirtualStack& pool,
         }
     }
     if (closed_sl->fields.count > opts.max_struct_fields) return {AbstractValue::shaped(closed_sl), std::move(cl)};
-    std::vector<std::pair<uint32_t, AbstractValue>> known;
+    std::vector<ShapedField> known;
     for (size_t i = 0; i < n; ++i) {
         if (!is_trivial_unknown(*live_vals[i])) known.emplace_back(static_cast<uint32_t>(i), *live_vals[i]);
     }
