@@ -26,13 +26,13 @@ jobs:
           sudo apt-get install -y libffi-dev pkg-config
 
       - name: Configure CMake
-        run: cmake -S compiler --preset core
+        run: cmake -S compiler --preset core -DLANG_WERROR=ON
 
       - name: Build compiler and tests
         run: cmake --build build -j
 
-      - name: Run C++ unit tests and Layer 1 regression suite
-        run: ctest --test-dir build --output-on-failure
+      - name: Run C++ unit tests and Layer 1 differential suite
+        run: ctest --test-dir build --output-on-failure -j$(nproc)
 
       - name: Run packed executable end-to-end test
         run: |
@@ -43,6 +43,34 @@ jobs:
           set -e
           echo "test_pack_exe exit code: $rc"
           test "$rc" -eq 42
+
+  build-and-test-asan:
+    name: Linux (Clang 18 / ASan + UBSan)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 libffi-dev pkg-config
+
+      - name: Configure CMake (ASan + UBSan)
+        run: >
+          cmake -S compiler --preset asan
+          -DCMAKE_CXX_COMPILER=clang++-18
+          -DLANG_WERROR=ON
+
+      - name: Build compiler and tests
+        run: cmake --build build-asan -j
+
+      - name: Run C++ unit tests and Layer 1 differential suite under ASan/UBSan
+        env:
+          ASAN_OPTIONS: detect_stack_use_after_return=0:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build-asan --output-on-failure -j$(nproc)
 
   build-and-test-llvm:
     name: Linux (GCC / C++23 + LLVM 18 + Soufflé 2.5)
@@ -66,21 +94,16 @@ jobs:
           souffle --version
 
       - name: Configure CMake (LLVM + Soufflé ON)
-        run: cmake -S compiler --preset llvm -DCMAKE_CXX_COMPILER=g++-14
+        run: cmake -S compiler --preset llvm -DCMAKE_CXX_COMPILER=g++-14 -DLANG_WERROR=ON
 
       - name: Build compiler and tests
         run: cmake --build build-llvm -j
 
-      - name: Run C++ unit tests and Layer 1 regression suite
-        run: ctest --test-dir build-llvm --output-on-failure
+      - name: Run C++ unit tests and Layer 1 3-way differential suite
+        run: ctest --test-dir build-llvm --output-on-failure -j$(nproc)
 
-      - name: Run LLVM AOT end-to-end tests (Layer 1 & test_pack_exe)
+      - name: Run LLVM AOT packed executable end-to-end test
         run: |
-          for t in test_literals test_ops test_blocks_and_bindings test_functions test_tuples test_raii_mem; do
-            ./build-llvm/lang lib/std/start.lang lib/std/build_llvm.lang "tests/layer1/${t}.lang" "./build-llvm/${t}.o"
-            g++-14 "./build-llvm/${t}.o" ./build-llvm/liblang_aot_rt.a ./build-llvm/liblang_rt_core.a -lffi -ldl -o "./build-llvm/${t}_aot"
-            "./build-llvm/${t}_aot"
-          done
           ./build-llvm/lang lib/std/start.lang lib/std/build_llvm.lang tests/test_pack_exe.lang ./build-llvm/test_pack_exe.o
           g++-14 ./build-llvm/test_pack_exe.o ./build-llvm/liblang_aot_rt.a ./build-llvm/liblang_rt_core.a -lffi -ldl -o ./build-llvm/test_pack_exe_aot
           set +e
