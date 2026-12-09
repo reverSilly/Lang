@@ -164,6 +164,11 @@ lang_apply_strict_flags(lang_interpreter)
 # unless -foptimize-sibling-calls is enabled, which causes stack overflow during Layer 1 bootstrap.
 set_source_files_properties(eval/Evaluator.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-foptimize-sibling-calls>")
+# cereal v1.3.2 (cereal/types/memory.hpp) uses std::aligned_storage, deprecated in C++23 by
+# libstdc++ 14; Clang still diagnoses -Wdeprecated-declarations on -isystem template instantiations.
+# Scope strictly to AstCodec.cpp (the only translation unit including cereal).
+set_source_files_properties(ast/AstCodec.cpp PROPERTIES
+    COMPILE_OPTIONS "-Wno-deprecated-declarations")
 
 # ----------------------------------------------------------------------------
 # Module 3: lang_aot_rt — AOT runtime bridge & entry (zero Evaluator / cereal / LLVM)
