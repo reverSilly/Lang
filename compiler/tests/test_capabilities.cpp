@@ -583,8 +583,7 @@ static void test_backends_interpreter_emit() {
         #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), word))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, sym)) ;
         #bind(art, #allocate_val(#evaluate(#deref(#field(#field(#field(#field(#this, capabilities), backends), interpreter), emit))), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#field(#field(#this, capabilities), ast), destroy_arena))) ;
-        #deref(#field(#this, art))
+        #evaluate(#deref(#field(#field(#field(#this, capabilities), ast), destroy_arena)))
     )"));
 
     // Inspect Artifact fields via shape_of / field_of on a bound root slot

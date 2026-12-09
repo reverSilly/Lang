@@ -1,0 +1,37 @@
+! ============================================================================ !
+! tests/run_opt.lang — Test-only Optimized Core AST Interpreter Runner         !
+!                                                                              !
+! Usage: lang lib/std/start.lang tests/run_opt.lang <program.lang>             !
+!   1. Loads `lib/std/stage_target.lang` to stage `libc`/`mem`/`cli` + parse   !
+!      <program.lang> from `cli.at(1)` into target Core AST (`ast`)            !
+!   2. Runs the same Core AST opt convergence loop as `lib/std/build_llvm.lang`!
+!      (`inline_small_protos` <-> `const_propagation`, up to 6 rounds)         !
+!   3. Executes optimized `ast` in an isolated target Evaluator                !
+! ============================================================================ !
+
+path := "lib/std/stage_target.lang" ;
+src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
+ast  := #evaluate($.c_syn.parse) ; #drop(.src) ;
+p_stage := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+#evaluate($.p_stage) ; #drop(.p_stage) ;
+
+! Run Core AST optimization convergence loop (inline_small_protos <-> const_propagation) !
+c_opt     := $.caps.opt ;
+opt_T     := $.caps.constants.\true ;
+opt_ast   := #allocate_val($.ast, $.opt_T) ;
+opt_round := #allocate_val(0, $.opt_T) ;
+opt_more  := #allocate_val(true, $.opt_T) ;
+(
+    r_inl := #block($.ev, $.F, f, $.c_opt.inline_small_protos, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F) ;
+    r_cp  := #block($.ev, $.F, f, $.c_opt.const_propagation,   $.F, arena, $.arena, $.F, ast, $.r_inl.ast, $.F) ;
+    .opt_ast = $.r_cp.ast ;
+    .opt_round = $.opt_round + 1 ;
+    .opt_more = #branch($.r_cp.changed, ^( $.opt_round < 6 ), ^( #branch($.r_inl.changed, ^( $.opt_round < 6 ), ^( false )) )) ;
+    #drop(.r_inl) ; #drop(.r_cp)
+) while $.opt_more ;
+#drop(.ast) ;
+ast := $.opt_ast ;
+#drop(.opt_ast) ; #drop(.opt_round) ; #drop(.opt_more) ; #drop(.opt_T) ; #drop(.c_opt) ;
+
+run_res := #evaluate($.caps.backends.interpreter.run) ; #drop(.ast) ;
+$.run_res
