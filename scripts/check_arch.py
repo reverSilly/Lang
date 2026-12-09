@@ -5,8 +5,9 @@ Designed as a fast, deterministic CI gate (zero third-party dependencies):
   1. Acyclic module dependency DAG assertion (Kahn topological sort)
   2. Module #include dependency boundary enforcement under compiler/
   3. Soufflé .output relation consumption check (static_analysis.dl -> StaticAnalysis.cpp)
-  4. AGENTS.md relative path link integrity (anti-rot)
-  5. Source file line-count guardrail under compiler/
+  4. BuiltinKind <-> static_analysis.dl K_* macro 1-to-1 sync check
+  5. AGENTS.md relative path link & ADR index integrity (anti-rot)
+  6. Source file line-count guardrail under compiler/
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ ALLOWED_DEPS: dict[str, set[str]] = {
 }
 
 MAX_SOURCE_LINES = 1500
+
 INCLUDE_RE = re.compile(r'^\s*#include\s+"([^"]+)"', re.MULTILINE)
 MD_LINK_RE = re.compile(r'\[[^\]]+\]\(([^)#]+)(?:#[^)]+)?\)')
 
@@ -127,7 +129,64 @@ def check_souffle_outputs() -> list[str]:
     return errors
 
 
-def check_agents_md_links() -> list[str]:
+def _pascal_to_k_macro(name: str) -> str:
+    snake = re.sub(r"(?<!^)(?=[A-Z])", "_", name).upper()
+    return f"K_{snake}"
+
+
+def check_builtin_kind_sync() -> list[str]:
+    ast_h = ROOT / "compiler/ast/Ast.h"
+    dl_path = ROOT / "compiler/analysis/static_analysis.dl"
+    if not ast_h.is_file() or not dl_path.is_file():
+        return []
+
+    ast_text = ast_h.read_text(encoding="utf-8")
+    m = re.search(r"enum\s+class\s+BuiltinKind\b[^{]*\{([^}]*)\}", ast_text, re.DOTALL)
+    if not m:
+        return ["[arch/builtin-sync] Could not locate 'enum class BuiltinKind' in compiler/ast/Ast.h."]
+
+    body = re.sub(r"//.*", "", m.group(1))
+    body = re.sub(r"/\*[\s\S]*?\*/", "", body)
+    expected: dict[str, int] = {}
+    idx = 0
+    for item in body.split(","):
+        tok = item.strip()
+        if not tok:
+            continue
+        if "=" in tok:
+            name_part, val_part = tok.split("=", 1)
+            tok = name_part.strip()
+            idx = int(val_part.strip(), 0)
+        expected[_pascal_to_k_macro(tok)] = idx
+        idx += 1
+
+    dl_text = dl_path.read_text(encoding="utf-8")
+    actual: dict[str, int] = {}
+    for macro_name, val_str in re.findall(r"^\s*#define\s+(K_[A-Z0-9_]+)\s+(\d+)\b", dl_text, re.MULTILINE):
+        actual[macro_name] = int(val_str)
+
+    errors: list[str] = []
+    for macro, exp_val in expected.items():
+        if macro not in actual:
+            errors.append(
+                f"[arch/builtin-sync] BuiltinKind expects '{macro} = {exp_val}' in "
+                f"compiler/analysis/static_analysis.dl, but it is missing."
+            )
+        elif actual[macro] != exp_val:
+            errors.append(
+                f"[arch/builtin-sync] '{macro}' mismatch: Ast.h BuiltinKind has {exp_val}, "
+                f"static_analysis.dl defines {actual[macro]}."
+            )
+    for macro, act_val in actual.items():
+        if macro not in expected:
+            errors.append(
+                f"[arch/builtin-sync] static_analysis.dl defines '{macro} = {act_val}', "
+                f"which does not exist in Ast.h BuiltinKind."
+            )
+    return errors
+
+
+def check_agents_md_links_and_adrs() -> list[str]:
     errors: list[str] = []
     agents_md = ROOT / "AGENTS.md"
     if not agents_md.is_file():
@@ -143,6 +202,15 @@ def check_agents_md_links() -> list[str]:
                 errors.append(
                     f"[arch/docs] AGENTS.md:{lineno}: broken link '{target}'. "
                     f"Update AGENTS.md to match the current repository layout."
+                )
+
+    adr_dir = ROOT / "std/design/adr"
+    if adr_dir.is_dir():
+        for adr in sorted(adr_dir.glob("*.md")):
+            if adr.name not in text:
+                errors.append(
+                    f"[arch/docs] std/design/adr/{adr.name} is not referenced in AGENTS.md. "
+                    f"Add it to the Authoritative Specs & Design Records section."
                 )
     return errors
 
@@ -172,7 +240,8 @@ def main() -> int:
         ("module dependency DAG acyclicity", check_dag_acyclic),
         ("module dependency boundaries", check_module_deps),
         ("Soufflé .output consumption", check_souffle_outputs),
-        ("AGENTS.md link integrity", check_agents_md_links),
+        ("BuiltinKind <-> static_analysis.dl K_* sync", check_builtin_kind_sync),
+        ("AGENTS.md link & ADR index integrity", check_agents_md_links_and_adrs),
         ("source file size guardrail", check_file_sizes),
     ]
     all_errors: list[str] = []
