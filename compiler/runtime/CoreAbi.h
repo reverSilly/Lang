@@ -147,8 +147,8 @@ inline PointerLayout shape_field_of(const PointerLayout& ptr, SymbolId sym) noex
 // Transparent 16-byte runtime value shared by C++ Evaluator and LLVM AOT (ADR-0004).
 // `ptr` points directly to value bytes (scratch_stack, .rodata, frame storage, etc.).
 struct Value {
-    uint64_t shape_addr = 0;
-    uint8_t* ptr = nullptr;
+    uint64_t shape_addr;
+    uint8_t* ptr;
 
     const ShapeLayout* shape() const noexcept {
         return reinterpret_cast<const ShapeLayout*>(shape_addr);
@@ -156,7 +156,7 @@ struct Value {
 };
 
 static_assert(sizeof(Value) == 16, "Runtime::Value must be 16 bytes");
-static_assert(std::is_trivially_copyable_v<Value>, "Runtime::Value must be trivially copyable");
+static_assert(std::is_trivial_v<Value>, "Runtime::Value must be trivial for C ABI linkage");
 static_assert(std::is_standard_layout_v<Value>, "Runtime::Value must be standard layout");
 
 } // namespace reverSilly::Lang::Runtime
