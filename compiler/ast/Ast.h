@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -180,9 +181,15 @@ struct AstValue {
 
     Variant data;
 
-    AstValue() : data(RawBytes{1, {}}) {}
+    AstValue();
+    ~AstValue();
+    AstValue(const AstValue&);
+    AstValue(AstValue&&) noexcept;
+    AstValue& operator=(const AstValue&);
+    AstValue& operator=(AstValue&&) noexcept;
     template <typename T>
-    explicit AstValue(T&& v) : data(std::forward<T>(v)) {}
+        requires (!std::is_same_v<std::remove_cvref_t<T>, AstValue>)
+    explicit AstValue(T&& v);
 };
 
 struct AstStructField {
@@ -191,6 +198,16 @@ struct AstStructField {
     AstValue value;
     uint8_t mutability = 0;
 };
+
+inline AstValue::AstValue() : data(RawBytes{1, {}}) {}
+inline AstValue::~AstValue() = default;
+inline AstValue::AstValue(const AstValue&) = default;
+inline AstValue::AstValue(AstValue&&) noexcept = default;
+inline AstValue& AstValue::operator=(const AstValue&) = default;
+inline AstValue& AstValue::operator=(AstValue&&) noexcept = default;
+template <typename T>
+    requires (!std::is_same_v<std::remove_cvref_t<T>, AstValue>)
+inline AstValue::AstValue(T&& v) : data(std::forward<T>(v)) {}
 
 // Layer 0 Builtin invocation: #name or #name(arg1, arg2, ...)
 struct BuiltinExpr {
