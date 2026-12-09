@@ -62,12 +62,6 @@ namespace {
 constexpr std::array<uint8_t, 8> kMagic = {'L', 'A', 'N', 'G', 'A', 'S', 'T', '\0'};
 constexpr size_t kHeaderSize = kMagic.size() + sizeof(uint32_t);
 
-void write_u32_le(std::vector<uint8_t>& out, uint32_t v) {
-    out.push_back(static_cast<uint8_t>(v & 0xFFu));
-    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
-    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
-    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
-}
 
 uint32_t read_u32_le(const uint8_t* p) {
     return static_cast<uint32_t>(p[0])
@@ -90,11 +84,14 @@ std::vector<uint8_t> serialize(const ExprPtr& root) {
     }
 
     const std::string payload = oss.str();
-    std::vector<uint8_t> out;
-    out.reserve(kHeaderSize + payload.size());
-    out.insert(out.end(), kMagic.begin(), kMagic.end());
-    write_u32_le(out, kAstFormatVersion);
-    out.insert(out.end(), payload.begin(), payload.end());
+    std::vector<uint8_t> out(kHeaderSize + payload.size());
+    std::memcpy(out.data(), kMagic.data(), kMagic.size());
+    for (int i = 0; i < 4; ++i) {
+        out[kMagic.size() + static_cast<size_t>(i)] = static_cast<uint8_t>((kAstFormatVersion >> (i * 8)) & 0xFFu);
+    }
+    if (!payload.empty()) {
+        std::memcpy(out.data() + kHeaderSize, payload.data(), payload.size());
+    }
     return out;
 }
 
