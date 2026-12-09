@@ -1,0 +1,20 @@
+---
+# High-signal clang-tidy configuration for reverSilly/Lang.
+# Intentionally avoids noisy style-only checks; run incrementally on PR diffs in CI.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-unchecked-optional-access,
+  clang-analyzer-*,
+  -clang-analyzer-cplusplus.NewDeleteLeaks,
+  misc-unused-*,
+  performance-unnecessary-copy-initialization,
+  performance-unnecessary-value-param
+
+WarningsAsErrors: ''
+HeaderFilterRegex: '^compiler/(utility|ast|parser|runtime|eval|opt|analysis|aot|backend|caps|tools)/.*'
+FormatStyle: none
+...

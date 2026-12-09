@@ -1,0 +1,58 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "core",
+      "displayName": "Core (Interpreter only, LLVM & Souffle OFF)",
+      "binaryDir": "${sourceDir}/../build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "LANG_ENABLE_LLVM": "OFF",
+        "LANG_ENABLE_SOUFFLE": "OFF"
+      }
+    },
+    {
+      "name": "llvm",
+      "displayName": "Full AOT (LLVM 18+ & Souffle 2.5 ON)",
+      "binaryDir": "${sourceDir}/../build-llvm",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "LANG_ENABLE_LLVM": "ON",
+        "LANG_ENABLE_SOUFFLE": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "core",
+      "configurePreset": "core"
+    },
+    {
+      "name": "llvm",
+      "configurePreset": "llvm"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "core",
+      "configurePreset": "core",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "llvm",
+      "configurePreset": "llvm",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
