@@ -26,7 +26,7 @@ jobs:
           sudo apt-get install -y libffi-dev pkg-config
 
       - name: Configure CMake
-        run: cmake -S compiler -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+        run: cmake -S compiler --preset core
 
       - name: Build compiler and tests
         run: cmake --build build -j
@@ -66,34 +66,37 @@ jobs:
           souffle --version
 
       - name: Configure CMake (LLVM + Soufflé ON)
-        run: >
-          cmake -S compiler -B build
-          -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          -DCMAKE_CXX_COMPILER=g++-14
-          -DLANG_ENABLE_LLVM=ON
-          -DLANG_ENABLE_SOUFFLE=ON
+        run: cmake -S compiler --preset llvm -DCMAKE_CXX_COMPILER=g++-14
 
       - name: Build compiler and tests
-        run: cmake --build build -j
+        run: cmake --build build-llvm -j
 
       - name: Run C++ unit tests and Layer 1 regression suite
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build-llvm --output-on-failure
 
       - name: Run LLVM AOT end-to-end tests (Layer 1 & test_pack_exe)
         run: |
           for t in test_literals test_ops test_blocks_and_bindings test_functions test_tuples test_raii_mem; do
-            ./build/lang lib/std/start.lang lib/std/build_llvm.lang "tests/layer1/${t}.lang" "./build/${t}.o"
-            g++-14 "./build/${t}.o" ./build/liblang_aot_rt.a ./build/liblang_rt_core.a -lffi -ldl -o "./build/${t}_aot"
-            "./build/${t}_aot"
+            ./build-llvm/lang lib/std/start.lang lib/std/build_llvm.lang "tests/layer1/${t}.lang" "./build-llvm/${t}.o"
+            g++-14 "./build-llvm/${t}.o" ./build-llvm/liblang_aot_rt.a ./build-llvm/liblang_rt_core.a -lffi -ldl -o "./build-llvm/${t}_aot"
+            "./build-llvm/${t}_aot"
           done
-          ./build/lang lib/std/start.lang lib/std/build_llvm.lang tests/test_pack_exe.lang ./build/test_pack_exe.o
-          g++-14 ./build/test_pack_exe.o ./build/liblang_aot_rt.a ./build/liblang_rt_core.a -lffi -ldl -o ./build/test_pack_exe_aot
+          ./build-llvm/lang lib/std/start.lang lib/std/build_llvm.lang tests/test_pack_exe.lang ./build-llvm/test_pack_exe.o
+          g++-14 ./build-llvm/test_pack_exe.o ./build-llvm/liblang_aot_rt.a ./build-llvm/liblang_rt_core.a -lffi -ldl -o ./build-llvm/test_pack_exe_aot
           set +e
-          ./build/test_pack_exe_aot hello
+          ./build-llvm/test_pack_exe_aot hello
           rc=$?
           set -e
           echo "test_pack_exe_aot exit code: $rc"
           test "$rc" -eq 42
+
+      - name: Run LLVM AOT benchmarks (summary report)
+        run: |
+          python3 scripts/run_bench.py \
+            --build-dir build-llvm \
+            --cxx g++-14 \
+            --runs 5 \
+            --markdown | tee -a "$GITHUB_STEP_SUMMARY"
 
   guardrails:
     name: Architecture & Duplication Guardrails
@@ -102,9 +105,29 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Run architecture & link guardrails
         run: python3 scripts/check_arch.py
 
       - name: Check C++ copy-paste duplication (jscpd)
         run: npx --yes jscpd@4 --config .jscpd.json
+
+      - name: Check C++ diff with clang-tidy (PR only)
+        if: github.event_name == 'pull_request'
+        run: |
+          BASE_REF="origin/${{ github.base_ref }}"
+          CHANGED=$(git diff --name-only --diff-filter=ACMR "$BASE_REF"...HEAD -- 'compiler/*.cpp' 'compiler/**/*.cpp' 'compiler/*.h' 'compiler/**/*.h')
+          if [ -z "$CHANGED" ]; then
+            echo "No C++ files modified in compiler/; skipping clang-tidy."
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y clang-tidy-18 libffi-dev pkg-config
+          cmake -S compiler --preset core
+          git-clang-tidy-18 \
+            --binary clang-tidy-18 \
+            --build-path build \
+            "$BASE_REF" \
+            -- compiler/
