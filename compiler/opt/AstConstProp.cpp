@@ -510,7 +510,7 @@ private:
                                                       arr[i].sub_shape_addr(), res_mut, {}};
                                     return {push_const(pool, rt.shapes.pointer_shape, sub), pure};
                                 }
-                                std::vector<std::pair<uint32_t, AbstractValue>> kf;
+                                std::vector<ShapedField> kf;
                                 kf.emplace_back(1u, AbstractValue::sym_addr(sub_sl));
                                 if (base_mut) kf.emplace_back(2u, push_const<uint8_t>(pool, rt.shapes.raw1_shape, res_mut));
                                 return {AbstractValue::shaped(ptr_sl, std::move(kf)), pure};
