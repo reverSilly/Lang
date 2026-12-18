@@ -33,6 +33,7 @@ struct ConstPropOptions {
 };
 
 struct AbstractValue;
+struct ShapedField;
 
 struct AbstractFrameShape {
     Runtime::DynamicFrame dyn;
@@ -72,9 +73,20 @@ struct SymbolicAddr {
 };
 
 // Sparse field_idx-sorted known sub-fields; empty = all unknown (zero heap alloc).
+// Special members are defined inline after `ShapedField` is complete so neither
+// `std::vector<ShapedField>` nor `std::variant<..., ShapedValue, ...>` instantiates
+// operations on an incomplete element type (required by C++23 / libstdc++ 14 + Clang).
 struct ShapedValue {
     const Runtime::ShapeLayout* layout = nullptr;
-    std::vector<std::pair<uint32_t, AbstractValue>> known_fields;
+    std::vector<ShapedField> known_fields;
+
+    ShapedValue() noexcept;
+    ShapedValue(const Runtime::ShapeLayout* l, std::vector<ShapedField> f) noexcept;
+    ShapedValue(const ShapedValue&);
+    ShapedValue(ShapedValue&&) noexcept;
+    ShapedValue& operator=(const ShapedValue&);
+    ShapedValue& operator=(ShapedValue&&) noexcept;
+    ~ShapedValue();
 };
 
 struct AbstractValue {
@@ -91,10 +103,8 @@ struct AbstractValue {
     }
     static AbstractValue sym_slot(SymbolicSlot s) { return {std::move(s)}; }
     static AbstractValue sym_addr(const Runtime::ShapeLayout* sl = nullptr) noexcept { return {SymbolicAddr{sl}}; }
-    static AbstractValue shaped(const Runtime::ShapeLayout* sl,
-                                std::vector<std::pair<uint32_t, AbstractValue>> f = {}) {
-        return {ShapedValue{sl, std::move(f)}};
-    }
+    static AbstractValue shaped(const Runtime::ShapeLayout* sl);
+    static AbstractValue shaped(const Runtime::ShapeLayout* sl, std::vector<ShapedField> f);
 
     bool is_bottom() const noexcept { return std::holds_alternative<Bottom>(data); }
     bool is_top() const noexcept { return std::holds_alternative<Top>(data); }
@@ -102,6 +112,27 @@ struct AbstractValue {
 
     const Runtime::ShapeLayout* shape_layout(const Runtime::ShapeArena& shapes) const noexcept;
 };
+
+struct ShapedField {
+    uint32_t first;
+    AbstractValue second;
+};
+
+inline ShapedValue::ShapedValue() noexcept = default;
+inline ShapedValue::ShapedValue(const Runtime::ShapeLayout* l, std::vector<ShapedField> f) noexcept
+    : layout(l), known_fields(std::move(f)) {}
+inline ShapedValue::ShapedValue(const ShapedValue&) = default;
+inline ShapedValue::ShapedValue(ShapedValue&&) noexcept = default;
+inline ShapedValue& ShapedValue::operator=(const ShapedValue&) = default;
+inline ShapedValue& ShapedValue::operator=(ShapedValue&&) noexcept = default;
+inline ShapedValue::~ShapedValue() = default;
+
+inline AbstractValue AbstractValue::shaped(const Runtime::ShapeLayout* sl) {
+    return {ShapedValue{sl, {}}};
+}
+inline AbstractValue AbstractValue::shaped(const Runtime::ShapeLayout* sl, std::vector<ShapedField> f) {
+    return {ShapedValue{sl, std::move(f)}};
+}
 
 struct FrameSummary {
     const Ast::Expr* block_expr = nullptr;
