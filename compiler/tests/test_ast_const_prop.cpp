@@ -191,7 +191,15 @@ void test_eval_target_and_self_recursion() {
         B(BuiltinKind::Evaluate, {make_deref_field("fn")}),
         make_break(make_deref_field("x")),
     }), 55);
-    assert(r.stats.folded_proto_targets >= 1);
+    assert(r.stats.folded_constants >= 1);
+    // Also verify #evaluate target constantization directly without an enclosing foldable #block:
+    auto r_tgt = Opt::const_propagation(S({
+        make_bind("x", DynCond(), 1),
+        make_bind("fn", P(B(BuiltinKind::Write, {make_this_field("x"), make_raw8(1)}))),
+        B(BuiltinKind::Evaluate, {make_deref_field("fn")}),
+        make_deref_field("x"),
+    }));
+    assert(r_tgt.stats.folded_proto_targets >= 1);
 
     auto loop_body = B(BuiltinKind::Branch, {
         DynCond(),
@@ -591,6 +599,192 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
     check_probe("x", 0);
 }
 
+
+// 10. RFC-009: Pointer-Origin Escape Analysis, Multi-Round DCE, and Orthogonal Block/Deref/Move Folding
+void test_rfc009_escape_dce_and_block_folding() {
+    auto W = [](const char* s) { return make_expr<ValueExpr>(AstValue(SymbolVal{std::string(s)})); };
+    auto run_rounds = [](ExprPtr ast, int max_rounds = 4) {
+        Opt::ConstPropResult last;
+        for (int i = 0; i < max_rounds; ++i) {
+            last = Opt::const_propagation(ast);
+            ast = last.root;
+            if (!last.changed) break;
+        }
+        return last;
+    };
+
+    // 10a. Dead binding + write + drop eliminated across rounds while keeping observable result
+    {
+        auto prog = S({
+            make_bind("dead_x", make_raw8(10), 1),
+            B(BuiltinKind::Write, {make_this_field("dead_x"), make_raw8(20)}),
+            B(BuiltinKind::Drop, {make_this_field("dead_x")}),
+            make_raw8(42),
+        });
+        auto r = run_rounds(prog);
+        assert(eval_snap(r.root).u64() == 42);
+        assert(std::holds_alternative<Ast::ValueExpr>(r.root->node));
+    }
+
+    // 10b. Issue #89 contract: non-escaping #block has frame_escaped == false, while leaking .x marks frame_escaped == true
+    {
+        Opt::ConstPropOptions ao;
+        ao.analyze_only = true;
+        auto blk_clean = make_block(S({
+            make_bind("a", DynCond(), 1),
+            B(BuiltinKind::Write, {make_this_field("a"), make_raw1(1)}),
+            make_break(make_deref_field("a")),
+        }));
+        auto r_clean = Opt::const_propagation(make_deref(blk_clean), ao);
+        auto* ei_clean = r_clean.info(blk_clean.get());
+        assert(ei_clean && ei_clean->frame.has_value());
+        assert(ei_clean->frame->is_static_layout);
+        assert(!ei_clean->frame->frame_escaped);
+
+        auto blk_leak = make_block(S({
+            make_bind("a", make_raw8(7), 1),
+            make_break(make_this_field("a")),
+        }));
+        auto r_leak = Opt::const_propagation(make_deref(blk_leak), ao);
+        auto* ei_leak = r_leak.info(blk_leak.get());
+        assert(ei_leak && ei_leak->frame.has_value());
+        assert(ei_leak->frame->frame_escaped);
+    }
+
+    // 10c. Pure constant #block folds to #allocate_val; #deref(#block) and #move(#block) collapse to pure constant
+    {
+        auto pure_blk = make_block(S({
+            make_bind("a", make_raw8(19)),
+            make_break(make_deref_field("a")),
+        }));
+        auto r_deref = run_rounds(make_deref(pure_blk));
+        assert(eval_snap(r_deref.root).u64() == 19);
+        assert(std::holds_alternative<Ast::ValueExpr>(r_deref.root->node));
+
+        auto r_move = run_rounds(B(BuiltinKind::Move, {pure_blk}));
+        assert(eval_snap(r_move.root).u64() == 19);
+        assert(std::holds_alternative<Ast::ValueExpr>(r_move.root->node));
+    }
+
+    // 10d. #block with outer-frame mutation MUST NOT fold to #allocate_val
+    {
+        auto prog = S({
+            make_bind("outer", make_raw8(1), 1),
+            B(BuiltinKind::Move, {
+                B(BuiltinKind::Block, {
+                    P(S({
+                        B(BuiltinKind::Write, {B(BuiltinKind::Field, {make_deref_field("__p"), W("outer")}), make_raw8(99)}),
+                        make_break(make_raw8(0)),
+                    })),
+                    make_raw1(0),
+                    W("__p"), B(BuiltinKind::This, {}), make_raw1(0),
+                })
+            }),
+            make_deref_field("outer"),
+        });
+        auto r = run_rounds(prog);
+        assert(eval_snap(r.root).u64() == 99);
+    }
+
+    // 10e. Named variable #move(.x) -> (#drop(.x); C) -> dead bind+alloc+drop eliminated to C
+    {
+        auto prog = S({
+            make_bind("x", make_raw8(77)),
+            B(BuiltinKind::Move, {make_this_field("x")}),
+        });
+        auto r = run_rounds(prog);
+        assert(eval_snap(r.root).u64() == 77);
+        assert(std::holds_alternative<Ast::ValueExpr>(r.root->node));
+    }
+
+    // 10f. Shared #drop overflowing target_slots (>8 callers) stays sound without breaking any caller #bind
+    {
+        auto shared_drop_p = P(B(BuiltinKind::Drop, {make_this_field("tmp")}));
+        std::vector<ExprPtr> seq;
+        for (int i = 0; i < 10; ++i) {
+            seq.push_back(B(BuiltinKind::Move, {
+                make_block(S({
+                    make_bind("tmp", make_raw8(static_cast<uint64_t>(i))),
+                    B(BuiltinKind::Evaluate, {shared_drop_p}),
+                    make_break(DynCond()),
+                }))
+            }));
+        }
+        seq.push_back(make_raw8(123));
+        auto prog = S(std::move(seq));
+        auto r = run_rounds(prog);
+        assert(eval_snap(r.root).u64() == 123);
+    }
+
+    // 10g. Trapping #write to a dead immutable slot must NOT be eliminated by dead-slot DCE
+    {
+        auto prog = S({
+            make_bind("imm", make_raw8(1), false),
+            B(BuiltinKind::Write, {make_this_field("imm"), make_raw8(2)}),
+            make_raw8(99),
+        });
+        Opt::ConstPropOptions opts;
+        opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
+        auto r = Opt::const_propagation(prog, opts);
+        bool trapped = false;
+        try {
+            (void)eval_snap(r.root);
+        } catch (const std::runtime_error&) {
+            trapped = true;
+        }
+        assert(trapped);
+    }
+
+    // 10h. Shared #block that returns constant on one path and traps on another must NOT fold to #allocate_val
+    {
+        auto shared_blk = B(BuiltinKind::Block, {
+            P(S({
+                B(BuiltinKind::Branch, {
+                    make_deref_field("ok"),
+                    P(make_break(make_raw8(42))),
+                    P(B(BuiltinKind::Write, {make_this_field("ok"), make_raw1(0)})),
+                }),
+            })),
+            make_raw1(0),
+            W("ok"), make_deref_field("flag"), make_raw1(0),
+        });
+        auto prog = S({
+            make_bind("flag", make_raw1(1), true),
+            B(BuiltinKind::Move, {shared_blk}),
+            B(BuiltinKind::Write, {make_this_field("flag"), make_raw1(0)}),
+            B(BuiltinKind::Move, {shared_blk}),
+        });
+        Opt::ConstPropOptions opts;
+        opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
+        auto r = Opt::const_propagation(prog, opts);
+        bool trapped = false;
+        try {
+            (void)eval_snap(r.root);
+        } catch (const std::runtime_error&) {
+            trapped = true;
+        }
+        assert(trapped);
+    }
+
+    // 10i. #block returning a struct with a nested pointer to its own local slot marks frame_escaped == true
+    {
+        auto blk = make_block(S({
+            make_bind("x", make_raw8(10)),
+            make_bind("p", make_this_field("x")),
+        }));
+        auto prog = S({
+            B(BuiltinKind::Drop, {blk}),
+            make_raw8(0),
+        });
+        Opt::ConstPropOptions opts;
+        opts.analyze_only = true;
+        auto r = Opt::const_propagation(prog, opts);
+        auto it = r.exprs.find(blk.get());
+        assert(it != r.exprs.end() && it->second.frame.has_value());
+        assert(it->second.frame->frame_escaped);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -603,6 +797,7 @@ int main() {
     test_sparse_join_fieldmap_alloc_and_dag();
     test_ancestor_clobber_and_coro_soundness();
     test_phase1_dynamic_frame_degradation_and_summaries();
+    test_rfc009_escape_dce_and_block_folding();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;
 }
