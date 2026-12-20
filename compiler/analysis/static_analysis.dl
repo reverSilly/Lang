@@ -28,6 +28,7 @@
 #define K_BREAK           18
 #define K_RESUME          19
 #define K_MOVE            20
+#define K_PROTO           21
 
 // ============================================================================
 // EDB: Structural AST + AstConstProp Facts
