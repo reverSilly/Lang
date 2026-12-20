@@ -100,6 +100,17 @@ public:
                 return effect_memo.emplace(expr.get(), combine_effects(std::move(kept))).first->second;
             }
             const ExprRecord* rec = rec_of(expr.get());
+            if (b->kind == Ast::BuiltinKind::Block && rec &&
+                rec->block_fold_dec == BlockFoldDec::FoldToAllocVal && rec->block_fold_val.is_const()) {
+                changed = true;
+                ++stats.folded_constants;
+                std::vector<Ast::ExprPtr> kept;
+                kept.reserve(b->args.size());
+                for (const auto& arg : b->args) {
+                    if (Ast::ExprPtr eff = rewrite_for_effect(arg)) kept.push_back(std::move(eff));
+                }
+                return effect_memo.emplace(expr.get(), combine_effects(std::move(kept))).first->second;
+            }
             if (rec && !rec->may_trap_self && b->args.size() == 1) {
                 if (b->kind == Ast::BuiltinKind::Deref) {
                     changed = true;

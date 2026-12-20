@@ -47,26 +47,29 @@ using SlotKey = uint64_t;
 inline constexpr SlotKey make_slot_key(uint32_t frame_id, uint32_t alloc_id) noexcept {
     return (static_cast<uint64_t>(frame_id) << 32) | static_cast<uint64_t>(alloc_id);
 }
+inline constexpr SlotKey make_frame_key(uint32_t frame_id) noexcept {
+    return make_slot_key(frame_id, 0);
+}
 inline constexpr uint32_t slot_key_frame(SlotKey k) noexcept {
     return static_cast<uint32_t>(k >> 32);
 }
+inline constexpr uint32_t slot_key_alloc(SlotKey k) noexcept {
+    return static_cast<uint32_t>(k);
+}
 
 struct EscapeSink {
-    std::unordered_set<uint32_t> escaped_frames;
-    std::unordered_set<SlotKey> escaped_slots;
+    // Frame-level escape uses alloc_id == 0 (next_alloc_id starts at 1).
+    std::unordered_set<SlotKey> escaped;
     std::unordered_set<SlotKey> live_slots;
-    std::unordered_map<SlotKey, std::vector<SlotKey>> slot_to_slot_deps;
-    std::unordered_map<SlotKey, std::vector<uint32_t>> slot_to_frame_deps;
-    std::unordered_map<uint32_t, std::vector<SlotKey>> frame_to_slot_deps;
-    std::unordered_map<uint32_t, std::vector<uint32_t>> frame_to_frame_deps;
+    std::unordered_map<SlotKey, std::unordered_set<SlotKey>> deps;
 
     void mark_frame_escaped(uint32_t fid);
     void mark_slot_escaped(SlotKey k);
     void mark_slot_live(SlotKey k) { live_slots.insert(k); }
     void record_store(SlotKey dst, const AbstractValue& val);
-    bool is_frame_escaped(uint32_t fid) const noexcept { return escaped_frames.contains(fid); }
+    bool is_frame_escaped(uint32_t fid) const noexcept { return escaped.contains(make_frame_key(fid)); }
     bool is_slot_escaped(SlotKey k) const noexcept {
-        return escaped_slots.contains(k) || escaped_frames.contains(slot_key_frame(k));
+        return escaped.contains(k) || is_frame_escaped(slot_key_frame(k));
     }
     bool is_slot_dead(SlotKey k) const noexcept {
         return !live_slots.contains(k) && !is_slot_escaped(k);
@@ -96,7 +99,6 @@ enum class FlowState : uint8_t { Normal, Broke, Diverged };
 struct AbstractSlot {
     uint32_t alloc_id = 0;
     AbstractValue value = AbstractValue::bottom();
-    bool escaped = false;
 };
 
 struct FrameEnv : AbstractFrameShape {
@@ -112,7 +114,6 @@ struct FrameEnv : AbstractFrameShape {
                         AbstractValue val, uint32_t& out_alloc_id);
     void alloc_unknown_placeholder();
     bool drop_slot(uint64_t offset, uint64_t expected_shape_addr);
-    bool escaped = false;
     bool has_external_effect = false;
     void clobber_all(EscapeSink* sink = nullptr);
     void weaken_mut_slots(const Runtime::ShapeArena& shapes, EscapeSink* sink = nullptr);

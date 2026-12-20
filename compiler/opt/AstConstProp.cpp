@@ -98,7 +98,7 @@ public:
             fs.frames.push_back(FrameEnv{});
             EvalRes root_res = eval_expr(root.get(), fs, 0);
             escape.mark_value_escaped(root_res.val);
-            if (!fs.frames.empty() && (!fs.frames[0].is_closed_world() || fs.frames[0].escaped)) {
+            if (!fs.frames.empty() && !fs.frames[0].is_closed_world()) {
                 escape.mark_frame_escaped(fs.frames[0].frame_id);
             }
         }
@@ -122,7 +122,6 @@ public:
             env.frame_id = next_block_frame_id_++;
             env.has_untracked_layout = true;
             env.has_untracked_binds = true;
-            env.escaped = true;
             escape.mark_frame_escaped(env.frame_id);
             fs.frames.push_back(std::move(env));
             eval_expr(body, fs, 1);
@@ -232,6 +231,14 @@ private:
         else { r.summary = join_values(rt.shapes, opts, r.summary, val, 0, nullptr); r.pure = r.pure && pure; }
     }
 
+    void mark_unknown_slot_op(const Ast::Expr* e, FrameStack& fs,
+                              const AbstractValue* val0 = nullptr, const AbstractValue* val1 = nullptr) {
+        fs.mark_external_effect();
+        records[e].record_slot_op_unknown(escape);
+        if (val0) escape.mark_value_escaped(*val0);
+        if (val1) escape.mark_value_escaped(*val1);
+    }
+
     EvalRes trap(const Ast::Expr* e, Diagnostic::Kind kind, std::string msg, FrameStack& fs, size_t depth) {
         if (e) records[e].may_trap_self = true;
         fs.mark_external_effect();
@@ -338,7 +345,6 @@ private:
                     FrameStack coro_fs;
                     auto& cf = coro_fs.frames.emplace_back();
                     cf.frame_id = next_block_frame_id_++;
-                    cf.escaped = true;
                     escape.mark_frame_escaped(cf.frame_id);
                     active_protos_.push_back(ActiveProto{ap->ast.get(), true, false, true, dynamic_branch_depth_, 0, std::nullopt});
                     eval_expr(ap->ast.get(), coro_fs, depth + 1);
@@ -380,11 +386,8 @@ private:
                     if (b.kind == K::AllocateVal) escape.record_store(k, args[0].val);
                     return {AbstractValue::sym_slot({fs.cur().frame_id, off, aid, {}, sl, static_cast<uint8_t>(*mb != 0)}), false};
                 }
-                fs.mark_external_effect();
-                records[expr].record_slot_op_unknown(escape);
-                if (b.kind == K::AllocateVal) escape.mark_value_escaped(args[0].val);
+                mark_unknown_slot_op(expr, fs, b.kind == K::AllocateVal ? &args[0].val : nullptr);
                 fs.cur().alloc_unknown_placeholder();
-                fs.cur().escaped = true;
                 escape.mark_frame_escaped(fs.cur().frame_id);
                 return {AbstractValue::shaped(ptr_sl), false};
             }
@@ -403,13 +406,10 @@ private:
                         if (ss->alloc_id != 0) records[expr].record_slot_op(make_slot_key(ss->frame_id, ss->alloc_id), escape);
                         else { records[expr].record_slot_op_unknown(escape); escape.mark_frame_escaped(ss->frame_id); }
                     } else {
-                        fs.mark_external_effect();
-                        records[expr].record_slot_op_unknown(escape);
-                        escape.mark_value_escaped(args[0].val);
+                        mark_unknown_slot_op(expr, fs, &args[0].val);
                     }
                 } else {
-                    fs.mark_external_effect();
-                    records[expr].record_slot_op_unknown(escape);
+                    mark_unknown_slot_op(expr, fs);
                     for (const FieldEntry& fe : fs.cur().dyn.entries)
                         if (fe.slot_state() == SlotState::Uninitialized) { fs.cur().has_untracked_layout = true; break; }
                 }
@@ -479,7 +479,6 @@ private:
                     }
                 }
                 cur.has_untracked_layout = cur.has_untracked_binds = true;
-                cur.escaped = true;
                 fs.mark_external_effect();
                 escape.mark_frame_escaped(cur.frame_id);
                 return {AbstractValue::shaped(raw1_sl), false};
@@ -498,13 +497,10 @@ private:
                         if (ss->alloc_id != 0) records[expr].record_slot_op(make_slot_key(ss->frame_id, ss->alloc_id), escape);
                         else { records[expr].record_slot_op_unknown(escape); escape.mark_frame_escaped(ss->frame_id); }
                     } else {
-                        fs.mark_external_effect();
-                        records[expr].record_slot_op_unknown(escape);
-                        escape.mark_value_escaped(args[0].val);
+                        mark_unknown_slot_op(expr, fs, &args[0].val);
                     }
                 } else {
-                    fs.mark_external_effect();
-                    records[expr].record_slot_op_unknown(escape);
+                    mark_unknown_slot_op(expr, fs);
                     fs.clobber_all_frames(&escape);
                 }
                 return {unit_val(), false};
@@ -663,6 +659,7 @@ private:
                     return {AbstractValue::top(), false};
                 }
                 if (const auto* ss = std::get_if<SymbolicSlot>(&args[0].val.data)) {
+                    // Keep slot live this round; if #deref folds to a constant, the next round reclaims it.
                     if (ss->alloc_id != 0) escape.mark_slot_live(make_slot_key(ss->frame_id, ss->alloc_id));
                     else escape.mark_frame_escaped(ss->frame_id);
                     auto r = resolve_slot(expr, *ss, fs, depth, false, false);
@@ -722,10 +719,7 @@ private:
                     auto r = resolve_slot(expr, *ss, fs, depth, false, false);
                     if (r.trapped) return {AbstractValue::bottom(), false};
                     if (!r.fe || !r.slot) {
-                        fs.mark_external_effect();
-                        records[expr].record_slot_op_unknown(escape);
-                        escape.mark_value_escaped(args[0].val);
-                        escape.mark_value_escaped(args[1].val);
+                        mark_unknown_slot_op(expr, fs, &args[0].val, &args[1].val);
                         fs.weaken_all_mut(rt.shapes, &escape);
                         return {unit_val(), false};
                     }
@@ -733,7 +727,7 @@ private:
                     const SlotKey k = make_slot_key(ss->frame_id, ss->alloc_id);
                     if (ss->alloc_id != 0) records[expr].record_slot_op(k, escape);
                     else records[expr].record_slot_op_unknown(escape);
-                    if (escape.is_slot_escaped(k) || r.slot->escaped || r.frame->escaped) {
+                    if (escape.is_slot_escaped(k)) {
                         escape.mark_value_escaped(args[1].val);
                     } else if (ss->alloc_id != 0) {
                         escape.record_store(k, args[1].val);
@@ -751,10 +745,7 @@ private:
                     }
                     return {unit_val(), false};
                 }
-                fs.mark_external_effect();
-                records[expr].record_slot_op_unknown(escape);
-                escape.mark_value_escaped(args[0].val);
-                escape.mark_value_escaped(args[1].val);
+                mark_unknown_slot_op(expr, fs, &args[0].val, &args[1].val);
                 if (auto p = read_const<PointerLayout>(args[0].val, rt.shapes.pointer_shape)) {
                     if (p->is_null()) return trap(expr, Diagnostic::Kind::DerefNullPtr, "#write null pointer", fs, depth);
                     if (p->mutability == 0) return trap(expr, Diagnostic::Kind::WriteToImmutable, "#write immutable pointer", fs, depth);
@@ -915,11 +906,10 @@ private:
             done.has_external_effect = true;
         }
 
-        if (!done.is_closed_world() || done.escaped || done.flow == FlowState::Diverged) {
-            done.escaped = true;
+        if (!done.is_closed_world() || done.flow == FlowState::Diverged) {
             escape.mark_frame_escaped(done.frame_id);
         }
-        const bool blk_escaped = done.escaped || !done.is_closed_world() || escape.is_frame_escaped(done.frame_id);
+        const bool blk_escaped = !done.is_closed_world() || escape.is_frame_escaped(done.frame_id);
         FrameSummary fsum{block_expr, done.frame_id, done.is_closed_world(), done.dyn.peak_size,
                           done.dyn.open_shape.align ? done.dyn.open_shape.align : 1, nullptr, {},
                           done.is_closed_world() ? std::move(seed_offsets) : std::vector<uint64_t>{},
@@ -928,7 +918,6 @@ private:
         if (done.flow == FlowState::Diverged && done.break_acc.is_bottom()) {
             records[block_expr].block_fold_dec = BlockFoldDec::KeepOriginal;
             escape.mark_frame_escaped(done.frame_id);
-            fs.cur().escaped = true;
             escape.mark_frame_escaped(fs.cur().frame_id);
             fsum.frame_escaped = true;
             record_frame_summary(block_expr, std::move(fsum));
@@ -986,7 +975,6 @@ private:
         fs.mark_external_effect();
         escape.mark_value_escaped(bval);
         fs.cur().alloc_unknown_placeholder();
-        fs.cur().escaped = true;
         escape.mark_frame_escaped(fs.cur().frame_id);
         return {AbstractValue::shaped(ptr_sl), false};
     }
@@ -1068,12 +1056,10 @@ private:
                     return {AbstractValue::top(), false};
                 } else if constexpr (std::is_same_v<std::decay_t<decltype(ffi)>, FfiBindPtrProto>) {
                     fs.mark_external_effect();
-                    fs.cur().escaped = true;
                     escape.mark_frame_escaped(fs.cur().frame_id);
                     return {AbstractValue::shaped(sl_of(rt.shapes.prototype_shape)), false};
                 } else {
                     fs.mark_external_effect();
-                    fs.cur().escaped = true;
                     escape.mark_frame_escaped(fs.cur().frame_id);
                     for (const auto& [_, slot] : fs.cur().slot_vals) escape.mark_value_escaped(slot.value);
                     fs.weaken_all_mut(rt.shapes, &escape);
