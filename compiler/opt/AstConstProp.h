@@ -144,6 +144,7 @@ struct FrameSummary {
     std::vector<uint64_t> closed_src_offsets;
     std::vector<uint64_t> seed_offsets;
     const Runtime::ShapeLayout* break_shape = nullptr;
+    bool frame_escaped = true;
 };
 
 struct ExprInfo {
@@ -178,6 +179,9 @@ struct ConstPropStats {
     size_t folded_proto_targets = 0;
     size_t intrinsic_evals = 0;
     size_t diagnostics_emitted = 0;
+    size_t eliminated_dead_slots = 0;
+    size_t eliminated_dead_binds = 0;
+    size_t eliminated_dead_writes = 0;
 };
 
 struct ConstPropResult {

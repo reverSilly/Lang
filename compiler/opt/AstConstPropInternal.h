@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -41,19 +42,57 @@ std::optional<T> read_const(const AbstractValue& av, uint64_t expected_shape) no
 
 AbstractValue persist_val(const Runtime::RuntimeContext& rt, Utility::VirtualStack& pool, Runtime::Value v);
 bool is_host_ptr_field(const Runtime::ShapeArena& shapes, uint64_t parent_shape, uint64_t offset) noexcept;
+using SlotKey = uint64_t;
+
+inline constexpr SlotKey make_slot_key(uint32_t frame_id, uint32_t alloc_id) noexcept {
+    return (static_cast<uint64_t>(frame_id) << 32) | static_cast<uint64_t>(alloc_id);
+}
+inline constexpr SlotKey make_frame_key(uint32_t frame_id) noexcept {
+    return make_slot_key(frame_id, 0);
+}
+inline constexpr uint32_t slot_key_frame(SlotKey k) noexcept {
+    return static_cast<uint32_t>(k >> 32);
+}
+inline constexpr uint32_t slot_key_alloc(SlotKey k) noexcept {
+    return static_cast<uint32_t>(k);
+}
+
+struct EscapeSink {
+    // Frame-level escape uses alloc_id == 0 (next_alloc_id starts at 1).
+    std::unordered_set<SlotKey> escaped;
+    std::unordered_set<SlotKey> live_slots;
+    std::unordered_map<SlotKey, std::unordered_set<SlotKey>> deps;
+
+    void mark_frame_escaped(uint32_t fid);
+    void mark_slot_escaped(SlotKey k);
+    void mark_slot_live(SlotKey k) { live_slots.insert(k); }
+    void record_store(SlotKey dst, const AbstractValue& val);
+    bool is_frame_escaped(uint32_t fid) const noexcept { return escaped.contains(make_frame_key(fid)); }
+    bool is_slot_escaped(SlotKey k) const noexcept {
+        return escaped.contains(k) || is_frame_escaped(slot_key_frame(k));
+    }
+    bool is_slot_dead(SlotKey k) const noexcept {
+        return !live_slots.contains(k) && !is_slot_escaped(k);
+    }
+    void mark_value_escaped(const AbstractValue& v);
+};
+
 AbstractValue field_at_idx(const AbstractValue& av, Runtime::ShapeArena& shapes,
-                           const Runtime::ShapeLayout* sl, uint32_t idx);
+                           const Runtime::ShapeLayout* sl, uint32_t idx,
+                           EscapeSink* sink = nullptr);
 AbstractValue read_field_at(const AbstractValue& root, Runtime::ShapeArena& shapes,
-                            const std::vector<uint32_t>& path);
+                            const std::vector<uint32_t>& path,
+                            EscapeSink* sink = nullptr);
 AbstractValue write_field_at(Utility::VirtualStack& pool, const ConstPropOptions& opts,
                              const AbstractValue& root, Runtime::ShapeArena& shapes,
                              const std::vector<uint32_t>& path, const AbstractValue& new_val,
-                             size_t depth = 0);
+                             size_t depth = 0, EscapeSink* sink = nullptr);
 
 bool same_complete_frame_shape(const AbstractFrameShape& sa, const AbstractFrameShape& sb) noexcept;
 bool abstract_values_equal(const Runtime::ShapeArena& shapes, const AbstractValue& a, const AbstractValue& b) noexcept;
 AbstractValue join_values(Runtime::ShapeArena& shapes, const ConstPropOptions& opts,
-                          const AbstractValue& a, const AbstractValue& b, size_t depth = 0);
+                          const AbstractValue& a, const AbstractValue& b, size_t depth = 0,
+                          EscapeSink* sink = nullptr);
 
 enum class FlowState : uint8_t { Normal, Broke, Diverged };
 
@@ -75,8 +114,9 @@ struct FrameEnv : AbstractFrameShape {
                         AbstractValue val, uint32_t& out_alloc_id);
     void alloc_unknown_placeholder();
     bool drop_slot(uint64_t offset, uint64_t expected_shape_addr);
-    void clobber_all();
-    void weaken_mut_slots(const Runtime::ShapeArena& shapes);
+    bool has_external_effect = false;
+    void clobber_all(EscapeSink* sink = nullptr);
+    void weaken_mut_slots(const Runtime::ShapeArena& shapes, EscapeSink* sink = nullptr);
 };
 
 struct FrameStack {
@@ -94,8 +134,21 @@ struct FrameStack {
             if (it->frame_id == fid) return &(*it);
         return nullptr;
     }
-    void clobber_all_frames() { for (auto& f : frames) f.clobber_all(); }
-    void weaken_all_mut(const Runtime::ShapeArena& shapes) { for (auto& f : frames) f.weaken_mut_slots(shapes); }
+    void mark_external_effect() noexcept {
+        if (!frames.empty()) frames.back().has_external_effect = true;
+    }
+    void mark_outer_mutation(uint32_t target_fid) noexcept {
+        for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+            if (it->frame_id == target_fid) break;
+            it->has_external_effect = true;
+        }
+    }
+    void clobber_all_frames(EscapeSink* sink = nullptr) {
+        for (auto& f : frames) { f.has_external_effect = true; f.clobber_all(sink); }
+    }
+    void weaken_all_mut(const Runtime::ShapeArena& shapes, EscapeSink* sink = nullptr) {
+        for (auto& f : frames) f.weaken_mut_slots(shapes, sink);
+    }
 };
 
 struct CloseOutcome {
@@ -108,21 +161,58 @@ CloseOutcome close_static_frame(Runtime::RuntimeContext& rt, Utility::VirtualSta
 
 AbstractValue merge_branch_stacks(Runtime::ShapeArena& shapes, const ConstPropOptions& opts,
                                   FrameStack& dst, const FrameStack& t_fs, const FrameStack& e_fs,
-                                  const AbstractValue& t_val, const AbstractValue& e_val);
+                                  const AbstractValue& t_val, const AbstractValue& e_val,
+                                  EscapeSink* sink = nullptr);
 bool frame_stacks_equal(const Runtime::ShapeArena& shapes, const FrameStack& a, const FrameStack& b) noexcept;
 void join_loop_stacks(Runtime::ShapeArena& shapes, const ConstPropOptions& opts,
-                      FrameStack& dst, const FrameStack& back, bool widen);
+                      FrameStack& dst, const FrameStack& back, bool widen,
+                      EscapeSink* sink = nullptr);
 
 enum class BranchDec : uint8_t { Unvisited, FoldToThen, FoldToElse, KeepOriginal };
+enum class BlockFoldDec : uint8_t { Unvisited, FoldToAllocVal, KeepOriginal };
+enum class SlotAccessKind : uint8_t { None, Op };
 
 struct ExprRecord {
     bool visited = false;
     AbstractValue summary = AbstractValue::bottom();
     bool pure = true;
+    bool may_trap_self = false;
     BranchDec branch_dec = BranchDec::Unvisited;
     bool cond_raw1 = true;
     bool then_proto = true;
     bool else_proto = true;
+    BlockFoldDec block_fold_dec = BlockFoldDec::Unvisited;
+    AbstractValue block_fold_val = AbstractValue::bottom();
+    uint8_t block_fold_mut = 0;
+    SlotAccessKind slot_access = SlotAccessKind::None;
+    std::vector<SlotKey> target_slots;
+    bool target_slots_unknown = false;
+
+    void record_slot_op(SlotKey k, EscapeSink& escape) {
+        slot_access = SlotAccessKind::Op;
+        if (target_slots_unknown) {
+            escape.mark_slot_live(k);
+            return;
+        }
+        for (SlotKey existing : target_slots) {
+            if (existing == k) return;
+        }
+        if (target_slots.size() >= 8) {
+            target_slots_unknown = true;
+            for (SlotKey existing : target_slots) escape.mark_slot_live(existing);
+            target_slots.clear();
+            escape.mark_slot_live(k);
+            return;
+        }
+        target_slots.push_back(k);
+    }
+
+    void record_slot_op_unknown(EscapeSink& escape) {
+        slot_access = SlotAccessKind::Op;
+        target_slots_unknown = true;
+        for (SlotKey existing : target_slots) escape.mark_slot_live(existing);
+        target_slots.clear();
+    }
 };
 
 struct RewriteOutcome {
@@ -133,6 +223,7 @@ struct RewriteOutcome {
 
 RewriteOutcome rewrite_ast(const Runtime::RuntimeContext& rt,
                            const std::unordered_map<const Ast::Expr*, ExprRecord>& records,
+                           const EscapeSink& escape,
                            ConstPropStats& stats,
                            const Ast::ExprPtr& root);
 
