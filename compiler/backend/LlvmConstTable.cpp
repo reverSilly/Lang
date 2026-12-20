@@ -526,7 +526,7 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
             i8_ty_, const_data_gv_, llvm::ConstantInt::get(i64_ty_, off));
     };
 
-    // 3. Populate runtime-only constant values (Prototypes, FFI bindings, and Structs containing them).
+    // 3. Populate runtime-only constant values (ProtoDescs, FFI descriptors, and Structs containing them).
     for (const ConstEntry& e : const_entries_) {
         std::visit(
             Utility::Overloaded{
@@ -534,18 +534,18 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                 [&](const ConstProtoSpec& sp) {
                     llvm::Value* name_ptr = emit_cstr_global(
                         std::string_view(sp.fn->getName().data(), sp.fn->getName().size()), ".pname");
-                    llvm::Value* paddr = builder_.CreateCall(
-                        rt_fn("lang_rt_register_aot_proto", i64_ty_, {ptr_ty_, ptr_ty_, ptr_ty_}),
+                    llvm::Value* daddr = builder_.CreateCall(
+                        rt_fn("lang_rt_register_aot_proto_desc", i64_ty_, {ptr_ty_, ptr_ty_, ptr_ty_}),
                         {rt_ctx_arg(), name_ptr, sp.fn});
-                    builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
+                    builder_.CreateStore(daddr, data_slot_ptr(e.data_off));
                 },
                 [&](const ConstFfiExternSpec& sp) {
                     llvm::Value* lib_ptr = emit_bytes_global(sp.lib, ".flib");
                     llvm::Value* sym_ptr = emit_bytes_global(sp.sym, ".fsym");
                     llvm::Value* cc_ptr = emit_bytes_global(sp.cc, ".fcc");
-                    llvm::Value* paddr = builder_.CreateCall(
+                    llvm::Value* daddr = builder_.CreateCall(
                         rt_fn(
-                            "lang_rt_make_ffi_extern",
+                            "lang_rt_make_ffi_extern_desc",
                             i64_ty_,
                             {ptr_ty_, ptr_ty_, i64_ty_, ptr_ty_, i64_ty_, i64_ty_, i64_ty_, ptr_ty_, i64_ty_}),
                         {rt_ctx_arg(),
@@ -553,21 +553,21 @@ void HybridLowerer::finalize_const_table_and_emit_init() {
                          sym_ptr, llvm::ConstantInt::get(i64_ty_, sp.sym.size()),
                          sp.args_sh, sp.ret_sh,
                          cc_ptr, llvm::ConstantInt::get(i64_ty_, sp.cc.size())});
-                    builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
+                    builder_.CreateStore(daddr, data_slot_ptr(e.data_off));
                 },
                 [&](const ConstFfiBindPtrSpec& sp) {
                     llvm::Value* slot_ptr = emit_bytes_global(sp.fn_slot, ".fslot");
                     llvm::Value* cc_ptr = emit_bytes_global(sp.cc, ".fcc");
-                    llvm::Value* paddr = builder_.CreateCall(
+                    llvm::Value* daddr = builder_.CreateCall(
                         rt_fn(
-                            "lang_rt_make_ffi_bind_ptr",
+                            "lang_rt_make_ffi_bind_ptr_desc",
                             i64_ty_,
                             {ptr_ty_, ptr_ty_, i64_ty_, i64_ty_, i64_ty_, ptr_ty_, i64_ty_}),
                         {rt_ctx_arg(),
                          slot_ptr, llvm::ConstantInt::get(i64_ty_, sp.fn_slot.size()),
                          sp.args_sh, sp.ret_sh,
                          cc_ptr, llvm::ConstantInt::get(i64_ty_, sp.cc.size())});
-                    builder_.CreateStore(paddr, data_slot_ptr(e.data_off));
+                    builder_.CreateStore(daddr, data_slot_ptr(e.data_off));
                 },
                 [&](const ConstStructSpec& sp) {
                     if (sp.size > 0) {

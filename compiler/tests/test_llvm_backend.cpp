@@ -16,6 +16,15 @@ using namespace reverSilly::Lang;
 
 using namespace TestHelpers;
 
+static Ast::ExprPtr wrap_proto(Ast::ExprPtr desc_expr) {
+    return Ast::make_expr<Ast::BuiltinExpr>(
+        Ast::BuiltinKind::Proto, std::vector<Ast::ExprPtr>{std::move(desc_expr)});
+}
+
+static Ast::ExprPtr make_proto(Ast::ExprPtr body) {
+    return wrap_proto(Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(body)})));
+}
+
 static void test_cpp_api() {
     if (!Backend::llvm_backend_available()) {
         assert(Backend::llvm_backend_version().empty());
@@ -96,10 +105,10 @@ static void test_cpp_api() {
         Ast::BuiltinKind::Branch,
         std::vector<Ast::ExprPtr>{
             make_raw1(1),
-            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{then_body})),
-            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{else_body})),
+            make_proto(then_body),
+            make_proto(else_body),
         });
-    auto block_proto = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{branch_expr}));
+    auto block_proto = make_proto(branch_expr);
     auto block_expr = Ast::make_expr<Ast::BuiltinExpr>(
         Ast::BuiltinKind::Block,
         std::vector<Ast::ExprPtr>{block_proto, make_raw1(0)});
@@ -119,7 +128,7 @@ static void test_cpp_api() {
     std::string hybrid_str(reinterpret_cast<const char*>(hybrid_ir.bytes.data()), hybrid_ir.bytes.size());
     assert(hybrid_str.find("add i64") != std::string::npos);
     assert(hybrid_str.find("icmp slt i64") != std::string::npos);
-    assert(hybrid_str.find("@lang_rt_make_ffi_extern") != std::string::npos);
+    assert(hybrid_str.find("@lang_rt_make_ffi_extern_desc") != std::string::npos);
     assert(hybrid_str.find("br i1") != std::string::npos);
     if (Analysis::static_analysis_available()) {
         assert(hybrid_str.find("call %LangVal @lang_rt_eval_proto") == std::string::npos);
@@ -290,13 +299,13 @@ static void test_monomorphic_direct_calls_ir() {
     auto blk_body = Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw8(42)});
     auto blk = Ast::make_expr<Ast::BuiltinExpr>(
         K::Block, std::vector<Ast::ExprPtr>{
-            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{blk_body})),
+            make_proto(blk_body),
             make_raw1(0),
         });
     auto root = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        make_bind("fn_p", Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(10)}))),
-        make_bind("t_p",  Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(20)}))),
-        make_bind("e_p",  Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(30)}))),
+        make_bind("fn_p", make_proto(make_raw8(10))),
+        make_bind("t_p",  make_proto(make_raw8(20))),
+        make_bind("e_p",  make_proto(make_raw8(30))),
         ev,
         br,
         blk,
@@ -316,10 +325,10 @@ static void test_monomorphic_direct_calls_ir() {
         K::Branch, std::vector<Ast::ExprPtr>{
             make_raw1(0),
             Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{make_this_field("rec")}),
-            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(7)})),
+            make_proto(make_raw8(7)),
         });
     auto rec_root = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        make_bind("rec", Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{rec_body}))),
+        make_bind("rec", make_proto(rec_body)),
         Ast::make_expr<Ast::BuiltinExpr>(
             K::Evaluate, std::vector<Ast::ExprPtr>{
                 Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{make_this_field("rec")}),
@@ -337,8 +346,8 @@ static void test_static_frame_elimination_ir() {
     }
     using K = Ast::BuiltinKind;
 
-    auto add_intr = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
-        Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "x", "y"}}));
+    auto add_intr = wrap_proto(Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "x", "y"}})));
     auto blk_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
         make_bind("x", make_raw8(10), 1),
         make_bind("y", make_raw8(32), 0),
@@ -352,7 +361,7 @@ static void test_static_frame_elimination_ir() {
         K::Deref, std::vector<Ast::ExprPtr>{
             Ast::make_expr<Ast::BuiltinExpr>(
                 K::Block, std::vector<Ast::ExprPtr>{
-                    Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{blk_body})),
+                    make_proto(blk_body),
                     make_raw1(0),
                 }),
         });
@@ -376,7 +385,7 @@ static void test_static_frame_elimination_ir() {
         K::Deref, std::vector<Ast::ExprPtr>{
             Ast::make_expr<Ast::BuiltinExpr>(
                 K::Block, std::vector<Ast::ExprPtr>{
-                    Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{ft_body})),
+                    make_proto(ft_body),
                     make_raw1(0),
                 }),
         });
@@ -384,10 +393,10 @@ static void test_static_frame_elimination_ir() {
     std::string ft_ir(reinterpret_cast<const char*>(ft_res.bytes.data()), ft_res.bytes.size());
     assert_no_slow_path_block_or_bind(ft_ir);
 
-    auto lt_intr = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
-        Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::SLt, 8, "i", "lim"}}));
-    auto inc_intr = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
-        Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "i", "one"}}));
+    auto lt_intr = wrap_proto(Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::SLt, 8, "i", "lim"}})));
+    auto inc_intr = wrap_proto(Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(
+        Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "i", "one"}})));
     auto loop_step = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
         Ast::make_expr<Ast::BuiltinExpr>(K::Write, std::vector<Ast::ExprPtr>{
             make_this_field("i"),
@@ -398,21 +407,21 @@ static void test_static_frame_elimination_ir() {
     auto loop_done = Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_deref_field("i")});
     auto loop_body = Ast::make_expr<Ast::BuiltinExpr>(K::Branch, std::vector<Ast::ExprPtr>{
         Ast::make_expr<Ast::BuiltinExpr>(K::Evaluate, std::vector<Ast::ExprPtr>{lt_intr}),
-        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{loop_step})),
-        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{loop_done})),
+        make_proto(loop_step),
+        make_proto(loop_done),
     });
     auto rec_blk_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
         make_bind("i", make_raw8(0), 1),
         make_bind("lim", make_raw8(5), 0),
         make_bind("one", make_raw8(1), 0),
-        make_bind("loop_p", Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{loop_body})), 0),
+        make_bind("loop_p", make_proto(loop_body), 0),
         Ast::make_expr<Ast::BuiltinExpr>(K::Evaluate, std::vector<Ast::ExprPtr>{make_deref_field("loop_p")}),
     });
     auto rec_deref_blk = Ast::make_expr<Ast::BuiltinExpr>(
         K::Deref, std::vector<Ast::ExprPtr>{
             Ast::make_expr<Ast::BuiltinExpr>(
                 K::Block, std::vector<Ast::ExprPtr>{
-                    Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{rec_blk_body})),
+                    make_proto(rec_blk_body),
                     make_raw1(0),
                 }),
         });
@@ -465,7 +474,7 @@ static void test_lowered_val_boundary_and_zst_ir() {
     });
     auto zst_blk = Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
         Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
-            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{zst_body})),
+            make_proto(zst_body),
             make_raw1(0),
         }),
     });
@@ -480,14 +489,14 @@ static void test_lowered_val_boundary_and_zst_ir() {
     auto hom_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
         make_bind("r", Ast::make_expr<Ast::BuiltinExpr>(K::Branch, std::vector<Ast::ExprPtr>{
             make_deref_field("c"),
-            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(10)})),
-            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(20)})),
+            make_proto(make_raw8(10)),
+            make_proto(make_raw8(20)),
         }), 0),
         Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_deref_field("r")}),
     });
     auto hom_blk = Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
         Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
-            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{hom_body})),
+            make_proto(hom_body),
             make_raw1(0),
             Ast::make_symbol_expr("c"), Ast::make_expr<Ast::BuiltinExpr>(K::Destroy, std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::BuiltinExpr>(K::Caller, std::vector<Ast::ExprPtr>{})}), make_raw1(0),
         }),
@@ -512,15 +521,15 @@ static void test_lowered_val_boundary_and_zst_ir() {
             Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
                 Ast::make_expr<Ast::BuiltinExpr>(K::Branch, std::vector<Ast::ExprPtr>{
                     make_deref_field("c"),
-                    Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_this_field("a")})),
-                    Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_this_field("b")})),
+                    make_proto(make_this_field("a")),
+                    make_proto(make_this_field("b")),
                 }),
             }),
         }),
     });
     auto het_blk = Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
         Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
-            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{het_body})),
+            make_proto(het_body),
             make_raw1(0),
         }),
     });
@@ -542,7 +551,7 @@ static void test_nested_static_block_sret_ir() {
         make_bind("k", make_raw8(42), 0),
         Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_deref_field("k")}),
     });
-    auto inner_proto = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{inner_body}));
+    auto inner_proto = make_proto(inner_body);
     auto outer_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
         make_bind("x", make_raw8(10), 0),
         make_bind("y", Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
@@ -552,7 +561,7 @@ static void test_nested_static_block_sret_ir() {
     });
     auto root = Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
         Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
-            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{outer_body})),
+            make_proto(outer_body),
             make_raw1(0),
         }),
     });
@@ -608,7 +617,7 @@ static void test_unified_static_frame_abi() {
         }),
     });
     auto inner_blk = Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
-        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{inner_body})),
+        make_proto(inner_body),
         make_raw1(0),
         Ast::make_symbol_expr("__parent"),
         this_expr(),
@@ -620,7 +629,7 @@ static void test_unified_static_frame_abi() {
     });
     auto outer_blk = Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
         Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
-            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{outer_body})),
+            make_proto(outer_body),
             make_raw1(0),
         }),
     });
@@ -641,7 +650,7 @@ static void test_unified_static_frame_abi() {
     });
     auto ft_blk = Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
         Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
-            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{ft_body})),
+            make_proto(ft_body),
             make_raw1(0),
         }),
     });
@@ -764,7 +773,7 @@ static void test_unified_frame_stack_and_orthogonality() {
         Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw8(123)}),
     });
     auto dyn_child_blk = Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
-        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{dyn_child_body})),
+        make_proto(dyn_child_body),
         make_raw1(0),
     });
     auto static_parent_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
@@ -779,7 +788,7 @@ static void test_unified_frame_stack_and_orthogonality() {
     });
     auto root = Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
         Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
-            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{static_parent_body})),
+            make_proto(static_parent_body),
             make_raw1(0),
         }),
     });

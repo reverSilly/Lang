@@ -72,18 +72,7 @@ private:
                 }
             }
         }
-        auto pid = cp.const_as<uint64_t>(arg_e, cp.rt->shapes.prototype_shape);
-        if (!pid) return std::nullopt;
-        const Runtime::PrototypeObject* obj = cp.rt->prototypes.get(*pid);
-        if (!obj) return std::nullopt;
-        if (const auto* ap = std::get_if<Runtime::AstProto>(&obj->payload)) {
-            return ap->ast ? idx.ast_proto_id(ap->ast.get()) : std::nullopt;
-        }
-        try {
-            return idx.value_id(Runtime::reify_ast_value(*cp.rt, *cp.const_value(arg_e)));
-        } catch (const std::runtime_error&) {
-            return std::nullopt;
-        }
+        return std::nullopt;
     }
 
     void emit_constprop_facts(const AstIndex& idx, const Opt::ConstPropResult& cp) {

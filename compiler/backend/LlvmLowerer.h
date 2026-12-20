@@ -193,6 +193,7 @@ private:
     LoweredVal emit_direct_proto_and_check_break(llvm::Function* fn);
     LoweredVal emit_eval_proto_and_check_break(llvm::Value* proto_val);
     llvm::Function* try_monomorphic_target(const Ast::Expr* expr, int branch_idx = 0);
+    bool emit_proto_expr_side_effects(const Ast::ExprPtr& proto_expr);
     std::optional<LoweredVal> emit_eval_proto_expr(
         const Ast::ExprPtr& proto_expr, const Ast::Expr* call_expr, int branch_idx = 0);
     std::optional<LoweredVal> try_lower_static_frame_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled);

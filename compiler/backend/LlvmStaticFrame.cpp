@@ -365,10 +365,34 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
 std::optional<LoweredVal> HybridLowerer::emit_block_unified(
     const Ast::BuiltinExpr& b,
     const Ast::Expr* expr) {
+    // 0. Resolve static/direct monomorphic target before lowering arg 0 so pure `#proto(desc)`
+    //    doesn't emit a dead `@lang_rt_proto_from_desc_addr` or unused `@lang_proto_N` wrapper.
+    bool child_is_static = false;
+    Ast::ExprPtr static_body;
+    llvm::Function* direct_fn = nullptr;
+    if (auto pid = analysis_.monomorphic_block_proto(expr)) {
+        if (const Ast::AstValue* av = lookup_proto_val(*pid)) {
+            if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data); ap && ap->ast) {
+                if (analysis_.is_static_frame(expr) && cp_.frame(expr)) {
+                    child_is_static = true;
+                    static_body = ap->ast;
+                }
+            }
+        }
+        if (!child_is_static) {
+            direct_fn = resolve_direct_proto_fn(*pid);
+        }
+    }
+
     // 1. Evaluate all #block arguments strictly left-to-right in parent context.
     ScratchScope args_sc(*this);
-    auto proto_lv = lower_expr(b.args[0]);
-    if (!proto_lv) return std::nullopt;
+    std::optional<LoweredVal> proto_lv;
+    if (child_is_static || direct_fn) {
+        if (!emit_proto_expr_side_effects(b.args[0])) return std::nullopt;
+    } else {
+        proto_lv = lower_expr(b.args[0]);
+        if (!proto_lv) return std::nullopt;
+    }
     auto mut_lv = lower_expr(b.args[1]);
     if (!mut_lv) return std::nullopt;
 
@@ -399,24 +423,10 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
 
     // 3. Child side (orthogonal to parent): execute child and place result at dst_ptr.
     llvm::Value* placed_val = nullptr;
-    bool child_is_static = false;
-    Ast::ExprPtr static_body;
-    if (auto pid = analysis_.monomorphic_block_proto(expr)) {
-        if (const Ast::AstValue* av = lookup_proto_val(*pid)) {
-            if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data); ap && ap->ast) {
-                if (analysis_.is_static_frame(expr) && cp_.frame(expr)) {
-                    child_is_static = true;
-                    static_body = ap->ast;
-                }
-            }
-        }
-    }
-
     llvm::Value* dyn_is_mut = (fn_ctx_.cur_sf_id > 0) ? nullptr : emit_read_i8(*mut_lv);
     if (child_is_static) {
         placed_val = emit_static_block_placed(b, expr, static_body, seed_args, dst_ptr, &args_sc);
     } else {
-        llvm::Function* direct_fn = try_monomorphic_target(expr);
         llvm::Value* target = direct_fn ? static_cast<llvm::Value*>(direct_fn) : materialize_dyn(*proto_lv);
         PackedBlockSeeds packed = emit_pack_block_seeds(seed_args);
         ++fn_ctx_.scratch_ops_counter;
