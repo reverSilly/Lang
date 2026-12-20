@@ -153,16 +153,33 @@ public:
     Ast::ExprPtr rewrite_proto_target(const Ast::ExprPtr& target) {
         if (target && !std::holds_alternative<Ast::ValueExpr>(target->node) && is_pure(target.get())) {
             const auto* r = rec_of(target.get());
-            if (auto pid = r ? read_const<uint64_t>(r->summary, rt.shapes.prototype_shape) : std::nullopt) {
-                if (const auto* obj = rt.prototypes.get(*pid)) {
-                    if (const auto* ap = std::get_if<AstProto>(&obj->payload);
+            if (r) {
+                if (const auto* sp = std::get_if<SymbolicProto>(&r->summary.data); sp && sp->desc) {
+                    if (const auto* ap = std::get_if<AstProtoDesc>(&sp->desc->payload);
                         ap && ap->ast && !ancestor_protos.contains(ap->ast.get())) {
                         ancestor_protos.insert(ap->ast.get());
                         Ast::ExprPtr rw = rewrite(ap->ast);
                         ancestor_protos.erase(ap->ast.get());
                         changed = true;
                         ++stats.folded_proto_targets;
-                        return Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(rw)}));
+                        auto desc_val = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(rw)}));
+                        return Ast::make_expr<Ast::BuiltinExpr>(
+                            Ast::BuiltinKind::Proto, std::vector<Ast::ExprPtr>{std::move(desc_val)});
+                    }
+                }
+                if (auto pid = read_const<uint64_t>(r->summary, rt.shapes.prototype_shape)) {
+                    if (const auto* obj = rt.prototypes.get(*pid)) {
+                        if (const auto* ap = std::get_if<AstProto>(&obj->payload);
+                            ap && ap->ast && !ancestor_protos.contains(ap->ast.get())) {
+                            ancestor_protos.insert(ap->ast.get());
+                            Ast::ExprPtr rw = rewrite(ap->ast);
+                            ancestor_protos.erase(ap->ast.get());
+                            changed = true;
+                            ++stats.folded_proto_targets;
+                            auto desc_val = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(rw)}));
+                            return Ast::make_expr<Ast::BuiltinExpr>(
+                                Ast::BuiltinKind::Proto, std::vector<Ast::ExprPtr>{std::move(desc_val)});
+                        }
                     }
                 }
             }

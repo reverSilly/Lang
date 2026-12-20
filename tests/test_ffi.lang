@@ -34,21 +34,21 @@ cond := $.c_len == $.R12 ; #evaluate($.assert_true) ; #drop(.cond) ;
 ! 2. malloc + memset + memcpy + memcmp + free !
 buf1 := #block(^( \0 := $#deref(#field(#this, __parent)).R16 ; #break(#evaluate($#deref(#field(#this, __parent)).libc.malloc)) ), $.F_raw, __parent, #this, $.F_raw) ;
 buf2 := #block(^( \0 := $#deref(#field(#this, __parent)).R16 ; #break(#evaluate($#deref(#field(#this, __parent)).libc.malloc)) ), $.F_raw, __parent, #this, $.F_raw) ;
-fill_ch := #block(^( x := $#deref(#field(#this, __parent)).R65 ; #break(#evaluate($#deref(#field(#this, __parent)).trunc_8_4)) ), $.F_raw, __parent, #this, $.F_raw) ;
+fill_ch := #block(^( x := $#deref(#field(#this, __parent)).R65 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).trunc_8_4))) ), $.F_raw, __parent, #this, $.F_raw) ;
 #block(^( \0 := $#deref(#field(#this, __parent)).buf1 ; \1 := $#deref(#field(#this, __parent)).fill_ch ; \2 := $#deref(#field(#this, __parent)).R16 ; #break(#evaluate($#deref(#field(#this, __parent)).libc.memset)) ), $.F_raw, __parent, #this, $.F_raw) ;
 #block(^( \0 := $#deref(#field(#this, __parent)).buf2 ; \1 := $#deref(#field(#this, __parent)).buf1 ; \2 := $#deref(#field(#this, __parent)).R16 ; #break(#evaluate($#deref(#field(#this, __parent)).libc.memcpy)) ), $.F_raw, __parent, #this, $.F_raw) ;
 cmp_i32 := #block(^( \0 := $#deref(#field(#this, __parent)).buf1 ; \1 := $#deref(#field(#this, __parent)).buf2 ; \2 := $#deref(#field(#this, __parent)).R16 ; #break(#evaluate($#deref(#field(#this, __parent)).libc.memcmp)) ), $.F_raw, __parent, #this, $.F_raw) ;
-cmp_i64 := #block(^( x := $#deref(#field(#this, __parent)).cmp_i32 ; #break(#evaluate($#deref(#field(#this, __parent)).sext_4_8)) ), $.F_raw, __parent, #this, $.F_raw) ;
+cmp_i64 := #block(^( x := $#deref(#field(#this, __parent)).cmp_i32 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).sext_4_8))) ), $.F_raw, __parent, #this, $.F_raw) ;
 cond := $.cmp_i64 == $.R0 ; #evaluate($.assert_true) ; #drop(.cond) ;
 #block(^( \0 := $#deref(#field(#this, __parent)).buf1 ; #break(#evaluate($#deref(#field(#this, __parent)).libc.free)) ), $.F_raw, __parent, #this, $.F_raw) ;
 #block(^( \0 := $#deref(#field(#this, __parent)).buf2 ; #break(#evaluate($#deref(#field(#this, __parent)).libc.free)) ), $.F_raw, __parent, #this, $.F_raw) ;
 
 ! 3. Composite struct by value: div(17, 5) -> { quot = 3, rem = 2 } !
-i32_17 := #block(^( x := $#deref(#field(#this, __parent)).R17 ; #break(#evaluate($#deref(#field(#this, __parent)).trunc_8_4)) ), $.F_raw, __parent, #this, $.F_raw) ;
-i32_5  := #block(^( x := $#deref(#field(#this, __parent)).R5  ; #break(#evaluate($#deref(#field(#this, __parent)).trunc_8_4)) ), $.F_raw, __parent, #this, $.F_raw) ;
+i32_17 := #block(^( x := $#deref(#field(#this, __parent)).R17 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).trunc_8_4))) ), $.F_raw, __parent, #this, $.F_raw) ;
+i32_5  := #block(^( x := $#deref(#field(#this, __parent)).R5  ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).trunc_8_4))) ), $.F_raw, __parent, #this, $.F_raw) ;
 d_res  := #block(^( \0 := $#deref(#field(#this, __parent)).i32_17 ; \1 := $#deref(#field(#this, __parent)).i32_5 ; #break(#evaluate($#deref(#field(#this, __parent)).libc.div)) ), $.F_raw, __parent, #this, $.F_raw) ;
-d_quot := #block(^( x := $#deref(#field(#this, __parent)).d_res.quot ; #break(#evaluate($#deref(#field(#this, __parent)).sext_4_8)) ), $.F_raw, __parent, #this, $.F_raw) ;
-d_rem  := #block(^( x := $#deref(#field(#this, __parent)).d_res.rem  ; #break(#evaluate($#deref(#field(#this, __parent)).sext_4_8)) ), $.F_raw, __parent, #this, $.F_raw) ;
+d_quot := #block(^( x := $#deref(#field(#this, __parent)).d_res.quot ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).sext_4_8))) ), $.F_raw, __parent, #this, $.F_raw) ;
+d_rem  := #block(^( x := $#deref(#field(#this, __parent)).d_res.rem  ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).sext_4_8))) ), $.F_raw, __parent, #this, $.F_raw) ;
 cond := $.d_quot == $.R3 ; #evaluate($.assert_true) ; #drop(.cond) ;
 cond := $.d_rem == $.R2  ; #evaluate($.assert_true) ; #drop(.cond) ;
 
@@ -56,7 +56,7 @@ cond := $.d_rem == $.R2  ; #evaluate($.assert_true) ; #drop(.cond) ;
 s_num := "12345" ;
 cs_num := { body := $#deref(#field(#this, __parent)).s_num ; nul := $#deref(#field(#this, __parent)).F_raw } ;
 p_num := .cs_num ;
-i32_10 := #block(^( x := $#deref(#field(#this, __parent)).R10 ; #break(#evaluate($#deref(#field(#this, __parent)).trunc_8_4)) ), $.F_raw, __parent, #this, $.F_raw) ;
+i32_10 := #block(^( x := $#deref(#field(#this, __parent)).R10 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).trunc_8_4))) ), $.F_raw, __parent, #this, $.F_raw) ;
 parsed_num := #block(^(
     \0 := $#deref(#field(#this, __parent)).p_num.addr ;
     \1 := $#deref(#field(#this, __parent)).R0 ;

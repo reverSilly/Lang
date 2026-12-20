@@ -115,6 +115,19 @@
 #bind(n_ast_proto, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, p_tmp)) ;
 
+#bind(sym, #allocate_val(proto_desc, #deref(#field(#this, F)))) ;
+#bind(w_tmp, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, sym)) ;
+#bind(kind, #allocate_val(field, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, b0_p_ast)), #deref(#field(#this, F)))) ;
+#bind(1, #allocate_val(#deref(#field(#this, w_tmp)), #deref(#field(#this, F)))) ;
+#bind(p_tmp, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, w_tmp)) ;
+#bind(kind, #allocate_val(deref, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, p_tmp)), #deref(#field(#this, F)))) ;
+#bind(n_ast_proto_desc, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, p_tmp)) ;
+
 #bind(sym, #allocate_val(value, #deref(#field(#this, F)))) ;
 #bind(w_tmp, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, sym)) ;
@@ -223,6 +236,10 @@
 #bind(lit_caret, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), lit))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, sym)) ;
 
+#bind(sym, #allocate_val(`, #deref(#field(#this, F)))) ;
+#bind(lit_backtick, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), lit))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, sym)) ;
+
 #bind(sym, #allocate_val(., #deref(#field(#this, F)))) ;
 #bind(lit_dot, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), lit))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, sym)) ;
@@ -253,8 +270,9 @@
 #bind(3, #allocate_val(#deref(#field(#this, lit_dollar)), #deref(#field(#this, F)))) ;
 #bind(4, #allocate_val(#deref(#field(#this, lit_colon)), #deref(#field(#this, F)))) ;
 #bind(5, #allocate_val(#deref(#field(#this, lit_eq)), #deref(#field(#this, F)))) ;
+#bind(6, #allocate_val(#deref(#field(#this, lit_backtick)), #deref(#field(#this, F)))) ;
 #bind(expr, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), choice))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, 2)) ; #drop(#field(#this, 3)) ; #drop(#field(#this, 4)) ; #drop(#field(#this, 5)) ;
+#drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, 2)) ; #drop(#field(#this, 3)) ; #drop(#field(#this, 4)) ; #drop(#field(#this, 5)) ; #drop(#field(#this, 6)) ;
 
 #bind(name, #allocate_val(Delimiter, #deref(#field(#this, F)))) ;
 #bind(hidden, #allocate_val(#deref(#field(#this, T)), #deref(#field(#this, F)))) ;
@@ -288,7 +306,7 @@
 
 ! ============================================================================ !
 ! Rule 1: ^Expr (Proto in Prefix)                                              !
-! Handler: index:=0 ; ast:=eval_child ; ast.proto                              !
+! Handler: index:=0 ; ast:=eval_child ; 0:=ast.proto ; kind:=proto ; ast.builtin !
 ! ============================================================================ !
 #bind(kind, #allocate_val(allocate_val, #deref(#field(#this, F)))) ;
 #bind(0, #allocate_val(#deref(#field(#this, expr_eval_child)), #deref(#field(#this, F)))) ;
@@ -304,15 +322,68 @@
 
 #bind(kind, #allocate_val(evaluate, #deref(#field(#this, F)))) ;
 #bind(0, #allocate_val(#deref(#field(#this, n_ast_proto)), #deref(#field(#this, F)))) ;
-#bind(p_s3, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#bind(t_evp, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ;
+
+#bind(kind, #allocate_val(allocate_val, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, t_evp)), #deref(#field(#this, F)))) ;
+#bind(1, #allocate_val(#deref(#field(#this, n_F)), #deref(#field(#this, F)))) ;
+#bind(t_ap, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, t_evp)) ;
+
+#bind(sym, #allocate_val(0, #deref(#field(#this, F)))) ;
+#bind(w_zero_k, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, sym)) ;
+#bind(kind, #allocate_val(bind, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, w_zero_k)), #deref(#field(#this, F)))) ;
+#bind(1, #allocate_val(#deref(#field(#this, t_ap)), #deref(#field(#this, F)))) ;
+#bind(p_s3, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, w_zero_k)) ; #drop(#field(#this, t_ap)) ;
+
+#bind(sym, #allocate_val(proto, #deref(#field(#this, F)))) ;
+#bind(w_pk, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, sym)) ;
+#bind(kind, #allocate_val(allocate_val, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, w_pk)), #deref(#field(#this, F)))) ;
+#bind(1, #allocate_val(#deref(#field(#this, n_F)), #deref(#field(#this, F)))) ;
+#bind(t_ak, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, w_pk)) ;
+
+#bind(sym, #allocate_val(kind, #deref(#field(#this, F)))) ;
+#bind(w_kk, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, sym)) ;
+#bind(kind, #allocate_val(bind, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, w_kk)), #deref(#field(#this, F)))) ;
+#bind(1, #allocate_val(#deref(#field(#this, t_ak)), #deref(#field(#this, F)))) ;
+#bind(p_s4, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, w_kk)) ; #drop(#field(#this, t_ak)) ;
+
+#bind(sym, #allocate_val(builtin, #deref(#field(#this, F)))) ;
+#bind(w_blt, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), word))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, sym)) ;
+#bind(kind, #allocate_val(field, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, b0_p_ast)), #deref(#field(#this, F)))) ;
+#bind(1, #allocate_val(#deref(#field(#this, w_blt)), #deref(#field(#this, F)))) ;
+#bind(p_ftmp, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, w_blt)) ;
+#bind(kind, #allocate_val(deref, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, p_ftmp)), #deref(#field(#this, F)))) ;
+#bind(n_ast_blt, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, p_ftmp)) ;
+
+#bind(kind, #allocate_val(evaluate, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, n_ast_blt)), #deref(#field(#this, F)))) ;
+#bind(p_s5, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, n_ast_blt)) ;
 
 #bind(0, #allocate_val(#deref(#field(#this, stmt_bind_idx0)), #deref(#field(#this, F)))) ;
 #bind(1, #allocate_val(#deref(#field(#this, p_s2)), #deref(#field(#this, F)))) ;
 #bind(2, #allocate_val(#deref(#field(#this, p_s3)), #deref(#field(#this, F)))) ;
+#bind(3, #allocate_val(#deref(#field(#this, p_s4)), #deref(#field(#this, F)))) ;
+#bind(4, #allocate_val(#deref(#field(#this, p_s5)), #deref(#field(#this, F)))) ;
 #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), seq))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, 2)) ;
-#bind(h_proto, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), to_proto))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, 2)) ; #drop(#field(#this, 3)) ; #drop(#field(#this, 4)) ; #drop(#field(#this, p_s4)) ; #drop(#field(#this, p_s5)) ;
+#bind(h_proto, #allocate_val(#proto(#evaluate(#deref(#field(#field(#this, c_ast), proto_desc)))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, ast)) ;
 
 #bind(0, #allocate_val(#deref(#field(#this, lit_caret)), #deref(#field(#this, F)))) ;
@@ -324,6 +395,65 @@
 #bind(name, #allocate_val(Proto, #deref(#field(#this, F)))) ;
 #bind(hidden, #allocate_val(#deref(#field(#this, F)), #deref(#field(#this, F)))) ;
 #bind(handler, #allocate_val(#deref(#field(#this, h_proto)), #deref(#field(#this, F)))) ;
+#evaluate(#deref(#field(#field(#this, c_syn), set_rule))) ;
+#drop(#field(#this, name)) ; #drop(#field(#this, expr)) ; #drop(#field(#this, hidden)) ; #drop(#field(#this, handler)) ;
+
+! ============================================================================ !
+! Rule 1b: `Expr (ProtoDesc literal in Prefix, RFC-007)                        !
+! Handler: index:=0 ; ast:=eval_child ; val:=ast.proto_desc ; ast.value        !
+! ============================================================================ !
+#bind(kind, #allocate_val(allocate_val, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, expr_eval_child)), #deref(#field(#this, F)))) ;
+#bind(1, #allocate_val(#deref(#field(#this, n_F)), #deref(#field(#this, F)))) ;
+#bind(t1, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
+
+#bind(kind, #allocate_val(bind, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, w_ast)), #deref(#field(#this, F)))) ;
+#bind(1, #allocate_val(#deref(#field(#this, t1)), #deref(#field(#this, F)))) ;
+#bind(pd_s2, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, t1)) ;
+
+#bind(kind, #allocate_val(evaluate, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, n_ast_proto_desc)), #deref(#field(#this, F)))) ;
+#bind(pd_eval_desc, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ;
+
+#bind(kind, #allocate_val(allocate_val, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, pd_eval_desc)), #deref(#field(#this, F)))) ;
+#bind(1, #allocate_val(#deref(#field(#this, n_F)), #deref(#field(#this, F)))) ;
+#bind(pd_t2, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, pd_eval_desc)) ;
+
+#bind(kind, #allocate_val(bind, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, w_val)), #deref(#field(#this, F)))) ;
+#bind(1, #allocate_val(#deref(#field(#this, pd_t2)), #deref(#field(#this, F)))) ;
+#bind(pd_s3, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, pd_t2)) ;
+
+#bind(kind, #allocate_val(evaluate, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, n_ast_val)), #deref(#field(#this, F)))) ;
+#bind(pd_s4, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ;
+
+#bind(0, #allocate_val(#deref(#field(#this, stmt_bind_idx0)), #deref(#field(#this, F)))) ;
+#bind(1, #allocate_val(#deref(#field(#this, pd_s2)), #deref(#field(#this, F)))) ;
+#bind(2, #allocate_val(#deref(#field(#this, pd_s3)), #deref(#field(#this, F)))) ;
+#bind(3, #allocate_val(#deref(#field(#this, pd_s4)), #deref(#field(#this, F)))) ;
+#bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), seq))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, 2)) ; #drop(#field(#this, 3)) ;
+#bind(h_proto_desc, #allocate_val(#proto(#evaluate(#deref(#field(#field(#this, c_ast), proto_desc)))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, ast)) ;
+
+#bind(0, #allocate_val(#deref(#field(#this, lit_backtick)), #deref(#field(#this, F)))) ;
+#bind(1, #allocate_val(#deref(#field(#this, ref_ws)), #deref(#field(#this, F)))) ;
+#bind(2, #allocate_val(#deref(#field(#this, ref_prefix)), #deref(#field(#this, F)))) ;
+#bind(expr, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), seq))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, 2)) ;
+
+#bind(name, #allocate_val(ProtoDesc, #deref(#field(#this, F)))) ;
+#bind(hidden, #allocate_val(#deref(#field(#this, F)), #deref(#field(#this, F)))) ;
+#bind(handler, #allocate_val(#deref(#field(#this, h_proto_desc)), #deref(#field(#this, F)))) ;
 #evaluate(#deref(#field(#field(#this, c_syn), set_rule))) ;
 #drop(#field(#this, name)) ; #drop(#field(#this, expr)) ; #drop(#field(#this, hidden)) ; #drop(#field(#this, handler)) ;
 
@@ -427,13 +557,17 @@
 #bind(2, #allocate_val(#deref(#field(#this, mk_t_s3)), #deref(#field(#this, F)))) ;
 #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), seq))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, 2)) ;
-#bind(mk_t_p, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), to_proto))), #deref(#field(#this, F)))) ;
+#bind(mk_t_p, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), proto_desc))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, ast)) ;
 #bind(val, #allocate_val(#deref(#field(#this, mk_t_p)), #deref(#field(#this, F)))) ;
 #bind(v_mk_t_p, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), value))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, val)) ;
-#bind(kind, #allocate_val(block, #deref(#field(#this, F)))) ;
+#bind(kind, #allocate_val(proto, #deref(#field(#this, F)))) ;
 #bind(0, #allocate_val(#deref(#field(#this, v_mk_t_p)), #deref(#field(#this, F)))) ;
+#bind(p_mk_t_p, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), builtin))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, kind)) ; #drop(#field(#this, 0)) ;
+#bind(kind, #allocate_val(block, #deref(#field(#this, F)))) ;
+#bind(0, #allocate_val(#deref(#field(#this, p_mk_t_p)), #deref(#field(#this, F)))) ;
 #bind(1, #allocate_val(#deref(#field(#this, n_F)), #deref(#field(#this, F)))) ;
 #bind(2, #allocate_val(#deref(#field(#this, w_par_b0)), #deref(#field(#this, F)))) ;
 #bind(3, #allocate_val(#deref(#field(#this, b0_this)), #deref(#field(#this, F)))) ;
@@ -466,7 +600,7 @@
 #bind(4, #allocate_val(#deref(#field(#this, expr_call_builtin)), #deref(#field(#this, F)))) ;
 #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), seq))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, 2)) ; #drop(#field(#this, 3)) ; #drop(#field(#this, 4)) ;
-#bind(h_selffield, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), to_proto))), #deref(#field(#this, F)))) ;
+#bind(h_selffield, #allocate_val(#proto(#evaluate(#deref(#field(#field(#this, c_ast), proto_desc)))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, ast)) ;
 
 #bind(0, #allocate_val(#deref(#field(#this, lit_dot)), #deref(#field(#this, F)))) ;
@@ -530,7 +664,7 @@
 #bind(3, #allocate_val(#deref(#field(#this, expr_call_builtin)), #deref(#field(#this, F)))) ;
 #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), seq))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, 2)) ; #drop(#field(#this, 3)) ;
-#bind(h_deref, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), to_proto))), #deref(#field(#this, F)))) ;
+#bind(h_deref, #allocate_val(#proto(#evaluate(#deref(#field(#field(#this, c_ast), proto_desc)))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, ast)) ;
 
 #bind(0, #allocate_val(#deref(#field(#this, lit_dollar)), #deref(#field(#this, F)))) ;
@@ -554,11 +688,16 @@
 #bind(ref_deref, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), ref))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, name)) ;
 
+#bind(name, #allocate_val(ProtoDesc, #deref(#field(#this, F)))) ;
+#bind(ref_proto_desc, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), ref))), #deref(#field(#this, F)))) ;
+#drop(#field(#this, name)) ;
+
 #bind(0, #allocate_val(#deref(#field(#this, ref_proto)), #deref(#field(#this, F)))) ;
-#bind(1, #allocate_val(#deref(#field(#this, ref_deref)), #deref(#field(#this, F)))) ;
-#bind(2, #allocate_val(#deref(#field(#this, old_prefix)), #deref(#field(#this, F)))) ;
+#bind(1, #allocate_val(#deref(#field(#this, ref_proto_desc)), #deref(#field(#this, F)))) ;
+#bind(2, #allocate_val(#deref(#field(#this, ref_deref)), #deref(#field(#this, F)))) ;
+#bind(3, #allocate_val(#deref(#field(#this, old_prefix)), #deref(#field(#this, F)))) ;
 #bind(expr, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), choice))), #deref(#field(#this, F)))) ;
-#drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, 2)) ;
+#drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ; #drop(#field(#this, 2)) ; #drop(#field(#this, 3)) ;
 
 #bind(name, #allocate_val(Prefix, #deref(#field(#this, F)))) ;
 #bind(hidden, #allocate_val(#deref(#field(#this, F)), #deref(#field(#this, F)))) ;
@@ -592,7 +731,7 @@
 
 ! Load Stage 1.5 helper (uses ^Expr, .a, $p) to install Postfix & := & load layer1.lang !
 #bind(sym, #allocate_val(lib/std/boot/boot1.lang, #deref(#field(#this, F)))) ;
-#bind(path, #allocate_val(#evaluate(#deref(#field(#field(#this, c_sym), to_bytes))), #deref(#field(#this, F)))) ;
+#bind(path, #allocate_val(#evaluate(#proto(#deref(#field(#field(#this, c_sym), to_bytes)))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, sym)) ;
 
 #bind(src, #allocate_val(#evaluate(#deref(#field(#field(#this, c_io), read_file))), #deref(#field(#this, F)))) ;
@@ -600,7 +739,7 @@
 
 #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), parse))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, src)) ;
-#bind(boot1_proto, #allocate_val(#evaluate(#deref(#field(#field(#this, c_ast), to_proto))), #deref(#field(#this, F)))) ;
+#bind(boot1_proto, #allocate_val(#proto(#evaluate(#deref(#field(#field(#this, c_ast), proto_desc)))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, ast)) ;
 
 #evaluate(#deref(#field(#this, boot1_proto)))

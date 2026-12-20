@@ -19,7 +19,7 @@ t_raw4 := #block(^(
     src  := x ;
     p    := #evaluate($#deref(#field(#this, __parent)).caps.intrinsics.trunc_int) ;
     x    := $#deref(#field(#this, __parent)).Z ;
-    #break(#evaluate($.p))
+    #break(#evaluate(#proto($.p)))
 ), $.F, __parent, #this, $.F) ;
 t_raw2 := #block(^(
     from := $#deref(#field(#this, __parent)).W8 ;
@@ -27,7 +27,7 @@ t_raw2 := #block(^(
     src  := x ;
     p    := #evaluate($#deref(#field(#this, __parent)).caps.intrinsics.trunc_int) ;
     x    := $#deref(#field(#this, __parent)).Z ;
-    #break(#evaluate($.p))
+    #break(#evaluate(#proto($.p)))
 ), $.F, __parent, #this, $.F) ;
 
 ! Boolean values & Shape !

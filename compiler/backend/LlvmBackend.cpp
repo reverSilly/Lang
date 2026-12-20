@@ -246,6 +246,7 @@ llvm::Type* HybridLowerer::scalar_ty_for_builtin_shape(int32_t shape_id) const {
         case Analysis::SH_RAW8:
         case Analysis::SH_SYMBOL:
         case Analysis::SH_PROTOTYPE:
+        case Analysis::SH_PROTO_DESC:
         case Analysis::SH_HANDLE:    return i64_ty_;
         default:                     return nullptr;
     }
@@ -1076,6 +1077,8 @@ std::optional<LoweredVal> HybridLowerer::lower_dynamic_builtin(const Ast::Builti
         case K::Branch:
         case K::Break:
             break;
+        case K::Proto:
+            throw std::runtime_error("LlvmBackend: #proto lowering is not yet implemented");
     }
     throw std::runtime_error("LlvmBackend: unhandled BuiltinKind");
 }

@@ -34,6 +34,7 @@ const std::unordered_map<std::string_view, BuiltinSpec>& builtin_table() {
         // 2 navigation & reflection primitives
         {"field", {K::Field, 2}},
         {"shape", {K::Shape, 1}},
+        {"proto", {K::Proto, 1}},
 
         // 3 control-flow & coroutine primitives
         {"branch", {K::Branch, 3}},

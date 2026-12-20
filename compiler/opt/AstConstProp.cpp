@@ -61,7 +61,7 @@ int expected_arity(Ast::BuiltinKind k) noexcept {
     using K = Ast::BuiltinKind;
     switch (k) {
         case K::This: case K::Caller: case K::In: return 0;
-        case K::Shape: case K::Touch: case K::Drop: case K::Move: case K::Deref:
+        case K::Shape: case K::Proto: case K::Touch: case K::Drop: case K::Move: case K::Deref:
         case K::Break: case K::Destroy: case K::CoroRootFrame: case K::Evaluate: return 1;
         case K::Allocate: case K::AllocateVal: case K::Bind:
         case K::Field: case K::Write: case K::Resume: return 2;
@@ -338,16 +338,14 @@ private:
             case K::New: {
                 fs.mark_external_effect();
                 escape.mark_value_escaped(args[0].val);
-                auto pid = read_const<uint64_t>(args[0].val, rt.shapes.prototype_shape);
-                const PrototypeObject* obj = pid ? rt.prototypes.get(*pid) : nullptr;
-                if (const auto* ap = obj ? std::get_if<AstProto>(&obj->payload) : nullptr;
-                    ap && ap->ast && !find_outermost_active(ap->ast.get()).first) {
+                if (const Ast::Expr* body = resolve_ast_proto_expr(args[0].val);
+                    body && !find_outermost_active(body).first) {
                     FrameStack coro_fs;
                     auto& cf = coro_fs.frames.emplace_back();
                     cf.frame_id = next_block_frame_id_++;
                     escape.mark_frame_escaped(cf.frame_id);
-                    active_protos_.push_back(ActiveProto{ap->ast.get(), true, false, true, dynamic_branch_depth_, 0, std::nullopt});
-                    eval_expr(ap->ast.get(), coro_fs, depth + 1);
+                    active_protos_.push_back(ActiveProto{body, true, false, true, dynamic_branch_depth_, 0, std::nullopt});
+                    eval_expr(body, coro_fs, depth + 1);
                     active_protos_.pop_back();
                 }
                 return {AbstractValue::shaped(sl_of(rt.shapes.handle_shape)), false};
@@ -360,6 +358,24 @@ private:
                 const ShapeLayout* sl = args[0].val.shape_layout(rt.shapes);
                 if (!sl) return {AbstractValue::shaped(ptr_sl), args_pure};
                 return {push_const(pool, rt.shapes.pointer_shape, PointerLayout{addr_of(sl), rt.shapes.shape_meta, 0, {}}), args_pure};
+            }
+            case K::Proto: {
+                if (const ShapeLayout* d_sl = args[0].val.shape_layout(rt.shapes);
+                    d_sl && d_sl != sl_of(rt.shapes.proto_desc_shape)) {
+                    return trap(expr, Diagnostic::Kind::InvalidBuiltinArgShape, "#proto arg not ProtoDesc", fs, depth);
+                }
+                if (auto did = read_const<uint64_t>(args[0].val, rt.shapes.proto_desc_shape)) {
+                    if (const ProtoDescObject* desc = rt.proto_descs.get(*did)) {
+                        const bool is_ffi_extern = std::holds_alternative<FfiExternDesc>(desc->payload);
+                        if (is_ffi_extern) {
+                            records[expr].may_trap_self = true;
+                            fs.mark_external_effect();
+                        }
+                        return {AbstractValue::sym_proto(desc), args_pure && !is_ffi_extern};
+                    }
+                }
+                fs.mark_external_effect();
+                return {AbstractValue::shaped(sl_of(rt.shapes.prototype_shape)), false};
             }
 
             case K::Allocate:
@@ -812,12 +828,10 @@ private:
 
     EvalRes eval_block(const Ast::Expr* block_expr, const std::vector<EvalRes>& args, FrameStack& fs, size_t depth) {
         const auto ptr_sl = sl_of(rt.shapes.pointer_shape);
-        auto pid = read_const<uint64_t>(args[0].val, rt.shapes.prototype_shape);
+        const Ast::Expr* body = resolve_ast_proto_expr(args[0].val);
         auto is_mut = read_const<uint8_t>(args[1].val, rt.shapes.raw1_shape);
-        const PrototypeObject* obj = pid ? rt.prototypes.get(*pid) : nullptr;
-        const auto* ap = obj ? std::get_if<AstProto>(&obj->payload) : nullptr;
         const uint32_t child_fid = frame_id_for_block(block_expr, fs);
-        if (!ap || !ap->ast) {
+        if (!body) {
             has_unknown_call_ = true;
             records[block_expr].block_fold_dec = BlockFoldDec::KeepOriginal;
             for (size_t i = 2; i < args.size(); i += 3) escape.mark_value_escaped(args[i + 1].val);
@@ -828,7 +842,7 @@ private:
             return {AbstractValue::shaped(ptr_sl), false};
         }
 
-        auto [outer_act, rec_count] = find_outermost_active(ap->ast.get());
+        auto [outer_act, rec_count] = find_outermost_active(body);
         const bool is_outermost = (outer_act == nullptr);
         if (!is_outermost) {
             const bool can_unroll = !outer_act->in_fixpoint && rec_count < kMaxConstUnroll &&
@@ -887,8 +901,8 @@ private:
         FrameStack saved_fs;
         if (is_outermost) saved_fs = fs;
         fs.frames.push_back(make_child(false));
-        active_protos_.push_back(ActiveProto{ap->ast.get(), true, false, false, dynamic_branch_depth_, 0, std::nullopt});
-        eval_expr(ap->ast.get(), fs, is_outermost ? depth : depth + 1);
+        active_protos_.push_back(ActiveProto{body, true, false, false, dynamic_branch_depth_, 0, std::nullopt});
+        eval_expr(body, fs, is_outermost ? depth : depth + 1);
         const bool hit_rec = active_protos_.back().hit_rec;
         active_protos_.pop_back();
         FrameEnv done = std::move(fs.frames.back());
@@ -898,8 +912,8 @@ private:
             fs = std::move(saved_fs);
             fs.weaken_all_mut(rt.shapes, &escape);
             fs.frames.push_back(make_child(true));
-            active_protos_.push_back(ActiveProto{ap->ast.get(), true, false, true, dynamic_branch_depth_, 0, std::nullopt});
-            eval_expr(ap->ast.get(), fs, depth);
+            active_protos_.push_back(ActiveProto{body, true, false, true, dynamic_branch_depth_, 0, std::nullopt});
+            eval_expr(body, fs, depth);
             active_protos_.pop_back();
             done = std::move(fs.frames.back());
             fs.frames.pop_back();
@@ -979,7 +993,107 @@ private:
         return {AbstractValue::shaped(ptr_sl), false};
     }
 
+    const Ast::Expr* resolve_ast_proto_expr(const AbstractValue& pval) const noexcept {
+        if (const auto* sp = std::get_if<SymbolicProto>(&pval.data); sp && sp->desc) {
+            if (const auto* ap = std::get_if<AstProtoDesc>(&sp->desc->payload)) return ap->ast.get();
+            return nullptr;
+        }
+        auto pid = read_const<uint64_t>(pval, rt.shapes.prototype_shape);
+        const PrototypeObject* obj = pid ? rt.prototypes.get(*pid) : nullptr;
+        if (const auto* ap = obj ? std::get_if<AstProto>(&obj->payload) : nullptr) return ap->ast.get();
+        return nullptr;
+    }
+
+    EvalRes eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, size_t depth) {
+        auto [outer_act, rec_count] = find_outermost_active(body);
+        if (outer_act) {
+            const bool can_unroll = !outer_act->in_fixpoint && rec_count < kMaxConstUnroll &&
+                                    outer_act->unroll_steps < kMaxUnrollSteps &&
+                                    dynamic_branch_depth_ == outer_act->entry_dyn_depth &&
+                                    depth < kMaxUnrollDepth;
+            if (can_unroll) {
+                for (auto& ap_e : active_protos_) ++ap_e.unroll_steps;
+            }
+            if (!can_unroll) {
+                outer_act->hit_rec = true;
+                if (!outer_act->is_block && fs.cur().flow == FlowState::Normal) {
+                    if (!outer_act->back_acc) outer_act->back_acc = fs;
+                    else join_loop_stacks(rt.shapes, opts, *outer_act->back_acc, fs, false, &escape);
+                }
+                fs.cur().flow = FlowState::Diverged;
+                return {AbstractValue::bottom(), false};
+            }
+            active_protos_.push_back(ActiveProto{body, false, false, false, dynamic_branch_depth_, 0, std::nullopt});
+            EvalRes r = eval_expr(body, fs, depth + 1);
+            active_protos_.pop_back();
+            return {std::move(r.val), r.pure && fs.cur().flow == FlowState::Normal};
+        }
+
+        constexpr int kMaxFixpointIters = 4;
+        FrameStack iter_in = fs;
+        FrameStack cur_fs = iter_in;
+        active_protos_.push_back(ActiveProto{body, false, false, false, dynamic_branch_depth_, 0, std::nullopt});
+        EvalRes r = eval_expr(body, cur_fs, depth);
+        ActiveProto act = std::move(active_protos_.back());
+        active_protos_.pop_back();
+        if (!act.hit_rec) {
+            fs = std::move(cur_fs);
+            return {std::move(r.val), r.pure && fs.cur().flow == FlowState::Normal};
+        }
+
+        bool converged = false;
+        for (int iter = 0; iter < kMaxFixpointIters; ++iter) {
+            if (!act.back_acc) { converged = true; break; }
+            FrameStack next_in = iter_in;
+            join_loop_stacks(rt.shapes, opts, next_in, *act.back_acc, iter >= 1, &escape);
+            if (frame_stacks_equal(rt.shapes, iter_in, next_in)) { converged = true; break; }
+            iter_in = std::move(next_in);
+            cur_fs = iter_in;
+            active_protos_.push_back(ActiveProto{body, false, false, true, dynamic_branch_depth_, 0, std::nullopt});
+            r = eval_expr(body, cur_fs, depth);
+            act = std::move(active_protos_.back());
+            active_protos_.pop_back();
+        }
+        if (!converged) {
+            iter_in.clobber_all_frames(&escape);
+            cur_fs = std::move(iter_in);
+            active_protos_.push_back(ActiveProto{body, false, false, true, dynamic_branch_depth_, 0, std::nullopt});
+            r = eval_expr(body, cur_fs, depth);
+            active_protos_.pop_back();
+        }
+        fs = std::move(cur_fs);
+        fs.mark_external_effect();
+        return {std::move(r.val), false};
+    }
+
     EvalRes eval_proto(const Ast::Expr* site, const AbstractValue& pval, FrameStack& fs, size_t depth) {
+        if (const auto* sp = std::get_if<SymbolicProto>(&pval.data); sp && sp->desc) {
+            return std::visit(Utility::Overloaded{
+                [&](const IntrinsicDesc& id) -> EvalRes { return eval_intrinsic_abs(site, id.spec, fs, depth); },
+                [&](const AstProtoDesc& ap) -> EvalRes {
+                    if (!ap.ast) return {AbstractValue::top(), false};
+                    return eval_ast_proto_body(ap.ast.get(), fs, depth);
+                },
+                [&](const FfiBindPtrDesc&) -> EvalRes {
+                    fs.mark_external_effect();
+                    escape.mark_frame_escaped(fs.cur().frame_id);
+                    return {AbstractValue::shaped(sl_of(rt.shapes.prototype_shape)), false};
+                },
+                [&](const FfiExternDesc& fe) -> EvalRes {
+                    fs.mark_external_effect();
+                    escape.mark_frame_escaped(fs.cur().frame_id);
+                    for (const auto& [_, slot] : fs.cur().slot_vals) escape.mark_value_escaped(slot.value);
+                    fs.weaken_all_mut(rt.shapes, &escape);
+                    uint64_t ret_addr = fe.binding.ret_shape_addr;
+                    return {ret_addr ? AbstractValue::shaped(sl_of(ret_addr)) : AbstractValue::top(), false};
+                },
+                [&](const AotFnDesc&) -> EvalRes {
+                    has_unknown_call_ = true;
+                    fs.clobber_all_frames(&escape);
+                    return {AbstractValue::top(), false};
+                },
+            }, sp->desc->payload);
+        }
         auto pid = read_const<uint64_t>(pval, rt.shapes.prototype_shape);
         const PrototypeObject* obj = pid ? rt.prototypes.get(*pid) : nullptr;
         if (!obj) { has_unknown_call_ = true; fs.clobber_all_frames(&escape); return {AbstractValue::top(), false}; }
@@ -988,66 +1102,7 @@ private:
             [&](const IntrinsicProto& ip) -> EvalRes { return eval_intrinsic_abs(site, ip.spec, fs, depth); },
             [&](const AstProto& ap) -> EvalRes {
                 if (!ap.ast) return {AbstractValue::top(), false};
-                const Ast::Expr* body = ap.ast.get();
-                auto [outer_act, rec_count] = find_outermost_active(body);
-                if (outer_act) {
-                    const bool can_unroll = !outer_act->in_fixpoint && rec_count < kMaxConstUnroll &&
-                                            outer_act->unroll_steps < kMaxUnrollSteps &&
-                                            dynamic_branch_depth_ == outer_act->entry_dyn_depth &&
-                                            depth < kMaxUnrollDepth;
-                    if (can_unroll) {
-                        for (auto& ap_e : active_protos_) ++ap_e.unroll_steps;
-                    }
-                    if (!can_unroll) {
-                        outer_act->hit_rec = true;
-                        if (!outer_act->is_block && fs.cur().flow == FlowState::Normal) {
-                            if (!outer_act->back_acc) outer_act->back_acc = fs;
-                            else join_loop_stacks(rt.shapes, opts, *outer_act->back_acc, fs, false, &escape);
-                        }
-                        fs.cur().flow = FlowState::Diverged;
-                        return {AbstractValue::bottom(), false};
-                    }
-                    active_protos_.push_back(ActiveProto{body, false, false, false, dynamic_branch_depth_, 0, std::nullopt});
-                    EvalRes r = eval_expr(body, fs, depth + 1);
-                    active_protos_.pop_back();
-                    return {std::move(r.val), r.pure && fs.cur().flow == FlowState::Normal};
-                }
-
-                constexpr int kMaxFixpointIters = 4;
-                FrameStack iter_in = fs;
-                FrameStack cur_fs = iter_in;
-                active_protos_.push_back(ActiveProto{body, false, false, false, dynamic_branch_depth_, 0, std::nullopt});
-                EvalRes r = eval_expr(body, cur_fs, depth);
-                ActiveProto act = std::move(active_protos_.back());
-                active_protos_.pop_back();
-                if (!act.hit_rec) {
-                    fs = std::move(cur_fs);
-                    return {std::move(r.val), r.pure && fs.cur().flow == FlowState::Normal};
-                }
-
-                bool converged = false;
-                for (int iter = 0; iter < kMaxFixpointIters; ++iter) {
-                    if (!act.back_acc) { converged = true; break; }
-                    FrameStack next_in = iter_in;
-                    join_loop_stacks(rt.shapes, opts, next_in, *act.back_acc, iter >= 1, &escape);
-                    if (frame_stacks_equal(rt.shapes, iter_in, next_in)) { converged = true; break; }
-                    iter_in = std::move(next_in);
-                    cur_fs = iter_in;
-                    active_protos_.push_back(ActiveProto{body, false, false, true, dynamic_branch_depth_, 0, std::nullopt});
-                    r = eval_expr(body, cur_fs, depth);
-                    act = std::move(active_protos_.back());
-                    active_protos_.pop_back();
-                }
-                if (!converged) {
-                    iter_in.clobber_all_frames(&escape);
-                    cur_fs = std::move(iter_in);
-                    active_protos_.push_back(ActiveProto{body, false, false, true, dynamic_branch_depth_, 0, std::nullopt});
-                    r = eval_expr(body, cur_fs, depth);
-                    active_protos_.pop_back();
-                }
-                fs = std::move(cur_fs);
-                fs.mark_external_effect();
-                return {std::move(r.val), false};
+                return eval_ast_proto_body(ap.ast.get(), fs, depth);
             },
             [&](const auto& ffi) -> EvalRes {
                 if constexpr (std::is_same_v<std::decay_t<decltype(ffi)>, NativeProto>) {

@@ -37,11 +37,11 @@ Runtime::Value build_ffi_module(Runtime::RuntimeContext& rt) {
             ParsedAbi abi = read_and_validate_abi(args);
             Runtime::FfiBinding binding{
                 std::move(lib_name), std::move(sym_name), abi.args_addr, abi.ret_addr, abi.cc};
-            return r.make_proto(r.prototypes.create_ffi_extern(std::move(binding)));
+            return r.make_proto_desc(r.proto_descs.intern_ffi_extern(std::move(binding)));
         })},
 
         // Two-stage indirect C function pointer binder factory (stageable into Standalone Ast).
-        // Stage 1: bind_ptr({ fn: Symbol, abi }) -> FfiBindPtrProto
+        // Stage 1: bind_ptr({ fn: Symbol, abi }) -> ProtoDesc (FfiBindPtrDesc)
         // Stage 2: #evaluate(binder) reads #this.<fn> (8B c_ptr) -> NativeProto
         // Stage 3: #evaluate(bound) reads abi.args from #this and invokes fn_ptr
         {"bind_ptr", native_proto(rt, "capabilities.ffi.bind_ptr", [](Runtime::RuntimeContext& r) {
@@ -49,7 +49,7 @@ Runtime::Value build_ffi_module(Runtime::RuntimeContext& rt) {
             Runtime::SymbolId fn_slot = args.symbol("fn");
             ParsedAbi abi = read_and_validate_abi(args);
             Runtime::FfiBindPtrSpec spec{fn_slot, abi.args_addr, abi.ret_addr, abi.cc};
-            return r.make_proto(r.prototypes.create_ffi_bind_ptr(spec));
+            return r.make_proto_desc(r.proto_descs.intern_ffi_bind_ptr(spec));
         })},
     });
 }

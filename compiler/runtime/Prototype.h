@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../ast/Ast.h"
+#include "EvalTask.h"
 #include "Shape.h"
 
 #include <array>
@@ -17,11 +18,6 @@
 namespace reverSilly::Lang::Runtime {
 
 class RuntimeContext;
-
-struct EvalOutcome {
-    Value value{};
-    bool is_break = false;
-};
 
 using NativeFn = std::function<EvalOutcome(RuntimeContext&)>;
 
@@ -99,10 +95,6 @@ struct NativeProto {
     NativeFn fn;
 };
 
-struct FfiProto {
-    FfiBinding binding;
-};
-
 struct FfiBindPtrProto {
     FfiBindPtrSpec spec;
 };
@@ -118,7 +110,6 @@ struct PrototypeObject {
     std::variant<
         AstProto,
         NativeProto,
-        FfiProto,
         FfiBindPtrProto,
         IntrinsicProto> payload;
 };
@@ -138,7 +129,6 @@ private:
 public:
     uint64_t create_ast(Ast::ExprPtr expr);
     uint64_t create_native(std::string extern_name, NativeFn fn);
-    uint64_t create_ffi_extern(FfiBinding binding);
     uint64_t create_ffi_bind_ptr(FfiBindPtrSpec spec);
     uint64_t create_intrinsic(IntrinsicSpec spec);
     const PrototypeObject* get(uint64_t addr) const;

@@ -32,6 +32,7 @@ FrameDesc* RuntimeContext::current_frame() noexcept {
 Value RuntimeContext::make_symbol(SymbolId id) { return push(shapes.symbol_shape, id); }
 Value RuntimeContext::make_pointer(const PointerLayout& p) { return push(shapes.pointer_shape, p); }
 Value RuntimeContext::make_proto(uint64_t proto_addr) { return push(shapes.prototype_shape, proto_addr); }
+Value RuntimeContext::make_proto_desc(uint64_t desc_addr) { return push(shapes.proto_desc_shape, desc_addr); }
 Value RuntimeContext::make_handle(uint64_t handle_val) { return push(shapes.handle_shape, handle_val); }
 
 Value RuntimeContext::make_raw_bytes(std::string_view data) {
@@ -217,6 +218,7 @@ std::string RuntimeContext::describe_shape(uint64_t shape_addr) const {
     if (shape_addr == shapes.pointer_shape) return "Pointer";
     if (shape_addr == shapes.shape_meta) return "Shape";
     if (shape_addr == shapes.prototype_shape) return "Prototype";
+    if (shape_addr == shapes.proto_desc_shape) return "ProtoDesc";
     if (shape_addr == shapes.handle_shape) return "Handle";
     const auto* sl = reinterpret_cast<const ShapeLayout*>(shape_addr);
     if (sl->is_leaf()) {

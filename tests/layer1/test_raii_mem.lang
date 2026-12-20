@@ -17,7 +17,7 @@ make_res := p -> {
     id        := $.p.\0 ;
     __destroy := {
         __env  := { log_p := $.p.\1 } ;
-        __code := ^(
+        __code := `(
             old := #deref($.log_p) ;
             rid := #deref(#field($.__arg, id)) ;
             #write($.log_p, $.old * 10 + $.rid) ;
@@ -55,7 +55,7 @@ outer := {
     b := $.mem.move (.rb) ;
     __destroy := {
         __env  := { log_p := .log } ;
-        __code := ^(
+        __code := `(
             old := #deref($.log_p) ;
             #write($.log_p, $.old * 10 + 9) ;
             {}
@@ -79,7 +79,7 @@ owned_buf := {
     ptr       := $.buf_raw ;
     __destroy := {
         __env  := { c_free := $.libc.free ; F := $.F } ;
-        __code := ^(
+        __code := `(
             p_raw := #deref(#field($.__arg, ptr)) ;
             #block(^(
                 \0 := $#deref(#field(#this, __parent)).p_raw ;
@@ -159,7 +159,7 @@ make_cloneable := p -> {
     id := $.p.\0 ;
     __destroy := {
         __env  := { log_p := $.p.\1 } ;
-        __code := ^(
+        __code := `(
             old := #deref($.log_p) ;
             rid := #deref(#field($.__arg, id)) ;
             #write($.log_p, $.old * 10 + $.rid) ;
@@ -168,7 +168,7 @@ make_cloneable := p -> {
     } ;
     __clone := {
         __env  := { log_p := $.p.\1 ; mk := { __env := $.__fn_env ; __code := $.__code } } ;
-        __code := ^(
+        __code := `(
             rid := #deref(#field($.__arg, id)) ;
             $.mk ($.rid + 1, $.log_p)
         )

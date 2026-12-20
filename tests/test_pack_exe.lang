@@ -27,10 +27,10 @@ args_p := #field(#this, args) ;
 cond := $.args_p.addr == $.R0 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 ! 2. Verify verbatim CLI args via staged `cli` intrinsics: argv[0] + argv[1] ("hello") => count == 2, len("hello") == 5 !
-argc := #evaluate($.cli.count) ;
+argc := #evaluate(#proto($.cli.count)) ;
 cond := $.argc == $.R2 ; #evaluate($.assert_true) ; #drop(.cond) ;
 index := $.R1 ;
-arg1 := #evaluate($.cli.at) ; #drop(.index) ;
+arg1 := #evaluate(#proto($.cli.at)) ; #drop(.index) ;
 arg1_sh := #shape($.arg1) ;
 cond := $(($.arg1_sh).size) == $.R5 ; #evaluate($.assert_true) ; #drop(.cond) ;
 

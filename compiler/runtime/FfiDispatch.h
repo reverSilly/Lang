@@ -27,9 +27,6 @@ public:
     // Used at load time by AOT (lang_module_const_init) and target interpreter (preload_ffi_externs).
     NativeFn materialize_extern(RuntimeContext& rt, const FfiBinding& binding);
 
-    // Invoke a declarative external symbol (compile-time interpreter fallback for unmaterialized FfiProto).
-    Value call_extern(RuntimeContext& rt, const FfiBinding& binding);
-
     // Materialize a runtime C function pointer + ABI into a NativeFn (Stage 2 of ffi.bind_ptr).
     NativeFn bind_fn_ptr(
         RuntimeContext& rt,

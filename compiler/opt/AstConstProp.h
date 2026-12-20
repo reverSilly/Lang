@@ -72,6 +72,13 @@ struct SymbolicAddr {
     bool operator==(const SymbolicAddr&) const noexcept = default;
 };
 
+// Result of `#proto(const_desc)` (RFC-007). shape_layout() is always prototype_shape,
+// is_const() is always false so rewriter never folds it to ValueExpr(Prototype).
+struct SymbolicProto {
+    const Runtime::ProtoDescObject* desc = nullptr;
+    bool operator==(const SymbolicProto&) const noexcept = default;
+};
+
 // Sparse field_idx-sorted known sub-fields; empty = all unknown (zero heap alloc).
 // Special members are defined inline after `ShapedField` is complete so neither
 // `std::vector<ShapedField>` nor `std::variant<..., ShapedValue, ...>` instantiates
@@ -93,7 +100,7 @@ struct AbstractValue {
     struct Bottom {};
     struct Top {};
 
-    std::variant<Bottom, Runtime::Value, SymbolicFrame, SymbolicSlot, SymbolicAddr, ShapedValue, Top> data = Bottom{};
+    std::variant<Bottom, Runtime::Value, SymbolicFrame, SymbolicSlot, SymbolicAddr, SymbolicProto, ShapedValue, Top> data = Bottom{};
 
     static AbstractValue bottom() noexcept { return {Bottom{}}; }
     static AbstractValue top() noexcept { return {Top{}}; }
@@ -103,6 +110,7 @@ struct AbstractValue {
     }
     static AbstractValue sym_slot(SymbolicSlot s) { return {std::move(s)}; }
     static AbstractValue sym_addr(const Runtime::ShapeLayout* sl = nullptr) noexcept { return {SymbolicAddr{sl}}; }
+    static AbstractValue sym_proto(const Runtime::ProtoDescObject* d) noexcept { return {SymbolicProto{d}}; }
     static AbstractValue shaped(const Runtime::ShapeLayout* sl);
     static AbstractValue shaped(const Runtime::ShapeLayout* sl, std::vector<ShapedField> f);
 

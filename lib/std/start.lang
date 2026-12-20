@@ -14,7 +14,7 @@
 #bind(arena0, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), new_arena))), #deref(#field(#this, F)))) ;
 
 #bind(sym, #allocate_val(lib/std/boot/boot0.lang, #deref(#field(#this, F)))) ;
-#bind(path, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), symbols), to_bytes))), #deref(#field(#this, F)))) ;
+#bind(path, #allocate_val(#evaluate(#proto(#deref(#field(#field(#field(#this, capabilities), symbols), to_bytes)))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, sym)) ;
 
 #bind(src, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), io), read_file))), #deref(#field(#this, F)))) ;
@@ -24,7 +24,7 @@
 #bind(arena, #allocate_val(#deref(#field(#this, arena0)), #deref(#field(#this, F)))) ;
 #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, src)) ;
-#bind(boot_p, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), to_proto))), #deref(#field(#this, F)))) ;
+#bind(boot_p, #allocate_val(#proto(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), proto_desc)))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, ast)) ;
 #evaluate(#deref(#field(#field(#field(#this, capabilities), ast), destroy_arena))) ;
 #evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), destroy_frontend))) ;
@@ -34,25 +34,25 @@
 
 ! 2. Load full Layer 1 syntax preset onto fe !
 #bind(sym, #allocate_val(lib/std/syntax/layer1.lang, #deref(#field(#this, F)))) ;
-#bind(path, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), symbols), to_bytes))), #deref(#field(#this, F)))) ;
+#bind(path, #allocate_val(#evaluate(#proto(#deref(#field(#field(#field(#this, capabilities), symbols), to_bytes)))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, sym)) ;
 #bind(src, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), io), read_file))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, path)) ;
 #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, src)) ;
-#bind(l1_p, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), to_proto))), #deref(#field(#this, F)))) ;
+#bind(l1_p, #allocate_val(#proto(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), proto_desc)))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, ast)) ;
 #evaluate(#deref(#field(#this, l1_p))) ;
 
 ! 3. Parse & evaluate user compile script from CLI `capabilities.cli.at(0)` !
 #bind(index, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), u64_zero)), #deref(#field(#this, F)))) ;
-#bind(path, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), cli), at))), #deref(#field(#this, F)))) ;
+#bind(path, #allocate_val(#evaluate(#proto(#deref(#field(#field(#field(#this, capabilities), cli), at)))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, index)) ;
 #bind(src, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), io), read_file))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, path)) ;
 #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, src)) ;
-#bind(script_p, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), to_proto))), #deref(#field(#this, F)))) ;
+#bind(script_p, #allocate_val(#proto(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), proto_desc)))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, ast)) ;
 
 #bind(start_result, #allocate_val(#evaluate(#deref(#field(#this, script_p))), #deref(#field(#this, F)))) ;

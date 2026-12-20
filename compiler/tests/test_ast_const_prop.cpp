@@ -19,8 +19,8 @@ namespace {
 
 ExprPtr B(BuiltinKind k, std::vector<ExprPtr> a = {}) { return make_expr<BuiltinExpr>(k, std::move(a)); }
 ExprPtr S(std::vector<ExprPtr> items) { return make_expr<SequenceExpr>(std::move(items)); }
-ExprPtr P(ExprPtr body) { return make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(body)})); }
-ExprPtr I(AstIntrinsicSpec spec) { return B(BuiltinKind::Evaluate, {make_expr<ValueExpr>(AstValue(IntrinsicVal{std::move(spec)}))}); }
+ExprPtr P(ExprPtr body) { return B(BuiltinKind::Proto, {make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(body)}))}); }
+ExprPtr I(AstIntrinsicSpec spec) { return B(BuiltinKind::Evaluate, {B(BuiltinKind::Proto, {make_expr<ValueExpr>(AstValue(IntrinsicVal{std::move(spec)}))})}); }
 ExprPtr Bytes(std::string_view sv) { return make_expr<ValueExpr>(AstValue(RawBytes{1, {sv.begin(), sv.end()}})); }
 ExprPtr RunBlk(std::vector<ExprPtr> items) { return make_deref(make_block(S(std::move(items)))); }
 ExprPtr DynCond() { return B(BuiltinKind::Destroy, {B(BuiltinKind::Caller)}); }
@@ -516,8 +516,8 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
     assert(r_pk.exprs.at(blk_pk.get()).frame.value().is_static_layout && r_pk.exprs.at(blk_pk.get()).frame.value().body_size >= 32 && r_pk.exprs.at(lit5.get()).is_pure && !r_pk.exprs.at(imp_a.get()).is_pure);
 
     // 9f. Recursive fixpoint (> kMaxConstUnroll) with local #allocate_val + #drop widens and preserves closed static frame layout
-    auto add_op = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "a", "step"}}));
-    auto lt_op = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::ULt, 8, "a", "lim"}}));
+    auto add_op = B(BuiltinKind::Proto, {Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "a", "step"}}))});
+    auto lt_op = B(BuiltinKind::Proto, {Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::ULt, 8, "a", "lim"}}))});
     auto loop_step = P(B(BuiltinKind::Branch, {
         B(BuiltinKind::Evaluate, {lt_op}),
         P(S({
@@ -538,7 +538,7 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
     }));
     auto read_i_after = std::get<Ast::BuiltinExpr>(
         std::get<Ast::SequenceExpr>(
-            std::get<Ast::AstProtoVal>(std::get<Ast::ValueExpr>(std::get<Ast::BuiltinExpr>(blk_fix->node).args[0]->node).value.data).ast->node
+            std::get<Ast::AstProtoVal>(std::get<Ast::ValueExpr>(std::get<Ast::BuiltinExpr>(std::get<Ast::BuiltinExpr>(blk_fix->node).args[0]->node).args[0]->node).value.data).ast->node
         ).items.back()->node).args[0];
     auto r_fix = Opt::const_propagation(make_deref(blk_fix), ao);
     assert(r_fix.exprs.at(blk_fix.get()).frame.value().is_static_layout);
@@ -557,7 +557,7 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
     }));
     auto read_u_after = std::get<Ast::BuiltinExpr>(
         std::get<Ast::SequenceExpr>(
-            std::get<Ast::AstProtoVal>(std::get<Ast::ValueExpr>(std::get<Ast::BuiltinExpr>(blk_unroll->node).args[0]->node).value.data).ast->node
+            std::get<Ast::AstProtoVal>(std::get<Ast::ValueExpr>(std::get<Ast::BuiltinExpr>(std::get<Ast::BuiltinExpr>(blk_unroll->node).args[0]->node).args[0]->node).value.data).ast->node
         ).items.back()->node).args[0];
     auto r_unroll = Opt::const_propagation(make_deref(blk_unroll), ao);
     assert(r_unroll.exprs.at(read_u_after.get()).value.is_const());
@@ -569,7 +569,7 @@ void test_phase1_dynamic_frame_degradation_and_summaries() {
 
     auto W = [](const char* s) { return make_expr<ValueExpr>(AstValue(SymbolVal{std::string(s)})); };
     // 9h. ShapedValue(pointer_shape) #field probing (z_ptr pattern: missing -> null ptr, present -> non-null shape_ptr)
-    auto eq8_op = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::EqBytes, 8, "lhs", "rhs"}}));
+    auto eq8_op = B(BuiltinKind::Proto, {Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::EqBytes, 8, "lhs", "rhs"}}))});
     auto zptr_probe = [&](const char* probe_sym) {
         auto mk_zptr = B(BuiltinKind::Block, {
             P(S({make_bind("__ptr_tag", make_deref(make_block(S({}))))})),

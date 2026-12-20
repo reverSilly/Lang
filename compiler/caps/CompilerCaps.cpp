@@ -168,8 +168,10 @@ Runtime::Value build_ast_module(Runtime::RuntimeContext& rt) {
             Ast::ExprPtr expr = load_ast_node(a.u64("ast"));
             return r.make_handle(load_ast_arena(a)->alloc(Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(expr)}))));
         })},
-        {"to_proto", native_proto(rt, "capabilities.ast.to_proto", [](Runtime::RuntimeContext& r) {
-            return r.make_proto(r.prototypes.create_ast(load_ast_node(frame_view(r, "capabilities.ast.to_proto").u64("ast"))));
+        {"proto_desc", native_proto(rt, "capabilities.ast.proto_desc", [](Runtime::RuntimeContext& r) {
+            auto a = frame_view(r, "capabilities.ast.proto_desc");
+            Ast::ExprPtr expr = load_ast_node(a.u64("ast"));
+            return r.make_proto_desc(r.proto_descs.intern_ast(std::move(expr)));
         })},
         {"to_text", native_proto(rt, "capabilities.ast.to_text", [](Runtime::RuntimeContext& r) {
             return r.make_raw_bytes(Ast::to_text(load_ast_node(frame_view(r, "capabilities.ast.to_text").u64("ast"))));
@@ -360,7 +362,6 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
             }
             Runtime::RuntimeContext target_rt(static_cast<size_t>(frame_bytes), static_cast<size_t>(scratch_bytes));
             Eval::Evaluator target_ev(target_rt);
-            target_ev.preload_ffi_externs(expr);
             Runtime::Value target_res = target_ev.run(expr);
             Runtime::Value lifted = Runtime::intern_ast_value(r, Runtime::reify_ast_value(target_rt, target_res));
 

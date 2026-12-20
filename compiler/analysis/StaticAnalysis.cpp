@@ -59,6 +59,19 @@ private:
     std::optional<int32_t> resolve_cp_proto(
         const AstIndex& idx, const Opt::ConstPropResult& cp, const Ast::Expr* arg_e) const {
         if (!cp.rt) return std::nullopt;
+        if (auto it = cp.exprs.find(arg_e); it != cp.exprs.end()) {
+            if (const auto* sp = std::get_if<Opt::SymbolicProto>(&it->second.value.data); sp && sp->desc) {
+                if (const auto* ap = std::get_if<Runtime::AstProtoDesc>(&sp->desc->payload)) {
+                    return ap->ast ? idx.ast_proto_id(ap->ast.get()) : std::nullopt;
+                }
+                try {
+                    const uint64_t desc_addr = reinterpret_cast<uint64_t>(sp->desc);
+                    return idx.value_id(Runtime::reify_ast_value(*cp.rt, cp.rt->make_proto_desc(desc_addr)));
+                } catch (const std::runtime_error&) {
+                    return std::nullopt;
+                }
+            }
+        }
         auto pid = cp.const_as<uint64_t>(arg_e, cp.rt->shapes.prototype_shape);
         if (!pid) return std::nullopt;
         const Runtime::PrototypeObject* obj = cp.rt->prototypes.get(*pid);

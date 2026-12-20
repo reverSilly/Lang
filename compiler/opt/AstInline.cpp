@@ -68,7 +68,12 @@ private:
 
     static const ExprPtr* match_direct_proto_val(const ExprPtr& arg) noexcept {
         if (!arg) return nullptr;
-        const auto* ve = std::get_if<ValueExpr>(&arg->node);
+        const ExprPtr* val_expr = &arg;
+        if (const auto* b = std::get_if<BuiltinExpr>(&arg->node);
+            b && b->kind == BuiltinKind::Proto && b->args.size() == 1 && b->args[0]) {
+            val_expr = &b->args[0];
+        }
+        const auto* ve = std::get_if<ValueExpr>(&(*val_expr)->node);
         const auto* ap = ve ? std::get_if<AstProtoVal>(&ve->value.data) : nullptr;
         return (ap && ap->ast) ? &ap->ast : nullptr;
     }
@@ -180,7 +185,9 @@ private:
                     if (ExprPtr cloned = try_clone_body(*body, 0, opts_.max_block_clone_nodes, stats_.cloned_block_sites)) {
                         std::vector<ExprPtr> new_args;
                         new_args.reserve(b->args.size());
-                        new_args.push_back(Ast::make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(cloned)})));
+                        new_args.push_back(Ast::make_expr<BuiltinExpr>(
+                            BuiltinKind::Proto,
+                            std::vector<ExprPtr>{Ast::make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(cloned)}))}));
                         for (size_t i = 1; i < b->args.size(); ++i) new_args.push_back(rewrite_cow(b->args[i]));
                         return Ast::make_expr<BuiltinExpr>(b->kind, std::move(new_args));
                     }
@@ -194,7 +201,9 @@ private:
                         if (const ExprPtr* arm = match_direct_proto_val(b->args[i])) {
                             if (auto it = block_proto_refs_.find(arm->get()); it != block_proto_refs_.end() && it->second > 1) {
                                 if (ExprPtr cloned = try_clone_body(*arm, 0, opts_.max_block_clone_nodes, stats_.cloned_block_sites)) {
-                                    next_arg = Ast::make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(cloned)}));
+                                    next_arg = Ast::make_expr<BuiltinExpr>(
+                                        BuiltinKind::Proto,
+                                        std::vector<ExprPtr>{Ast::make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(cloned)}))});
                                     branch_changed = true;
                                 }
                             }

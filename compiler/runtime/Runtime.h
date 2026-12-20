@@ -3,6 +3,7 @@
 #include "FieldMap.h"
 #include "FrameStack.h"
 #include "Prototype.h"
+#include "ProtoDesc.h"
 #include "Shape.h"
 #include "FfiDispatch.h"
 #include "../utility/SymbolPool.h"
@@ -10,6 +11,7 @@
 #include <concepts>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -25,9 +27,11 @@ public:
     SymbolPool symbols;
     ShapeArena shapes;
     PrototypeArena prototypes;
+    ProtoDescArena proto_descs;
     CoroutinePool coroutines;
     Coroutine* active_coro = nullptr;
     uint64_t pending_reclaim_coro = 0;
+    std::exception_ptr pending_coro_exception = nullptr;
     FfiDispatchCache ffi_cache;
     std::vector<std::string> cli_args;
 
@@ -93,6 +97,7 @@ public:
     Value make_symbol(SymbolId id);
     Value make_pointer(const PointerLayout& p);
     Value make_proto(uint64_t proto_addr);
+    Value make_proto_desc(uint64_t desc_addr);
     Value make_handle(uint64_t handle_val);
 
     // Pure RawBytes value of leaf Shape{ size = len, align = 1, fields = empty }.

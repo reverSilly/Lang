@@ -137,20 +137,17 @@ Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val) {
         throw std::runtime_error(
             "ast.value: Pointer is runtime-bound and cannot be embedded in standalone Ast");
     }
-    if (val.shape_addr == rt.shapes.handle_shape) {
-        throw std::runtime_error(
-            "ast.value: Handle is runtime-bound and cannot be embedded in standalone Ast");
-    }
-    if (val.shape_addr == rt.shapes.prototype_shape) {
-        const PrototypeObject* obj = rt.prototypes.get(rt.as<uint64_t>(val));
+    if (val.shape_addr == rt.shapes.proto_desc_shape) {
+        const ProtoDescObject* desc = rt.proto_descs.get(rt.as<uint64_t>(val));
+        if (!desc) throw std::runtime_error("ast.value: invalid ProtoDesc handle");
         return std::visit(Utility::Overloaded{
-            [&](const AstProto& p) -> Ast::AstValue {
+            [&](const AstProtoDesc& p) -> Ast::AstValue {
                 return Ast::AstValue{Ast::AstProtoVal{p.ast}};
             },
-            [&](const IntrinsicProto& p) -> Ast::AstValue {
+            [&](const IntrinsicDesc& p) -> Ast::AstValue {
                 return Ast::AstValue{Ast::IntrinsicVal{reify_intrinsic(rt, p.spec)}};
             },
-            [&](const FfiProto& p) -> Ast::AstValue {
+            [&](const FfiExternDesc& p) -> Ast::AstValue {
                 const auto* args_s = reinterpret_cast<const ShapeLayout*>(p.binding.args_shape_addr);
                 const auto* ret_s = reinterpret_cast<const ShapeLayout*>(p.binding.ret_shape_addr);
                 return Ast::AstValue{Ast::FfiExternVal{
@@ -161,7 +158,7 @@ Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val) {
                     std::string(rt.symbols.name(p.binding.cc)),
                 }};
             },
-            [&](const FfiBindPtrProto& p) -> Ast::AstValue {
+            [&](const FfiBindPtrDesc& p) -> Ast::AstValue {
                 const auto* args_s = reinterpret_cast<const ShapeLayout*>(p.spec.args_shape_addr);
                 const auto* ret_s = reinterpret_cast<const ShapeLayout*>(p.spec.ret_shape_addr);
                 return Ast::AstValue{Ast::FfiBindPtrVal{
@@ -171,12 +168,20 @@ Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val) {
                     std::string(rt.symbols.name(p.spec.cc)),
                 }};
             },
-            [&](const NativeProto& p) -> Ast::AstValue {
+            [&](const AotFnDesc& p) -> Ast::AstValue {
                 throw std::runtime_error(
-                    "ast.value: NativeProto '" + p.extern_name +
+                    "ast.value: AotFnDesc '" + p.name +
                     "' is runtime-bound and cannot be embedded in standalone Ast");
             },
-        }, obj->payload);
+        }, desc->payload);
+    }
+    if (val.shape_addr == rt.shapes.handle_shape) {
+        throw std::runtime_error(
+            "ast.value: Handle is runtime-bound and cannot be embedded in standalone Ast");
+    }
+    if (val.shape_addr == rt.shapes.prototype_shape) {
+        throw std::runtime_error(
+            "ast.value: Prototype is runtime-bound and cannot be embedded in standalone Ast (pass a ProtoDesc instead)");
     }
 
     const ShapeLayout* sl = val.shape();
@@ -206,73 +211,7 @@ Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val) {
     return Ast::AstValue{std::move(st)};
 }
 
-namespace {
-
-void preload_ffi_in_expr(
-    RuntimeContext& rt,
-    const Ast::Expr* expr,
-    std::unordered_set<const Ast::Expr*>& seen_exprs,
-    FfiExternPreloadMap& out);
-
-void preload_ffi_in_value(
-    RuntimeContext& rt,
-    const Ast::AstValue& av,
-    std::unordered_set<const Ast::Expr*>& seen_exprs,
-    FfiExternPreloadMap& out) {
-    if (const auto* fv = std::get_if<Ast::FfiExternVal>(&av.data)) {
-        if (out.contains(fv)) return;
-        FfiBinding b{
-            fv->lib_name,
-            fv->symbol_name,
-            intern_ast_shape(rt, fv->args),
-            intern_ast_shape(rt, fv->ret),
-            rt.symbols.intern(fv->cc),
-        };
-        NativeFn fn = rt.ffi_cache.materialize_extern(rt, b);
-        std::string label = b.lib_name.empty()
-            ? ("ffi:" + b.symbol_name)
-            : ("ffi:" + b.lib_name + ":" + b.symbol_name);
-        uint64_t proto_addr = rt.prototypes.create_native(std::move(label), std::move(fn));
-        out.emplace(fv, proto_addr);
-    } else if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av.data)) {
-        preload_ffi_in_expr(rt, ap->ast.get(), seen_exprs, out);
-    } else if (const auto* st = std::get_if<Ast::StructVal>(&av.data)) {
-        for (const auto& f : st->fields) {
-            preload_ffi_in_value(rt, f.value, seen_exprs, out);
-        }
-    }
-}
-
-void preload_ffi_in_expr(
-    RuntimeContext& rt,
-    const Ast::Expr* expr,
-    std::unordered_set<const Ast::Expr*>& seen_exprs,
-    FfiExternPreloadMap& out) {
-    if (!expr || !seen_exprs.insert(expr).second) return;
-    if (const auto* ve = std::get_if<Ast::ValueExpr>(&expr->node)) {
-        preload_ffi_in_value(rt, ve->value, seen_exprs, out);
-    } else if (const auto* seq = std::get_if<Ast::SequenceExpr>(&expr->node)) {
-        for (const auto& item : seq->items) {
-            preload_ffi_in_expr(rt, item.get(), seen_exprs, out);
-        }
-    } else if (const auto* b = std::get_if<Ast::BuiltinExpr>(&expr->node)) {
-        for (const auto& arg : b->args) {
-            preload_ffi_in_expr(rt, arg.get(), seen_exprs, out);
-        }
-    }
-}
-
-} // namespace
-
-void preload_ffi_externs(RuntimeContext& rt, const Ast::ExprPtr& root, FfiExternPreloadMap& out) {
-    std::unordered_set<const Ast::Expr*> seen_exprs;
-    preload_ffi_in_expr(rt, root.get(), seen_exprs, out);
-}
-
-Value intern_ast_value(
-    RuntimeContext& rt,
-    const Ast::AstValue& av,
-    const FfiExternPreloadMap* preloaded_ffi) {
+Value intern_ast_value(RuntimeContext& rt, const Ast::AstValue& av) {
     return std::visit(Utility::Overloaded{
         [&](const Ast::RawBytes& rb) -> Value {
             uint64_t sh = rt.shapes.intern_leaf(rb.bytes.size(), rb.align);
@@ -286,17 +225,12 @@ Value intern_ast_value(
             return rt.make_pointer(PointerLayout{addr, rt.shapes.shape_meta, 0});
         },
         [&](const Ast::AstProtoVal& pv) -> Value {
-            return rt.make_proto(rt.prototypes.create_ast(pv.ast));
+            return rt.make_proto_desc(rt.proto_descs.intern_ast(pv.ast));
         },
         [&](const Ast::IntrinsicVal& iv) -> Value {
-            return rt.make_proto(rt.prototypes.create_intrinsic(intern_intrinsic(rt, iv.spec)));
+            return rt.make_proto_desc(rt.proto_descs.intern_intrinsic(intern_intrinsic(rt, iv.spec)));
         },
         [&](const Ast::FfiExternVal& fv) -> Value {
-            if (preloaded_ffi) {
-                if (auto it = preloaded_ffi->find(&fv); it != preloaded_ffi->end()) {
-                    return rt.make_proto(it->second);
-                }
-            }
             FfiBinding b{
                 fv.lib_name,
                 fv.symbol_name,
@@ -304,7 +238,7 @@ Value intern_ast_value(
                 intern_ast_shape(rt, fv.ret),
                 rt.symbols.intern(fv.cc),
             };
-            return rt.make_proto(rt.prototypes.create_ffi_extern(std::move(b)));
+            return rt.make_proto_desc(rt.proto_descs.intern_ffi_extern(std::move(b)));
         },
         [&](const Ast::FfiBindPtrVal& bv) -> Value {
             FfiBindPtrSpec spec{
@@ -313,7 +247,7 @@ Value intern_ast_value(
                 intern_ast_shape(rt, bv.ret),
                 rt.symbols.intern(bv.cc),
             };
-            return rt.make_proto(rt.prototypes.create_ffi_bind_ptr(spec));
+            return rt.make_proto_desc(rt.proto_descs.intern_ffi_bind_ptr(spec));
         },
         [&](const Ast::StructVal& st) -> Value {
             uint8_t* const m = rt.mark();
@@ -321,7 +255,7 @@ Value intern_ast_value(
             std::vector<FieldEntry> entries;
             entries.reserve(st.fields.size());
             for (const auto& f : st.fields) {
-                Value fv = intern_ast_value(rt, f.value, preloaded_ffi);
+                Value fv = intern_ast_value(rt, f.value);
                 auto fb = rt.bytes(fv);
                 if (!fb.empty()) {
                     std::memcpy(buf.data() + f.offset, fb.data(), fb.size());

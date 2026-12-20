@@ -83,21 +83,22 @@ static void test_ffi_extern_symbol_named_and_positional() {
 
         #bind(p_hello, #allocate_val(#field(#this, hello_bytes), #deref(#field(#this, F)))) ;
         #bind(s, #allocate_val(#deref(#field(#field(#this, p_hello), addr)), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#this, c_strlen)))
+        #evaluate(#proto(#deref(#field(#this, c_strlen))))
     )"));
     assert(len_val.shape_addr == rt.shapes.raw8_shape);
     assert(rt.as<uint64_t>(len_val) == 9);
 
-    // Verify pure-data FfiProto variant & stageability via reify_ast_value
-    Value proto_v = rt.deref(root->field(rt.symbols.intern("c_strlen")));
-    const PrototypeObject* pobj = rt.prototypes.get(rt.as<uint64_t>(proto_v));
-    const auto* fp = std::get_if<FfiProto>(&pobj->payload);
+    // Verify pure-data FfiExternDesc variant & stageability via reify_ast_value
+    Value desc_v = rt.deref(root->field(rt.symbols.intern("c_strlen")));
+    assert(desc_v.shape_addr == rt.shapes.proto_desc_shape);
+    const ProtoDescObject* dobj = rt.proto_descs.get(rt.as<uint64_t>(desc_v));
+    const auto* fp = std::get_if<FfiExternDesc>(&dobj->payload);
     assert(fp != nullptr);
     assert(fp->binding.lib_name.empty());
     assert(fp->binding.symbol_name == "strlen");
     assert(fp->binding.args_shape_addr == strlen_args);
     assert(fp->binding.ret_shape_addr == rt.shapes.raw8_shape);
-    AstValue lifted = reify_ast_value(rt, proto_v);
+    AstValue lifted = reify_ast_value(rt, desc_v);
     assert(std::holds_alternative<FfiExternVal>(lifted.data));
 
     // 2. Positional argument call with 32-bit int return: abs(0 = -42) -> 42
@@ -108,7 +109,7 @@ static void test_ffi_extern_symbol_named_and_positional() {
         #drop(#field(#this, name)) ; #drop(#field(#this, abi)) ;
 
         #bind(0, #allocate_val(#deref(#field(#this, neg42)), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#this, c_abs)))
+        #evaluate(#proto(#deref(#field(#this, c_abs))))
     )"));
     assert(abs_val.shape_addr == rt.shapes.raw4_shape);
     assert(rt.as<int32_t>(abs_val) == 42);
@@ -187,7 +188,7 @@ static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
         #bind(p_pi, #allocate_val(#field(#this, pi_bytes), #deref(#field(#this, F)))) ;
         #bind(nptr, #allocate_val(#deref(#field(#field(#this, p_pi), addr)), #deref(#field(#this, F)))) ;
         #bind(endptr, #allocate_val(#deref(#field(#this, Z)), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#this, c_strtod)))
+        #evaluate(#proto(#deref(#field(#this, c_strtod))))
     )"));
     assert(pi_val.shape_addr == f64_shape);
     assert(std::fabs(rt.as<double>(pi_val) - 3.14159) < 1e-9);
@@ -201,7 +202,7 @@ static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
 
         #bind(numer, #allocate_val(#deref(#field(#this, v17)), #deref(#field(#this, F)))) ;
         #bind(denom, #allocate_val(#deref(#field(#this, v5)), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#this, c_div)))
+        #evaluate(#proto(#deref(#field(#this, c_div))))
     )"));
     assert(div_val.shape_addr == div_t_shape);
     PointerLayout d_slot = rt.allocate_val(div_val, false);
@@ -215,7 +216,7 @@ static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
         (void)ev.run(fe.parse(R"(
             #drop(#field(#this, numer)) ;
             #bind(numer, #allocate_val(#deref(#field(#this, Z)), #deref(#field(#this, F)))) ;
-            #evaluate(#deref(#field(#this, c_div)))
+            #evaluate(#proto(#deref(#field(#this, c_div))))
         )"));
     } catch (const std::runtime_error& e) {
         std::string msg = e.what();
@@ -231,7 +232,7 @@ static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
         (void)ev.run(fe.parse(R"(
             #drop(#field(#this, numer)) ;
             #bind(numer, #allocate_val(#field(#this, Z), #deref(#field(#this, F)))) ;
-            #evaluate(#deref(#field(#this, c_div)))
+            #evaluate(#proto(#deref(#field(#this, c_div))))
         )"));
     } catch (const std::runtime_error& e) {
         std::string msg = e.what();
@@ -297,7 +298,7 @@ static void test_ffi_bind_ptr_two_stage_indirect_call() {
         #drop(#field(#this, fn)) ; #drop(#field(#this, abi)) ;
 
         #bind(target_fn, #allocate_val(#deref(#field(#this, raw_fn_ptr)), #deref(#field(#this, F)))) ;
-        #bind(bound_fn, #allocate_val(#evaluate(#deref(#field(#this, binder))), #deref(#field(#this, F)))) ;
+        #bind(bound_fn, #allocate_val(#evaluate(#proto(#deref(#field(#this, binder)))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, target_fn)) ;
 
         #bind(0, #allocate_val(#deref(#field(#this, v19)), #deref(#field(#this, F)))) ;
@@ -351,67 +352,65 @@ static void test_ffi_extern_load_time_materialization() {
             }),
         }),
         make_expr<BuiltinExpr>(BuiltinKind::Evaluate, std::vector<ExprPtr>{
-            make_expr<BuiltinExpr>(BuiltinKind::Deref, std::vector<ExprPtr>{
-                make_expr<BuiltinExpr>(BuiltinKind::Field, std::vector<ExprPtr>{
+            make_expr<BuiltinExpr>(BuiltinKind::Proto, std::vector<ExprPtr>{
+                make_expr<BuiltinExpr>(BuiltinKind::Deref, std::vector<ExprPtr>{
                     make_expr<BuiltinExpr>(BuiltinKind::Field, std::vector<ExprPtr>{
-                        make_expr<BuiltinExpr>(BuiltinKind::This, std::vector<ExprPtr>{}),
-                        make_expr<ValueExpr>(AstValue{SymbolVal{"m"}}),
+                        make_expr<BuiltinExpr>(BuiltinKind::Field, std::vector<ExprPtr>{
+                            make_expr<BuiltinExpr>(BuiltinKind::This, std::vector<ExprPtr>{}),
+                            make_expr<ValueExpr>(AstValue{SymbolVal{"m"}}),
+                        }),
+                        make_expr<ValueExpr>(AstValue{SymbolVal{"c_abs"}}),
                     }),
-                    make_expr<ValueExpr>(AstValue{SymbolVal{"c_abs"}}),
                 }),
             }),
         }),
     });
     ExprPtr root = make_expr<BuiltinExpr>(BuiltinKind::Evaluate, std::vector<ExprPtr>{
-        make_expr<ValueExpr>(AstValue{AstProtoVal{body}}),
+        make_expr<BuiltinExpr>(BuiltinKind::Proto, std::vector<ExprPtr>{
+            make_expr<ValueExpr>(AstValue{AstProtoVal{body}}),
+        }),
     });
 
     {
         RuntimeContext rt;
         Evaluator ev(rt);
-        ev.preload_ffi_externs(root);
         Value res = ev.run(root);
         assert(res.shape_addr == rt.shapes.raw4_shape);
         assert(rt.as<int32_t>(res) == 77);
 
-        // Confirm the slot holds a materialized NativeProto (not FfiProto) and rejects reify.
+        // Confirm the lifted slot holds a pure ProtoDesc (FfiExternDesc), and #proto() caches a NativeProto.
         PointerLayout m_ptr = rt.current_frame()->field(rt.symbols.intern("m"));
-        Value p_val = rt.deref(rt.field(m_ptr, rt.symbols.intern("c_abs")));
-        const PrototypeObject* pobj = rt.prototypes.get(rt.as<uint64_t>(p_val));
+        Value desc_val = rt.deref(rt.field(m_ptr, rt.symbols.intern("c_abs")));
+        assert(desc_val.shape_addr == rt.shapes.proto_desc_shape);
+        auto cached_p = rt.proto_descs.cached_proto(rt.as<uint64_t>(desc_val));
+        assert(cached_p.has_value());
+        const PrototypeObject* pobj = rt.prototypes.get(*cached_p);
         assert(std::holds_alternative<NativeProto>(pobj->payload));
         bool reify_rejected = false;
         try {
-            (void)reify_ast_value(rt, p_val);
+            (void)reify_ast_value(rt, rt.make_proto(*cached_p));
         } catch (const std::runtime_error&) {
             reify_rejected = true;
         }
         assert(reify_rejected);
     }
 
-    // 2. Missing symbol inside an untaken branch MUST fail eagerly during preload_ffi_externs.
+    // 2. Missing symbol MUST fail when instantiated via #proto(desc).
     {
         FfiExternVal bad_fv{"", "__lang_nonexistent_ffi_symbol_12345", abs_args, raw4, "c"};
-        ExprPtr dead_arm = make_expr<ValueExpr>(AstValue{AstProtoVal{
+        ExprPtr bad_inst = make_expr<BuiltinExpr>(BuiltinKind::Proto, std::vector<ExprPtr>{
             make_expr<ValueExpr>(AstValue{bad_fv}),
-        }});
-        ExprPtr live_arm = make_expr<ValueExpr>(AstValue{AstProtoVal{
-            make_expr<ValueExpr>(AstValue{RawBytes{1, {0}}}),
-        }});
-        ExprPtr br = make_expr<BuiltinExpr>(BuiltinKind::Branch, std::vector<ExprPtr>{
-            make_expr<ValueExpr>(AstValue{RawBytes{1, {0}}}),
-            dead_arm,
-            live_arm,
         });
 
         RuntimeContext rt;
         Evaluator ev(rt);
-        bool failed_at_load = false;
+        bool failed_at_proto = false;
         try {
-            ev.preload_ffi_externs(br);
+            (void)ev.run(bad_inst);
         } catch (const std::runtime_error&) {
-            failed_at_load = true;
+            failed_at_proto = true;
         }
-        assert(failed_at_load);
+        assert(failed_at_proto);
     }
 }
 

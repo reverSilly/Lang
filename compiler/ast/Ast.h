@@ -45,6 +45,9 @@ enum class BuiltinKind : uint8_t {
 
     // Destructive move-out (deref + drop)
     Move,
+
+    // Explicit ProtoDesc -> Prototype instantiation (RFC-007)
+    Proto,
 };
 
 // Signedness is encoded directly into LLVM-aligned opcodes — zero redundant fields across all 5 variants.

@@ -112,6 +112,14 @@ const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_prototype{
     8, 8, FieldMapInline{reinterpret_cast<uint64_t>(kPrototypeEntries), 2, 0, 0},
 };
 
+static const FieldEntry kProtoDescEntries[2] = {
+    make_static_fe("__raw", 0, &lang_builtin_shape_raw8),
+    make_static_fe("__proto_desc_tag", 8, &lang_builtin_shape_unit),
+};
+const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_proto_desc{
+    8, 8, FieldMapInline{reinterpret_cast<uint64_t>(kProtoDescEntries), 2, 0, 0},
+};
+
 static const FieldEntry kHandleEntries[2] = {
     make_static_fe("__raw", 0, &lang_builtin_shape_raw8),
     make_static_fe("__handle_tag", 8, &lang_builtin_shape_unit),
@@ -264,7 +272,7 @@ void ShapeArena::bootstrap(SymbolPool& syms) {
         "__raw", "__sym_tag",
         "addr", "shape_ptr", "mutability", "__ptr_tag",
         "sym", "state", "ptr",
-        "__proto_tag", "__handle_tag",
+        "__proto_tag", "__proto_desc_tag", "__handle_tag",
     };
     for (std::string_view name : kBuiltinNames) {
         syms.intern(name);
@@ -282,6 +290,7 @@ void ShapeArena::bootstrap(SymbolPool& syms) {
     pointer_shape     = register_static_shape(&lang_builtin_shape_pointer);
     field_entry_shape = register_static_shape(&lang_builtin_shape_field_entry);
     prototype_shape   = register_static_shape(&lang_builtin_shape_prototype);
+    proto_desc_shape  = register_static_shape(&lang_builtin_shape_proto_desc);
     handle_shape      = register_static_shape(&lang_builtin_shape_handle);
 }
 
