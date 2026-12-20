@@ -77,6 +77,7 @@ private:
         FieldEntry,
         Prototype,
         Handle,
+        ProtoDesc,
     };
 
     // Function-scoped lowering state (current_fn / rt_ctx_arg / out_is_break_arg
@@ -319,7 +320,7 @@ private:
     std::vector<ConstEntry> const_entries_;
     std::unordered_map<int32_t, uint32_t> const_id_by_value_id_;
     std::unordered_map<std::string, uint32_t> synth_sym_const_id_;
-    std::array<llvm::GlobalVariable*, 12> builtin_shape_gvs_{};
+    std::array<llvm::GlobalVariable*, 13> builtin_shape_gvs_{};
     std::unordered_map<std::string, llvm::GlobalVariable*> static_shape_gv_cache_;
     std::vector<llvm::GlobalVariable*> static_shapes_to_register_;
     std::unordered_set<std::string> static_sym_names_to_register_;

@@ -105,6 +105,8 @@ reverSilly::Lang::Runtime::Value lang_rt_deref(
 void lang_rt_write(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value dst_ptr_val, reverSilly::Lang::Runtime::Value val);
 
+reverSilly::Lang::Runtime::Value lang_rt_make_proto(
+    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value desc_val);
 reverSilly::Lang::Runtime::Value lang_rt_eval_proto(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value proto_val, uint8_t* out_is_break);
 reverSilly::Lang::Runtime::Value lang_rt_block(

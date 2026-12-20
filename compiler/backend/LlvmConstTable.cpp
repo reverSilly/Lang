@@ -146,8 +146,8 @@ struct BuiltinShapeDesc {
     uint8_t field_count;
     BuiltinFieldDesc fields[5];
 };
-// Indexed by static_cast<size_t>(HybridLowerer::BuiltinShapeKind): Unit=0..Handle=11.
-constexpr BuiltinShapeDesc kBuiltinShapeDescs[12] = {
+// Indexed by static_cast<size_t>(HybridLowerer::BuiltinShapeKind): Unit=0..ProtoDesc=12.
+constexpr BuiltinShapeDesc kBuiltinShapeDescs[13] = {
     {"lang_builtin_shape_unit",        0, 1, 0, {}},
     {"lang_builtin_shape_raw1",        1, 1, 0, {}},
     {"lang_builtin_shape_raw2",        2, 2, 0, {}},
@@ -164,6 +164,7 @@ constexpr BuiltinShapeDesc kBuiltinShapeDescs[12] = {
     {"lang_builtin_shape_field_entry", 40, 8, 3, {{"sym", 0, 7}, {"state", 8, 1}, {"ptr", 16, 8}}},
     {"lang_builtin_shape_prototype",   8, 8, 2, {{"__raw", 0, 4}, {"__proto_tag", 8, 0}}},
     {"lang_builtin_shape_handle",      8, 8, 2, {{"__raw", 0, 4}, {"__handle_tag", 8, 0}}},
+    {"lang_builtin_shape_proto_desc",  8, 8, 2, {{"__raw", 0, 4}, {"__proto_desc_tag", 8, 0}}},
 };
 } // namespace
 
@@ -208,7 +209,7 @@ llvm::Constant* HybridLowerer::emit_builtin_shape_addr_const(BuiltinShapeKind ki
 }
 
 std::optional<HybridLowerer::BuiltinShapeKind> HybridLowerer::match_builtin_shape(const Ast::AstShape& s) const {
-    for (size_t idx = 0; idx < 12; ++idx) {
+    for (size_t idx = 0; idx < 13; ++idx) {
         const BuiltinShapeDesc& desc = kBuiltinShapeDescs[idx];
         if (s.size != desc.size || s.align != desc.align || s.fields.size() != desc.field_count) continue;
         bool ok = true;
@@ -328,16 +329,16 @@ Ast::AstShape HybridLowerer::shape_of_ast_value(const Ast::AstValue& av) const {
                 return *analysis_.shape_layout(Analysis::SH_POINTER);
             },
             [&](const Ast::AstProtoVal&) -> Ast::AstShape {
-                return *analysis_.shape_layout(Analysis::SH_PROTOTYPE);
+                return *analysis_.shape_layout(Analysis::SH_PROTO_DESC);
             },
             [&](const Ast::IntrinsicVal&) -> Ast::AstShape {
-                return *analysis_.shape_layout(Analysis::SH_PROTOTYPE);
+                return *analysis_.shape_layout(Analysis::SH_PROTO_DESC);
             },
             [&](const Ast::FfiExternVal&) -> Ast::AstShape {
-                return *analysis_.shape_layout(Analysis::SH_PROTOTYPE);
+                return *analysis_.shape_layout(Analysis::SH_PROTO_DESC);
             },
             [&](const Ast::FfiBindPtrVal&) -> Ast::AstShape {
-                return *analysis_.shape_layout(Analysis::SH_PROTOTYPE);
+                return *analysis_.shape_layout(Analysis::SH_PROTO_DESC);
             },
             [&](const Ast::StructVal& v) -> Ast::AstShape {
                 Ast::AstShape sh;
@@ -444,24 +445,24 @@ uint32_t HybridLowerer::intern_const_value(const Ast::AstValue& av) {
             [&](const Ast::AstProtoVal& v) -> uint32_t {
                 llvm::Function* pfn = get_or_emit_ast_proto_fn(v.ast);
                 return register_const_entry(
-                    sid, 8, 8, false, nullptr, emit_builtin_shape_addr_const(BuiltinShapeKind::Prototype),
+                    sid, 8, 8, false, nullptr, emit_builtin_shape_addr_const(BuiltinShapeKind::ProtoDesc),
                     ConstProtoSpec{pfn});
             },
             [&](const Ast::IntrinsicVal& v) -> uint32_t {
-                llvm::Constant* proto_sh = emit_builtin_shape_addr_const(BuiltinShapeKind::Prototype);
+                llvm::Constant* desc_sh = emit_builtin_shape_addr_const(BuiltinShapeKind::ProtoDesc);
                 llvm::Function* ifn = get_or_emit_intrinsic_fn(v);
-                return register_const_entry(sid, 8, 8, false, nullptr, proto_sh, ConstProtoSpec{ifn});
+                return register_const_entry(sid, 8, 8, false, nullptr, desc_sh, ConstProtoSpec{ifn});
             },
             [&](const Ast::FfiExternVal& v) -> uint32_t {
                 return register_const_entry(
-                    sid, 8, 8, false, nullptr, emit_builtin_shape_addr_const(BuiltinShapeKind::Prototype),
+                    sid, 8, 8, false, nullptr, emit_builtin_shape_addr_const(BuiltinShapeKind::ProtoDesc),
                     ConstFfiExternSpec{
                         v.lib_name, v.symbol_name, v.cc,
                         emit_static_shape_addr(v.args), emit_static_shape_addr(v.ret)});
             },
             [&](const Ast::FfiBindPtrVal& v) -> uint32_t {
                 return register_const_entry(
-                    sid, 8, 8, false, nullptr, emit_builtin_shape_addr_const(BuiltinShapeKind::Prototype),
+                    sid, 8, 8, false, nullptr, emit_builtin_shape_addr_const(BuiltinShapeKind::ProtoDesc),
                     ConstFfiBindPtrSpec{
                         v.fn_slot, v.cc,
                         emit_static_shape_addr(v.args), emit_static_shape_addr(v.ret)});

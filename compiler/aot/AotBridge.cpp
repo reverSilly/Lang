@@ -336,6 +336,12 @@ void lang_rt_write(LangRtCtx* ctx, Value dst_ptr_val, Value val) {
     aot_try([&] { ctx->rt.write(dst, val); return 0; });
 }
 
+Value lang_rt_make_proto(LangRtCtx* ctx, Value desc_val) {
+    const uint64_t proto_addr = unbox<uint64_t>(
+        ctx, desc_val, ctx->rt.shapes.proto_desc_shape, "#proto: argument must be a ProtoDesc");
+    return ctx->rt.make_proto(proto_addr);
+}
+
 Value lang_rt_eval_proto(LangRtCtx* ctx, Value proto_val, uint8_t* out_is_break) {
     const uint64_t proto_addr = unbox<uint64_t>(ctx, proto_val, ctx->rt.shapes.prototype_shape, "#evaluate: argument must be a Prototype");
     return aot_try([&] {

@@ -354,7 +354,8 @@ llvm::Value* HybridLowerer::emit_builtin_shape_addr(int32_t shape_id) {
         case Analysis::SH_RAW8:      return emit_builtin_shape_addr_const(BuiltinShapeKind::Raw8);
         case Analysis::SH_SYMBOL:    return emit_builtin_shape_addr_const(BuiltinShapeKind::Symbol);
         case Analysis::SH_POINTER:   return emit_builtin_shape_addr_const(BuiltinShapeKind::Pointer);
-        case Analysis::SH_PROTOTYPE: return emit_builtin_shape_addr_const(BuiltinShapeKind::Prototype);
+        case Analysis::SH_PROTOTYPE:  return emit_builtin_shape_addr_const(BuiltinShapeKind::Prototype);
+        case Analysis::SH_PROTO_DESC: return emit_builtin_shape_addr_const(BuiltinShapeKind::ProtoDesc);
         case Analysis::SH_HANDLE:    return emit_builtin_shape_addr_const(BuiltinShapeKind::Handle);
         default:                     return nullptr;
     }
@@ -1078,7 +1079,10 @@ std::optional<LoweredVal> HybridLowerer::lower_dynamic_builtin(const Ast::Builti
         case K::Break:
             break;
         case K::Proto:
-            throw std::runtime_error("LlvmBackend: #proto lowering is not yet implemented");
+            ++fn_ctx_.scratch_ops_counter;
+            return DynVal{builder_.CreateCall(
+                rt_fn("lang_rt_make_proto", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
+                {rt_ctx_arg(), materialize_dyn(args[0])})};
     }
     throw std::runtime_error("LlvmBackend: unhandled BuiltinKind");
 }
