@@ -333,10 +333,6 @@ NativeFn FfiDispatchCache::materialize_extern(RuntimeContext& rt, const FfiBindi
     return bind_fn_ptr(rt, fn_ptr, binding.args_shape_addr, binding.ret_shape_addr, binding.cc);
 }
 
-Value FfiDispatchCache::call_extern(RuntimeContext& rt, const FfiBinding& binding) {
-    return materialize_extern(rt, binding)(rt).value;
-}
-
 NativeFn FfiDispatchCache::bind_fn_ptr(
     RuntimeContext& rt,
     void* fn_ptr,

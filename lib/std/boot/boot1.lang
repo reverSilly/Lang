@@ -42,17 +42,22 @@
     #bind(s_bind, #allocate_val(#evaluate($#field(.c_ast, builtin)), $.F)) ;
     #drop(.kind) ; #drop(.0) ; #drop(.1) ;
 
-    #bind(kind, #allocate_val(evaluate, $.F)) ;
+    #bind(kind, #allocate_val(proto, $.F)) ;
     #bind(0, #allocate_val($.n_raw_h, $.F)) ;
-    #bind(s_eval, #allocate_val(#evaluate($#field(.c_ast, builtin)), $.F)) ;
+    #bind(n_raw_p, #allocate_val(#evaluate($#field(.c_ast, builtin)), $.F)) ;
     #drop(.kind) ; #drop(.0) ;
+
+    #bind(kind, #allocate_val(evaluate, $.F)) ;
+    #bind(0, #allocate_val($.n_raw_p, $.F)) ;
+    #bind(s_eval, #allocate_val(#evaluate($#field(.c_ast, builtin)), $.F)) ;
+    #drop(.kind) ; #drop(.0) ; #drop(.n_raw_p) ;
 
     #bind(0, #allocate_val($.s_bind, $.F)) ;
     #bind(1, #allocate_val($.s_eval, $.F)) ;
     #bind(ast, #allocate_val(#evaluate($#field(.c_ast, seq)), $.F)) ;
     #drop(.0) ; #drop(.1) ;
 
-    #bind(res_p, #allocate_val(#evaluate($#field(.c_ast, to_proto)), $.F)) ;
+    #bind(res_p, #allocate_val(#proto(#evaluate($#field(.c_ast, proto_desc))), $.F)) ;
     #drop(.ast) ; #drop(.w_caps) ; #drop(.n_caps_v) ; #drop(.n_raw_h) ;
     #drop(.t_alloc) ; #drop(.s_bind) ; #drop(.s_eval) ;
     $.res_p
@@ -61,7 +66,7 @@
 ! ---------------------------------------------------------------------------- !
 ! Rule 2b: Postfix = Atom (_ "." _ Word)* -> left-fold #field(acc, child_i)    !
 ! ---------------------------------------------------------------------------- !
-#bind(raw_h, #allocate_val(^(
+#bind(raw_h, #allocate_val(`(
     #bind(F, #allocate_val($#field(#field(.caps, constants), false), $#field(#field(.caps, constants), false))) ;
     #bind(T, #allocate_val($#field(#field(.caps, constants), true), $.F)) ;
     #bind(Z, #allocate_val($#field(#field(.caps, constants), u64_zero), $.F)) ;
@@ -92,7 +97,7 @@
     #bind(loop_p, #allocate_val(^(
         #bind(a, #allocate_val($.index, $.F)) ;
         #bind(b, #allocate_val($.cnt, $.F)) ;
-        #bind(cond, #allocate_val(#evaluate($.lt_u64), $.F)) ;
+        #bind(cond, #allocate_val(#evaluate(#proto($.lt_u64)), $.F)) ;
         #drop(.a) ; #drop(.b) ;
         #branch($.cond, ^(
             #drop(.cond) ;
@@ -105,7 +110,7 @@
 
             #bind(a, #allocate_val($.index, $.F)) ;
             #bind(b, #allocate_val($.ONE, $.F)) ;
-            #write(.index, #evaluate($.add_u64)) ;
+            #write(.index, #evaluate(#proto($.add_u64))) ;
             #drop(.a) ; #drop(.b) ;
             #evaluate($.loop_p)
         ), ^(
@@ -129,7 +134,7 @@
 ! ---------------------------------------------------------------------------- !
 ! Rule 4: BindInfix = Prefix _ ":=" _ Infix -> #bind(lhs, #allocate_val(rhs,F))!
 ! ---------------------------------------------------------------------------- !
-#bind(raw_h, #allocate_val(^(
+#bind(raw_h, #allocate_val(`(
     #bind(F, #allocate_val($#field(#field(.caps, constants), false), $#field(#field(.caps, constants), false))) ;
     #bind(Z, #allocate_val($#field(#field(.caps, constants), u64_zero), $.F)) ;
     #bind(ONE, #allocate_val($#field(#field(.caps, constants), u64_one), $.F)) ;
@@ -197,7 +202,7 @@
 ! Load, parse, and evaluate Stage 2: lib/std/layer1.lang                       !
 ! ---------------------------------------------------------------------------- !
 #bind(sym, #allocate_val(lib/std/boot/core_syntax\.lang, $.F)) ;
-#bind(path, #allocate_val(#evaluate($#field(.c_sym, to_bytes)), $.F)) ;
+#bind(path, #allocate_val(#evaluate(#proto($#field(.c_sym, to_bytes))), $.F)) ;
 #drop(.sym) ;
 
 #bind(src, #allocate_val(#evaluate($#field(.c_io, read_file)), $.F)) ;
@@ -205,7 +210,7 @@
 
 #bind(ast, #allocate_val(#evaluate($#field(.c_syn, parse)), $.F)) ;
 #drop(.src) ;
-#bind(layer1_proto, #allocate_val(#evaluate($#field(.c_ast, to_proto)), $.F)) ;
+#bind(layer1_proto, #allocate_val(#proto(#evaluate($#field(.c_ast, proto_desc))), $.F)) ;
 #drop(.ast) ;
 
 #evaluate($.layer1_proto)

@@ -143,7 +143,7 @@ endif()
 add_library(lang_rt_core STATIC
     utility/VirtualStack.cpp
     runtime/PureOps.cpp runtime/FieldMap.cpp runtime/Shape.cpp
-    runtime/FrameStack.cpp runtime/Prototype.cpp runtime/FfiDispatch.cpp
+    runtime/FrameStack.cpp runtime/Prototype.cpp runtime/ProtoDesc.cpp runtime/FfiDispatch.cpp
     runtime/Runtime.cpp runtime/CliArgs.cpp runtime/AstValueBridge.cpp
 )
 target_include_directories(lang_rt_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

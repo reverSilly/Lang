@@ -59,6 +59,7 @@ public:
     uint64_t pointer_shape = 0;     // 24B/8
     uint64_t field_entry_shape = 0; // { sym: Symbol @0, state: 1B @8, ptr: Pointer @16 } (40B/8)
     uint64_t prototype_shape = 0;   // 8B/8
+    uint64_t proto_desc_shape = 0;  // 8B/8
     uint64_t handle_shape = 0;      // 8B/8
 
     struct FieldSpec {
@@ -95,7 +96,7 @@ public:
 
 extern "C" {
 
-// 12 static builtin ShapeLayout objects owned by liblang_runtime (ADR-0003 Decision 2).
+// 13 static builtin ShapeLayout objects owned by liblang_runtime (ADR-0003 / RFC-007).
 // LLVM modules declare these as `available_externally constant` and resolve to these symbols at link time.
 extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_unit;
 extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_raw1;
@@ -108,6 +109,7 @@ extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_symbol;
 extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_pointer;
 extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_field_entry;
 extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_prototype;
+extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_proto_desc;
 extern const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_handle;
 
 } // extern "C"

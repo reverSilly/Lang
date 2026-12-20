@@ -12,14 +12,14 @@
 path := "lib/std/libc.lang" ;
 src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
 ast  := #evaluate($.c_syn.parse) ; #drop(.src) ;
-libc_p := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+libc_p := #proto(#evaluate($.c_ast.proto_desc)) ; #drop(.ast) ;
 libc := #block($.libc_p, $.F, __parent, #this, $.F) ;
 
 ! 2. Compile-time script test: tests/test_ast_build.lang !
 path := "tests/test_ast_build.lang" ;
 src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
 ast  := #evaluate($.c_syn.parse) ; #drop(.src) ;
-ast_build_p := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+ast_build_p := #proto(#evaluate($.c_ast.proto_desc)) ; #drop(.ast) ;
 res_ast_build := #block($.ast_build_p, $.F, __parent, #this, $.F) ;
 
 ! 3. Isolated target FFI test: lift `libc` + cast intrinsics into `tests/test_ffi.lang` !
@@ -41,11 +41,13 @@ lift_val := ^(
     #break(#deref(#block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind, $.F, \0, $.w, $.F, \1, $.a, $.F)))
 ) ;
 
-a_bind_libc := #block($.lift_val, $.F, __parent, #this, $.F, name, libc,      $.F, val, $.libc,      $.F) ;
+a_bind_libc_desc := #block($.lift_val, $.F, __parent, #this, $.F, name, libc_desc, $.F, val, $.libc,      $.F) ;
+src := "libc := { shapes := $#deref(#field(#this, __parent)).libc_desc.shapes ; malloc := #proto($#deref(#field(#this, __parent)).libc_desc.malloc) ; calloc := #proto($#deref(#field(#this, __parent)).libc_desc.calloc) ; realloc := #proto($#deref(#field(#this, __parent)).libc_desc.realloc) ; free := #proto($#deref(#field(#this, __parent)).libc_desc.free) ; memcpy := #proto($#deref(#field(#this, __parent)).libc_desc.memcpy) ; memmove := #proto($#deref(#field(#this, __parent)).libc_desc.memmove) ; memset := #proto($#deref(#field(#this, __parent)).libc_desc.memset) ; memcmp := #proto($#deref(#field(#this, __parent)).libc_desc.memcmp) ; strlen := #proto($#deref(#field(#this, __parent)).libc_desc.strlen) ; strcmp := #proto($#deref(#field(#this, __parent)).libc_desc.strcmp) ; strncmp := #proto($#deref(#field(#this, __parent)).libc_desc.strncmp) ; fopen := #proto($#deref(#field(#this, __parent)).libc_desc.fopen) ; fread := #proto($#deref(#field(#this, __parent)).libc_desc.fread) ; fwrite := #proto($#deref(#field(#this, __parent)).libc_desc.fwrite) ; fflush := #proto($#deref(#field(#this, __parent)).libc_desc.fflush) ; fclose := #proto($#deref(#field(#this, __parent)).libc_desc.fclose) ; puts := #proto($#deref(#field(#this, __parent)).libc_desc.puts) ; putchar := #proto($#deref(#field(#this, __parent)).libc_desc.putchar) ; remove := #proto($#deref(#field(#this, __parent)).libc_desc.remove) ; abs := #proto($#deref(#field(#this, __parent)).libc_desc.abs) ; div := #proto($#deref(#field(#this, __parent)).libc_desc.div) ; strtod := #proto($#deref(#field(#this, __parent)).libc_desc.strtod) ; strtoll := #proto($#deref(#field(#this, __parent)).libc_desc.strtoll) ; exit := #proto($#deref(#field(#this, __parent)).libc_desc.exit) } ; #drop(.libc_desc)" ;
+a_init_libc := #evaluate($.c_syn.parse) ; #drop(.src) ;
 a_bind_t84  := #block($.lift_val, $.F, __parent, #this, $.F, name, trunc_8_4, $.F, val, $.trunc_8_4, $.F) ;
 a_bind_s48  := #block($.lift_val, $.F, __parent, #this, $.F, name, sext_4_8,  $.F, val, $.sext_4_8,  $.F) ;
 
-ast := #block($.ev, $.F, f, $.c_ast.seq, $.F, arena, $.arena, $.F, \0, $.a_bind_libc, $.F, \1, $.a_bind_t84, $.F, \2, $.a_bind_s48, $.F, \3, $.ffi_body_ast, $.F) ;
+ast := #block($.ev, $.F, f, $.c_ast.seq, $.F, arena, $.arena, $.F, \0, $.a_bind_libc_desc, $.F, \1, $.a_init_libc, $.F, \2, $.a_bind_t84, $.F, \3, $.a_bind_s48, $.F, \4, $.ffi_body_ast, $.F) ;
 res_ffi := #evaluate($.caps.backends.interpreter.run) ; #drop(.ast) ;
 
 all_tests_passed

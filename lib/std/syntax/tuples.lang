@@ -17,7 +17,7 @@
 ! ============================================================================ !
 
 ! --- 1. Compile-time helper: u64 -> ASCII decimal RawBytes ("0", "1", ...) --- !
-u64_to_dec := ^(
+u64_to_dec := `(
     $#block(^(
         caps := $#deref(#field(#this, __parent)).caps ;
         env  := $#deref(#field(#this, __parent)).env ;
@@ -32,11 +32,11 @@ u64_to_dec := ^(
             n := #allocate_val($.n_in, $.T) ;
             out := #allocate_val("", $.T) ;
             (
-                q := #block(^( a := $#deref(#field(#this, __parent)).n ; b := $#deref(#field(#this, __parent)).ten ; #break(#evaluate($#deref(#field(#this, __parent)).env.div_u64)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-                r := #block(^( a := $#deref(#field(#this, __parent)).n ; b := $#deref(#field(#this, __parent)).ten ; #break(#evaluate($#deref(#field(#this, __parent)).env.rem_u64)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-                ch8 := #block(^( a := $#deref(#field(#this, __parent)).zch ; b := $#deref(#field(#this, __parent)).r ; #break(#evaluate($#deref(#field(#this, __parent)).iops.add_i64)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-                ch1 := #block(^( x := $#deref(#field(#this, __parent)).ch8 ; #break(#evaluate($#deref(#field(#this, __parent)).env.trunc_8_1)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-                next_out := #block(^( lhs := $#deref(#field(#this, __parent)).ch1 ; rhs := $#deref(#field(#this, __parent)).out ; #break(#evaluate($#deref(#field(#this, __parent)).caps.intrinsics.bytes_concat)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+                q := #block(^( a := $#deref(#field(#this, __parent)).n ; b := $#deref(#field(#this, __parent)).ten ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.div_u64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+                r := #block(^( a := $#deref(#field(#this, __parent)).n ; b := $#deref(#field(#this, __parent)).ten ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.rem_u64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+                ch8 := #block(^( a := $#deref(#field(#this, __parent)).zch ; b := $#deref(#field(#this, __parent)).r ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.add_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+                ch1 := #block(^( x := $#deref(#field(#this, __parent)).ch8 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.trunc_8_1))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+                next_out := #block(^( lhs := $#deref(#field(#this, __parent)).ch1 ; rhs := $#deref(#field(#this, __parent)).out ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).caps.intrinsics.bytes_concat))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
                 #drop(.out) ;
                 #bind(out, #allocate_val($.next_out, $.T)) ;
                 .n = $.q ;
@@ -65,7 +65,7 @@ tuple_env := {
 #drop(.h_env) ; h_env := $.tuple_env ;
 
 ! --- 2. TupleExpr CST handler --- !
-raw_h := ^(
+raw_h := `(
     T   := $.caps.constants.\true ;
     F   := $.caps.constants.\false ;
     Z   := $.caps.constants.u64_zero ;
@@ -88,14 +88,14 @@ raw_h := ^(
         i         := #allocate_val($.Z, $.T) ;
         (
             dec_n := $.i ;
-            idx_b := #evaluate($.env.to_dec) ;
+            idx_b := #evaluate(#proto($.env.to_dec)) ;
             #drop(.dec_n) ;
 
-            fld_sym := #block(^( bytes := $#deref(#field(#this, __parent)).idx_b ; #break(#evaluate($#deref(#field(#this, __parent)).caps.symbols.intern_bytes)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-            tmp_p1  := #block(^( lhs := "__tp_" ; rhs := $#deref(#field(#this, __parent)).idx_b ; #break(#evaluate($#deref(#field(#this, __parent)).caps.intrinsics.bytes_concat)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-            tmp_p2  := #block(^( lhs := $#deref(#field(#this, __parent)).tmp_p1 ; rhs := "_" ; #break(#evaluate($#deref(#field(#this, __parent)).caps.intrinsics.bytes_concat)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-            tmp_bs  := #block(^( lhs := $#deref(#field(#this, __parent)).tmp_p2 ; rhs := $#deref(#field(#this, __parent)).bs ; #break(#evaluate($#deref(#field(#this, __parent)).caps.intrinsics.bytes_concat)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-            tmp_sym := #block(^( bytes := $#deref(#field(#this, __parent)).tmp_bs ; #break(#evaluate($#deref(#field(#this, __parent)).caps.symbols.intern_bytes)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+            fld_sym := #block(^( bytes := $#deref(#field(#this, __parent)).idx_b ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).caps.symbols.intern_bytes))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+            tmp_p1  := #block(^( lhs := "__tp_" ; rhs := $#deref(#field(#this, __parent)).idx_b ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).caps.intrinsics.bytes_concat))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+            tmp_p2  := #block(^( lhs := $#deref(#field(#this, __parent)).tmp_p1 ; rhs := "_" ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).caps.intrinsics.bytes_concat))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+            tmp_bs  := #block(^( lhs := $#deref(#field(#this, __parent)).tmp_p2 ; rhs := $#deref(#field(#this, __parent)).bs ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).caps.intrinsics.bytes_concat))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+            tmp_sym := #block(^( bytes := $#deref(#field(#this, __parent)).tmp_bs ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).caps.symbols.intern_bytes))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 
             e_i   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).i ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
             w_fld := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := $#deref(#field(#this, __parent)).fld_sym ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.word)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
@@ -103,7 +103,7 @@ raw_h := ^(
 
             ! Outer stmt: smart-bind __tp_<i>_<bs> := e_i via Prototype-first smart_bind !
             sb_w_key := $.w_tmp ; sb_rhs := $.e_i ;
-            s_out := #evaluate($.env.smart_bind) ;
+            s_out := #evaluate(#proto($.env.smart_bind)) ;
             #drop(.sb_w_key) ; #drop(.sb_rhs) ;
 
             ! Inner stmt: #bind(<i>, #allocate_val(#deref(#field(__parent, __tp_<i>_<bs>)), false)) ; #drop(#field(__parent, __tp_<i>_<bs>)) !
@@ -123,7 +123,7 @@ raw_h := ^(
                 .has_acc   = true
             ) ;
 
-            .i = $#block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate($#deref(#field(#this, __parent)).env.iops.add_i64)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+            .i = $#block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.add_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
             #drop(.idx_b) ; #drop(.fld_sym) ; #drop(.tmp_p1) ; #drop(.tmp_p2) ; #drop(.tmp_bs) ; #drop(.tmp_sym) ;
             #drop(.e_i) ; #drop(.w_fld) ; #drop(.w_tmp) ; #drop(.s_out) ;
             #drop(.p_pt) ; #drop(.d_pt) ; #drop(.al_f) ; #drop(.b_f) ; #drop(.dr_pt) ; #drop(.s_in)
@@ -132,7 +132,8 @@ raw_h := ^(
         d_par := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := drop ; \0 := $#deref(#field(#this, __parent)).a_parf ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
         in_cl := #block(^( arena := $#deref(#field(#this, __parent)).arena ; \0 := $#deref(#field(#this, __parent)).inner_acc ; \1 := $#deref(#field(#this, __parent)).d_par ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.seq)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
         v_in  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; ast := $#deref(#field(#this, __parent)).in_cl ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.proto)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-        blk_t := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).v_in ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_par ; \3 := $#deref(#field(#this, __parent)).a_this ; \4 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+        pr_in := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := proto ; \0 := $#deref(#field(#this, __parent)).v_in ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+        blk_t := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).pr_in ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_par ; \3 := $#deref(#field(#this, __parent)).a_this ; \4 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
         \0 := $.outer_acc ; \1 := $.blk_t ;
         #evaluate($.caps.ast.seq)
     )

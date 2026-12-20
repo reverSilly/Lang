@@ -102,10 +102,13 @@ static void test_cli_args_and_slots() {
 static void test_aot_proto_block_break_and_exit_code() {
     LangRtCtx* ctx = lang_rt_ctx_create_with_stacks(0, nullptr, 0, 0);
 
-    // 1. Register AOT proto that closes a struct `{ __raw: 42, __i64_tag: {} }` -> exit code 42
-    uint64_t p_struct_addr = lang_rt_register_aot_proto(ctx, "make_i64_42", &sample_struct_block_proto);
-    uint8_t* p_ps = lang_rt_scratch_push(ctx, &p_struct_addr, 8, 8);
-    Value p_struct{reinterpret_cast<uint64_t>(&lang_builtin_shape_prototype), p_ps};
+    // 1. Register AOT ProtoDesc and instantiate via #proto (idempotent caching) -> exit code 42
+    uint64_t d_struct_addr = lang_rt_register_aot_proto_desc(ctx, "make_i64_42", &sample_struct_block_proto);
+    uint8_t* d_ps = lang_rt_scratch_push(ctx, &d_struct_addr, 8, 8);
+    Value d_struct{reinterpret_cast<uint64_t>(&lang_builtin_shape_proto_desc), d_ps};
+    Value p_struct = lang_rt_make_proto(ctx, d_struct);
+    assert(p_struct.shape_addr == reinterpret_cast<uint64_t>(&lang_builtin_shape_prototype));
+    assert(read_u64(ctx, p_struct) == lang_rt_proto_from_desc_addr(ctx, d_struct_addr));
 
     uint8_t* dst1 = lang_rt_frame_stack_mark(ctx);
     Value blk_placed = lang_rt_block(ctx, p_struct, 0, nullptr, nullptr, nullptr, dst1);
@@ -113,12 +116,13 @@ static void test_aot_proto_block_break_and_exit_code() {
     Value closed_val = lang_rt_deref(ctx, blk_ptr);
     assert(lang_rt_extract_exit_code(ctx, closed_val) == 42);
 
-    // 2. Register AOT proto that reads parent frame slot and returns is_break = 1
+    // 2. Register AOT ProtoDesc that reads parent frame slot and returns is_break = 1
     Value p77 = lang_rt_alloc_val(ctx, push_raw8(ctx, 77), 0);
     Value ok = lang_rt_bind(ctx, push_sym(ctx, "outer_v", 7), p77);
     assert(read_u8(ctx, ok) == 1);
 
-    uint64_t p_brk_addr = lang_rt_register_aot_proto(ctx, "break_parent_val", &sample_break_proto);
+    uint64_t d_brk_addr = lang_rt_register_aot_proto_desc(ctx, "break_parent_val", &sample_break_proto);
+    uint64_t p_brk_addr = lang_rt_proto_from_desc_addr(ctx, d_brk_addr);
     uint8_t* p_pb = lang_rt_scratch_push(ctx, &p_brk_addr, 8, 8);
     Value p_brk{reinterpret_cast<uint64_t>(&lang_builtin_shape_prototype), p_pb};
 
@@ -159,18 +163,19 @@ static void test_aot_ffi_extern_load_time_materialization() {
     lang_rt_register_static_shape(ctx, &kAbsArgs);
     const uint64_t abs_args_addr = reinterpret_cast<uint64_t>(&kAbsArgs);
     const uint64_t raw4_addr = reinterpret_cast<uint64_t>(&lang_builtin_shape_raw4);
-    const uint64_t proto_sh_addr = reinterpret_cast<uint64_t>(&lang_builtin_shape_prototype);
+    const uint64_t desc_sh_addr = reinterpret_cast<uint64_t>(&lang_builtin_shape_proto_desc);
 
-    uint64_t proto_addr = lang_rt_make_ffi_extern(ctx, "", 0, "abs", 3, abs_args_addr, raw4_addr, "c", 1);
+    uint64_t desc_addr = lang_rt_make_ffi_extern_desc(ctx, "", 0, "abs", 3, abs_args_addr, raw4_addr, "c", 1);
     int32_t neg42 = -42;
     uint8_t* neg42_p = lang_rt_scratch_push(ctx, &neg42, 4, 4);
     Value slot_0 = lang_rt_alloc_val(ctx, Value{raw4_addr, neg42_p}, 0);
     Value ok_bind = lang_rt_bind(ctx, push_sym(ctx, "0", 1), slot_0);
     assert(read_u8(ctx, ok_bind) == 1);
 
-    uint8_t* proto_p = lang_rt_scratch_push(ctx, &proto_addr, 8, 8);
+    uint8_t* desc_p = lang_rt_scratch_push(ctx, &desc_addr, 8, 8);
+    Value proto_v = lang_rt_make_proto(ctx, Value{desc_sh_addr, desc_p});
     uint8_t is_break = 1;
-    Value out = lang_rt_eval_proto(ctx, Value{proto_sh_addr, proto_p}, &is_break);
+    Value out = lang_rt_eval_proto(ctx, proto_v, &is_break);
     assert(is_break == 0);
     assert(out.shape_addr == raw4_addr);
     int32_t got = 0;

@@ -1,4 +1,5 @@
 #include "Evaluator.h"
+#include "../utility/Overloaded.h"
 #include "../runtime/AstValueBridge.h"
 #include "../runtime/Profiler.h"
 #include "../runtime/PureOps.h"
@@ -21,10 +22,6 @@ Runtime::Value Evaluator::run_entry_sync(CoroEntry&& entry) {
         std::rethrow_exception(entry.handle.promise().exception);
     }
     return std::move(entry.handle.promise().result);
-}
-
-void Evaluator::preload_ffi_externs(const Ast::ExprPtr& expr) {
-    Runtime::preload_ffi_externs(rt, expr, preloaded_ffi_protos_);
 }
 
 Runtime::Value Evaluator::run(const Ast::ExprPtr& expr) {
@@ -101,7 +98,7 @@ CoroEntry Evaluator::run_child_coro(Runtime::Coroutine* self, uint64_t proto_add
         co_return std::move(final_val);
     }
     if (uncaught) {
-        child_exception_ = uncaught;
+        rt.pending_coro_exception = uncaught;
     } else {
         caller->set_in_value(final_val.shape_addr, rt.bytes(final_val));
     }
@@ -132,8 +129,8 @@ std::coroutine_handle<> Evaluator::ResumeAwaiter::await_suspend(std::coroutine_h
 
 Runtime::Value Evaluator::ResumeAwaiter::await_resume() {
     ev.rt.flush_pending_reclaim();
-    if (ev.child_exception_) {
-        std::exception_ptr ex = std::exchange(ev.child_exception_, nullptr);
+    if (ev.rt.pending_coro_exception) {
+        std::exception_ptr ex = std::exchange(ev.rt.pending_coro_exception, nullptr);
         std::rethrow_exception(ex);
     }
     return ev.rt.make_unit();
@@ -156,8 +153,7 @@ EvalTask Evaluator::eval_expr(const Ast::ExprPtr& expr) {
         throw std::runtime_error("Evaluator::eval_expr: null AST expression");
     }
     if (const auto* v = std::get_if<Ast::ValueExpr>(&expr->node)) {
-        const auto* ffi_map = preloaded_ffi_protos_.empty() ? nullptr : &preloaded_ffi_protos_;
-        co_return EvalOutcome{Runtime::intern_ast_value(rt, v->value, ffi_map), false};
+        co_return EvalOutcome{Runtime::intern_ast_value(rt, v->value), false};
     }
     if (const auto* s = std::get_if<Ast::SequenceExpr>(&expr->node)) {
         if (s->items.empty()) {
@@ -380,6 +376,37 @@ EvalTask Evaluator::eval_builtin(const Ast::BuiltinExpr& b) {
             lang_bc_make_shape_ptr(args[0].shape_addr, rt.shapes.shape_meta, &out);
             rt.reset(m);
             co_return EvalOutcome{rt.make_pointer(out), false};
+        }
+        case K::Proto: {
+            expect_shape(args[0], rt.shapes.proto_desc_shape, "#proto: argument must be a ProtoDesc");
+            const uint64_t desc_addr = rt.as<uint64_t>(args[0]);
+            rt.reset(m);
+            if (auto cached = rt.proto_descs.cached_proto(desc_addr)) {
+                co_return EvalOutcome{rt.make_proto(*cached), false};
+            }
+            const Runtime::ProtoDescObject* desc = rt.proto_descs.get(desc_addr);
+            if (!desc) {
+                throw std::runtime_error("#proto: invalid ProtoDesc handle");
+            }
+            const uint64_t proto_addr = std::visit(Utility::Overloaded{
+                [&](const Runtime::AstProtoDesc& ap) -> uint64_t {
+                    return rt.prototypes.create_ast(ap.ast);
+                },
+                [&](const Runtime::IntrinsicDesc& id) -> uint64_t {
+                    return rt.prototypes.create_intrinsic(id.spec);
+                },
+                [&](const Runtime::FfiExternDesc& fe) -> uint64_t {
+                    return rt.prototypes.create_native(fe.binding.symbol_name, rt.ffi_cache.materialize_extern(rt, fe.binding));
+                },
+                [&](const Runtime::FfiBindPtrDesc& fb) -> uint64_t {
+                    return rt.prototypes.create_ffi_bind_ptr(fb.spec);
+                },
+                [&](const Runtime::AotFnDesc&) -> uint64_t {
+                    throw std::runtime_error("#proto: AotFnDesc cannot be instantiated in interpreter");
+                },
+            }, desc->payload);
+            rt.proto_descs.cache_proto(desc_addr, proto_addr);
+            co_return EvalOutcome{rt.make_proto(proto_addr), false};
         }
 
         case K::Branch: {

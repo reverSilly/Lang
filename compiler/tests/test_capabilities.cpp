@@ -40,7 +40,7 @@ static void test_io_read_write_and_symbols_intern() {
         #evaluate(#deref(#field(#field(#field(#this, capabilities), io), write_file))) ;
         #drop(#field(#this, bytes)) ;
         #bind(bytes, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), io), read_file))), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#field(#field(#this, capabilities), symbols), intern_bytes)))
+        #evaluate(#proto(#deref(#field(#field(#field(#this, capabilities), symbols), intern_bytes))))
     )"));
 
     std::remove(tmp_path.c_str());
@@ -68,17 +68,17 @@ static void test_intrinsics_bytes_u8_and_eq_shape() {
         #bind(bytes, #allocate_val(#deref(#field(#this, raw_str)), #deref(#field(#this, F)))) ;
         #bind(start, #allocate_val(#deref(#field(#this, v1)), #deref(#field(#this, F)))) ;
         #bind(len, #allocate_val(#deref(#field(#this, v2)), #deref(#field(#this, F)))) ;
-        #bind(sliced, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), intrinsics), bytes_slice))), #deref(#field(#this, F)))) ;
+        #bind(sliced, #allocate_val(#evaluate(#proto(#deref(#field(#field(#field(#this, capabilities), intrinsics), bytes_slice)))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, bytes)) ;
         #bind(bytes, #allocate_val(#deref(#field(#this, sliced)), #deref(#field(#this, F)))) ;
         #bind(index, #allocate_val(#deref(#field(#this, v1)), #deref(#field(#this, F)))) ;
-        #bind(b, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), intrinsics), bytes_at))), #deref(#field(#this, F)))) ;
+        #bind(b, #allocate_val(#evaluate(#proto(#deref(#field(#field(#field(#this, capabilities), intrinsics), bytes_at)))), #deref(#field(#this, F)))) ;
         #bind(signed, #allocate_val(#deref(#field(#this, F)), #deref(#field(#this, F)))) ;
         #bind(from, #allocate_val(#deref(#field(#deref(#field(#field(#field(#this, capabilities), constants), raw1_shape)), size)), #deref(#field(#this, F)))) ;
         #bind(to, #allocate_val(#deref(#field(#deref(#field(#field(#field(#this, capabilities), constants), raw8_shape)), size)), #deref(#field(#this, F)))) ;
         #bind(src, #allocate_val(b, #deref(#field(#this, F)))) ;
         #bind(zext_1_8, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), intrinsics), ext_int))), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#this, zext_1_8)))
+        #evaluate(#proto(#deref(#field(#this, zext_1_8))))
     )"));
     assert(ch_i64.shape_addr == rt.shapes.raw8_shape);
     assert(rt.as<int64_t>(ch_i64) == 50); // ASCII '2'
@@ -95,7 +95,7 @@ static void test_intrinsics_bytes_u8_and_eq_shape() {
         #bind(a, #allocate_val(#deref(#field(#field(#this, s1), addr)), #deref(#field(#this, F)))) ;
         #drop(#field(#this, b)) ;
         #bind(b, #allocate_val(#deref(#field(#field(#this, s2), addr)), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#this, p_eq8)))
+        #evaluate(#proto(#deref(#field(#this, p_eq8))))
     )"));
     assert(eq_true.shape_addr == rt.shapes.raw1_shape);
     assert(rt.as<uint8_t>(eq_true) == 1);
@@ -104,7 +104,7 @@ static void test_intrinsics_bytes_u8_and_eq_shape() {
         #drop(#field(#this, b)) ;
         #bind(s3, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), raw1_shape)), #deref(#field(#this, F)))) ;
         #bind(b, #allocate_val(#deref(#field(#field(#this, s3), addr)), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#this, p_eq8)))
+        #evaluate(#proto(#deref(#field(#this, p_eq8))))
     )"));
     assert(eq_false.shape_addr == rt.shapes.raw1_shape);
     assert(rt.as<uint8_t>(eq_false) == 0);
@@ -203,7 +203,7 @@ static void test_syntax_cst_view_bytes_and_child_view_sym() {
 
         #bind(src, #allocate_val(#deref(#field(#this, sample_src)), #deref(#field(#this, F)))) ;
         #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
-        #bind(p, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), to_proto))), #deref(#field(#this, F)))) ;
+        #bind(p, #allocate_val(#proto(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), proto_desc)))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, ast)) ;
         #evaluate(#deref(#field(#this, p)))
     )"));
@@ -223,7 +223,7 @@ static void test_syntax_cst_view_bytes_and_child_view_sym() {
         #drop(#field(#this, name)) ; #drop(#field(#this, expr)) ; #drop(#field(#this, hidden)) ; #drop(#field(#this, handler)) ;
 
         #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
-        #bind(p2, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), to_proto))), #deref(#field(#this, F)))) ;
+        #bind(p2, #allocate_val(#proto(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), proto_desc)))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, ast)) ;
         #evaluate(#deref(#field(#field(#field(#this, capabilities), ast), destroy_arena))) ;
         #evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), destroy_frontend))) ;
@@ -289,13 +289,14 @@ static void test_prototype_factory_intrinsics() {
         #bind(lhs, #allocate_val(i32_neg10, #deref(#field(#this, F)))) ;
         #bind(rhs, #allocate_val(i32_3, #deref(#field(#this, F)))) ;
         #bind(p_sdiv, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), intrinsics), div_int))), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#this, p_sdiv)))
+        #evaluate(#proto(#deref(#field(#this, p_sdiv))))
     )"));
     assert(sdiv_res.shape_addr == rt.shapes.raw4_shape);
     assert(rt.as<int32_t>(sdiv_res) == -3);
     {
         Value pv = rt.deref(rf->field(rt.symbols.intern("p_sdiv")));
-        const auto* ip = std::get_if<IntrinsicProto>(&rt.prototypes.get(rt.as<uint64_t>(pv))->payload);
+        assert(pv.shape_addr == rt.shapes.proto_desc_shape);
+        const auto* ip = std::get_if<IntrinsicDesc>(&rt.proto_descs.get(rt.as<uint64_t>(pv))->payload);
         assert(ip != nullptr);
         const auto* ib = std::get_if<IntBinOp>(&ip->spec);
         assert(ib != nullptr && ib->op == IntBinKind::SDiv && ib->width == 4);
@@ -307,7 +308,7 @@ static void test_prototype_factory_intrinsics() {
         #bind(to, #allocate_val(#deref(#field(#this, W4)), #deref(#field(#this, F)))) ;
         #bind(src, #allocate_val(i8_neg5, #deref(#field(#this, F)))) ;
         #bind(p_sext, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), intrinsics), ext_int))), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#this, p_sext)))
+        #evaluate(#proto(#deref(#field(#this, p_sext))))
     )"));
     assert(sext_res.shape_addr == rt.shapes.raw4_shape);
     assert(rt.as<int32_t>(sext_res) == -5);
@@ -318,7 +319,7 @@ static void test_prototype_factory_intrinsics() {
         #bind(to, #allocate_val(#deref(#field(#this, W2)), #deref(#field(#this, F)))) ;
         #bind(src, #allocate_val(i64_big, #deref(#field(#this, F)))) ;
         #bind(p_trunc, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), intrinsics), trunc_int))), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#this, p_trunc)))
+        #evaluate(#proto(#deref(#field(#this, p_trunc))))
     )"));
     assert(trunc_res.shape_addr == rt.shapes.raw2_shape);
     assert(rt.as<uint16_t>(trunc_res) == 0xDEF0);
@@ -330,7 +331,7 @@ static void test_prototype_factory_intrinsics() {
         #bind(lhs, #allocate_val(f64_a, #deref(#field(#this, F)))) ;
         #bind(rhs, #allocate_val(f64_b, #deref(#field(#this, F)))) ;
         #bind(p_fdiv, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), intrinsics), div_float))), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#this, p_fdiv)))
+        #evaluate(#proto(#deref(#field(#this, p_fdiv))))
     )"));
     assert(fdiv_res.shape_addr == rt.shapes.raw8_shape);
     assert(rt.as<double>(fdiv_res) == 3.0);
@@ -339,7 +340,7 @@ static void test_prototype_factory_intrinsics() {
         #drop(#field(#this, src)) ;
         #bind(src, #allocate_val(f32_a, #deref(#field(#this, F)))) ;
         #bind(p_fext, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), intrinsics), ext_float))), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#this, p_fext)))
+        #evaluate(#proto(#deref(#field(#this, p_fext))))
     )"));
     assert(fext_res.shape_addr == rt.shapes.raw8_shape);
     assert(rt.as<double>(fext_res) == 1.5);
@@ -350,7 +351,7 @@ static void test_prototype_factory_intrinsics() {
         #bind(to, #allocate_val(#deref(#field(#this, W4)), #deref(#field(#this, F)))) ;
         #bind(src, #allocate_val(f64_a, #deref(#field(#this, F)))) ;
         #bind(p_f2i, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), intrinsics), float_to_int))), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#this, p_f2i)))
+        #evaluate(#proto(#deref(#field(#this, p_f2i))))
     )"));
     assert(f2i_res.shape_addr == rt.shapes.raw4_shape);
     assert(rt.as<int32_t>(f2i_res) == 7);
@@ -362,7 +363,7 @@ static void test_prototype_factory_intrinsics() {
         #bind(lhs, #allocate_val(i32_neg10, #deref(#field(#this, F)))) ;
         #bind(rhs, #allocate_val(i32_3, #deref(#field(#this, F)))) ;
         #bind(p_shr, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), intrinsics), shr))), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#this, p_shr)))
+        #evaluate(#proto(#deref(#field(#this, p_shr))))
     )"));
     assert(ashr_res.shape_addr == rt.shapes.raw4_shape);
     assert(rt.as<int32_t>(ashr_res) == -2);
@@ -408,9 +409,9 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
 
     // 1. Stageable field_map.empty + shapes.intern_shape({ shape }) + #allocate in zero-cap target runtime
     Value leaf_slot_ptr = ev.run(fe.parse(R"(
-        #bind(empty_fm, #allocate_val(#evaluate(#deref(#field(#field(#this, fm), empty))), #deref(#field(#this, F)))) ;
+        #bind(empty_fm, #allocate_val(#evaluate(#proto(#deref(#field(#field(#this, fm), empty)))), #deref(#field(#this, F)))) ;
         #bind(shape, #allocate_val(#deref(#deref(#field(#this, S_RAW8))), #deref(#field(#this, F)))) ;
-        #bind(interned_raw8, #allocate_val(#evaluate(#deref(#field(#field(#this, sh), intern_shape))), #deref(#field(#this, F)))) ;
+        #bind(interned_raw8, #allocate_val(#evaluate(#proto(#deref(#field(#field(#this, sh), intern_shape)))), #deref(#field(#this, F)))) ;
         #allocate(#deref(#field(#this, interned_raw8)), #deref(#field(#this, T)))
     )"));
     assert(leaf_slot_ptr.shape_addr == target_rt.shapes.pointer_shape);
@@ -422,7 +423,7 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
         trf->bind(target_rt.symbols.intern("shape"),
                   target_rt.allocate_val(target_rt.push(target_rt.shapes.shape_meta, leaf3), false));
         Value p3 = ev.run(fe.parse(
-            "#allocate(#evaluate(#deref(#field(#field(#this, sh), intern_shape))), #deref(#field(#this, T)))"));
+            "#allocate(#evaluate(#proto(#deref(#field(#field(#this, sh), intern_shape)))), #deref(#field(#this, T)))"));
         assert(p3.shape_addr == target_rt.shapes.pointer_shape);
         const auto* s3 = reinterpret_cast<const ShapeLayout*>(target_rt.as<PointerLayout>(p3).shape_ptr);
         assert(s3->size == 3 && s3->align == 1 && s3->is_leaf());
@@ -439,7 +440,7 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
         target_rt.active_coro->drop_in_chain(target_rt.current_frame()->field(target_rt.symbols.intern("shape")));
         trf->bind(target_rt.symbols.intern("shape"), target_rt.allocate_val(dyn_shape_val, false));
 
-        Value interned = ev.run(fe.parse("#evaluate(#deref(#field(#field(#this, sh), intern_shape)))"));
+        Value interned = ev.run(fe.parse("#evaluate(#proto(#deref(#field(#field(#this, sh), intern_shape))))"));
         assert(interned.shape_addr == target_rt.shapes.pointer_shape);
         PointerLayout sp = target_rt.as<PointerLayout>(interned);
         assert(sp.shape_ptr == target_rt.shapes.shape_meta && target_rt.shapes.owns(sp.addr));
@@ -468,11 +469,11 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
     {
         Value sym_roundtrip = ev.run(fe.parse(R"(
             #bind(sym, #allocate_val(hello, #deref(#field(#this, F)))) ;
-            #bind(n, #allocate_val(#evaluate(#deref(#field(#field(#this, sy), byte_len))), #deref(#field(#this, F)))) ;
+            #bind(n, #allocate_val(#evaluate(#proto(#deref(#field(#field(#this, sy), byte_len)))), #deref(#field(#this, F)))) ;
             #bind(index, #allocate_val(#deref(#field(#this, V1)), #deref(#field(#this, F)))) ;
-            #bind(ch1, #allocate_val(#evaluate(#deref(#field(#field(#this, sy), byte_at))), #deref(#field(#this, F)))) ;
-            #bind(bytes, #allocate_val(#evaluate(#deref(#field(#field(#this, sy), to_bytes))), #deref(#field(#this, F)))) ;
-            #evaluate(#deref(#field(#field(#this, sy), intern_bytes)))
+            #bind(ch1, #allocate_val(#evaluate(#proto(#deref(#field(#field(#this, sy), byte_at)))), #deref(#field(#this, F)))) ;
+            #bind(bytes, #allocate_val(#evaluate(#proto(#deref(#field(#field(#this, sy), to_bytes)))), #deref(#field(#this, F)))) ;
+            #evaluate(#proto(#deref(#field(#field(#this, sy), intern_bytes))))
         )"));
         assert(sym_roundtrip.shape_addr == target_rt.shapes.symbol_shape);
         assert(target_rt.symbols.name(target_rt.as<SymbolId>(sym_roundtrip)) == "hello");
@@ -484,11 +485,11 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
         Value b_at = ev.run(fe.parse(R"(
             #bind(start, #allocate_val(#deref(#field(#this, V1)), #deref(#field(#this, F)))) ;
             #bind(len, #allocate_val(#deref(#field(#this, V3)), #deref(#field(#this, F)))) ;
-            #bind(lhs, #allocate_val(#evaluate(#deref(#field(#this, p_bs))), #deref(#field(#this, F)))) ;
+            #bind(lhs, #allocate_val(#evaluate(#proto(#deref(#field(#this, p_bs)))), #deref(#field(#this, F)))) ;
             #bind(rhs, #allocate_val(#deref(#field(#this, lhs)), #deref(#field(#this, F)))) ;
             #drop(#field(#this, bytes)) ;
-            #bind(bytes, #allocate_val(#evaluate(#deref(#field(#this, p_bc))), #deref(#field(#this, F)))) ;
-            #evaluate(#deref(#field(#this, p_ba)))
+            #bind(bytes, #allocate_val(#evaluate(#proto(#deref(#field(#this, p_bc)))), #deref(#field(#this, F)))) ;
+            #evaluate(#proto(#deref(#field(#this, p_ba))))
         )"));
         assert(b_at.shape_addr == target_rt.shapes.raw1_shape);
         assert(target_rt.as<uint8_t>(b_at) == 'l'); // "ellell"[1] == 'l'
@@ -502,7 +503,7 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
                       target_rt.allocate_val(target_rt.push(target_rt.shapes.shape_meta, bad_sl), false));
             bool threw = false;
             try {
-                (void)ev.run(fe.parse("#evaluate(#deref(#field(#field(#this, sh), intern_shape)))"));
+                (void)ev.run(fe.parse("#evaluate(#proto(#deref(#field(#field(#this, sh), intern_shape))))"));
             } catch (const std::runtime_error&) {
                 threw = true;
             }
@@ -659,7 +660,7 @@ static void test_opt_module_inline_and_const_prop() {
         #bind(sym, #allocate_val(hello, #deref(#field(#this, F)))) ;
         #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), word))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, sym)) ;
-        #bind(val, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), to_proto))), #deref(#field(#this, F)))) ;
+        #bind(val, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), proto_desc))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, ast)) ;
         #bind(0, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), value))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, val)) ;
@@ -670,7 +671,7 @@ static void test_opt_module_inline_and_const_prop() {
         #drop(#field(#this, ast)) ;
         #bind(ast, #allocate_val(#deref(#field(#field(#this, r1), ast)), #deref(#field(#this, F)))) ;
         #bind(r2, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), inline_small_protos))), #deref(#field(#this, F)))) ;
-        #bind(p, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), to_proto))), #deref(#field(#this, F)))) ;
+        #bind(p, #allocate_val(#proto(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), proto_desc)))), #deref(#field(#this, F)))) ;
         #evaluate(#deref(#field(#this, p)))
     )"));
     assert(inl_eval.shape_addr == rt.shapes.symbol_shape);
@@ -694,7 +695,7 @@ static void test_opt_module_inline_and_const_prop() {
         #bind(cp_on, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), const_propagation))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, ast)) ;
         #bind(ast, #allocate_val(#deref(#field(#field(#this, cp_on), ast)), #deref(#field(#this, F)))) ;
-        #bind(p, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), to_proto))), #deref(#field(#this, F)))) ;
+        #bind(p, #allocate_val(#proto(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), proto_desc)))), #deref(#field(#this, F)))) ;
         #evaluate(#deref(#field(#this, p)))
     )"));
     assert(cp_eval.shape_addr == rt.shapes.pointer_shape);

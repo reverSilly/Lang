@@ -20,6 +20,7 @@ const ShapeLayout* AbstractValue::shape_layout(const ShapeArena& shapes) const n
         [&](const SymbolicFrame&) -> const ShapeLayout* { return reinterpret_cast<const ShapeLayout*>(shapes.pointer_shape); },
         [&](const SymbolicSlot&) -> const ShapeLayout* { return reinterpret_cast<const ShapeLayout*>(shapes.pointer_shape); },
         [&](const SymbolicAddr&) -> const ShapeLayout* { return reinterpret_cast<const ShapeLayout*>(shapes.raw8_shape); },
+        [&](const SymbolicProto&) -> const ShapeLayout* { return reinterpret_cast<const ShapeLayout*>(shapes.prototype_shape); },
         [](const ShapedValue& sv) -> const ShapeLayout* { return sv.layout; },
     }, data);
 }
@@ -361,6 +362,14 @@ AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
         }
         return AbstractValue::shaped(sl);
     }
+    if (const auto* pa = std::get_if<SymbolicProto>(&a.data)) {
+        const auto* pb = std::get_if<SymbolicProto>(&b.data);
+        if (pb && pa->desc == pb->desc) return a;
+        return AbstractValue::shaped(sl);
+    }
+    if (std::holds_alternative<SymbolicProto>(b.data)) {
+        return AbstractValue::shaped(sl);
+    }
 
     const auto* ca = std::get_if<Value>(&a.data);
     const auto* cb = std::get_if<Value>(&b.data);
@@ -610,6 +619,9 @@ bool abstract_values_equal(const ShapeArena& shapes, const AbstractValue& a, con
     }
     if (const auto* aa = std::get_if<SymbolicAddr>(&a.data)) {
         return *aa == std::get<SymbolicAddr>(b.data);
+    }
+    if (const auto* pa = std::get_if<SymbolicProto>(&a.data)) {
+        return *pa == std::get<SymbolicProto>(b.data);
     }
     const auto& sha = std::get<ShapedValue>(a.data);
     const auto& shb = std::get<ShapedValue>(b.data);

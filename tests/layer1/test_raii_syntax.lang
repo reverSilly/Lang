@@ -17,7 +17,7 @@ make_res := p -> {
     id        := $.p.\0 ;
     __destroy := {
         __env  := { log_p := $.p.\1 } ;
-        __code := ^(
+        __code := `(
             old := #deref($.log_p) ;
             rid := #deref(#field($.__arg, id)) ;
             #write($.log_p, $.old * 10 + $.rid) ;
@@ -144,7 +144,7 @@ cond := $.log == 312 ; #evaluate($.assert_true) ; #drop(.cond) ;
 .log = 0 ;
 fn_with_locals := {
     __env  := { mk := $.make_res ; log_p := .log } ;
-    __code := ^(
+    __code := `(
         n  := #deref(#field(#this, __arg)) ;
         l1 := $.mk (1, $.log_p) ;
         l2 := $.mk (2, $.log_p) ;
@@ -159,7 +159,7 @@ cond := $.log == 21 ; #evaluate($.assert_true) ; #drop(.cond) ;
 .log = 0 ;
 fn_consume_and_make := {
     __env  := { mk := $.make_res ; log_p := .log ; m_move := $.mem.move } ;
-    __code := ^(
+    __code := `(
         r_in := #deref(#field(#this, __arg)) ;
         #drop(#field(#this, __arg)) ;
         tmp := $.mk (9, $.log_p) ;
@@ -179,7 +179,7 @@ cond := $.log == 945 ; #evaluate($.assert_true) ; #drop(.cond) ;
 .log = 0 ;
 fn_early_break := {
     __env  := { mk := $.make_res ; log_p := .log } ;
-    __code := ^(
+    __code := `(
         flag := #deref(#field(#this, __arg)) ;
         e1 := $.mk (1, $.log_p) ;
         (

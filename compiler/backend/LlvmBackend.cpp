@@ -246,6 +246,7 @@ llvm::Type* HybridLowerer::scalar_ty_for_builtin_shape(int32_t shape_id) const {
         case Analysis::SH_RAW8:
         case Analysis::SH_SYMBOL:
         case Analysis::SH_PROTOTYPE:
+        case Analysis::SH_PROTO_DESC:
         case Analysis::SH_HANDLE:    return i64_ty_;
         default:                     return nullptr;
     }
@@ -353,7 +354,8 @@ llvm::Value* HybridLowerer::emit_builtin_shape_addr(int32_t shape_id) {
         case Analysis::SH_RAW8:      return emit_builtin_shape_addr_const(BuiltinShapeKind::Raw8);
         case Analysis::SH_SYMBOL:    return emit_builtin_shape_addr_const(BuiltinShapeKind::Symbol);
         case Analysis::SH_POINTER:   return emit_builtin_shape_addr_const(BuiltinShapeKind::Pointer);
-        case Analysis::SH_PROTOTYPE: return emit_builtin_shape_addr_const(BuiltinShapeKind::Prototype);
+        case Analysis::SH_PROTOTYPE:  return emit_builtin_shape_addr_const(BuiltinShapeKind::Prototype);
+        case Analysis::SH_PROTO_DESC: return emit_builtin_shape_addr_const(BuiltinShapeKind::ProtoDesc);
         case Analysis::SH_HANDLE:    return emit_builtin_shape_addr_const(BuiltinShapeKind::Handle);
         default:                     return nullptr;
     }
@@ -731,6 +733,18 @@ llvm::Function* HybridLowerer::try_monomorphic_target(const Ast::Expr* expr, int
     return pid ? resolve_direct_proto_fn(*pid) : nullptr;
 }
 
+bool HybridLowerer::emit_proto_expr_side_effects(const Ast::ExprPtr& proto_expr) {
+    const Ast::ExprPtr* target = &proto_expr;
+    if (const auto* b = std::get_if<Ast::BuiltinExpr>(&proto_expr->node);
+        b && b->kind == Ast::BuiltinKind::Proto && b->args.size() == 1) {
+        target = &b->args[0];
+    }
+    ScratchScope sc(*this);
+    if (!lower_expr(*target)) return false;
+    sc.reset_now();
+    return true;
+}
+
 std::optional<LoweredVal> HybridLowerer::emit_eval_proto_expr(
     const Ast::ExprPtr& proto_expr, const Ast::Expr* call_expr, int branch_idx) {
     if (fn_ctx_.cur_sf_id > 0) {
@@ -738,16 +752,12 @@ std::optional<LoweredVal> HybridLowerer::emit_eval_proto_expr(
             ? analysis_.monomorphic_eval_proto(call_expr)
             : analysis_.monomorphic_branch_proto(call_expr, branch_idx);
         if (pid) {
-            ScratchScope sc(*this);
-            if (!lower_expr(proto_expr)) return std::nullopt;
-            sc.reset_now();
+            if (!emit_proto_expr_side_effects(proto_expr)) return std::nullopt;
             return emit_monomorphic_proto_in_static_frame(*pid, call_expr);
         }
     }
     if (llvm::Function* direct_fn = try_monomorphic_target(call_expr, branch_idx)) {
-        ScratchScope sc(*this);
-        if (!lower_expr(proto_expr)) return std::nullopt;
-        sc.reset_now();
+        if (!emit_proto_expr_side_effects(proto_expr)) return std::nullopt;
         return emit_direct_proto_and_check_break(direct_fn);
     }
     auto pv = lower_expr(proto_expr);
@@ -1076,6 +1086,28 @@ std::optional<LoweredVal> HybridLowerer::lower_dynamic_builtin(const Ast::Builti
         case K::Branch:
         case K::Break:
             break;
+        case K::Proto: {
+            const LoweredVal& arg = args[0];
+            llvm::Value* desc_addr = nullptr;
+            if (const auto* cv = std::get_if<ConstAstVal>(&arg); cv && cv->val) {
+                if (analysis_.index && analysis_.index->shape_of_value(*cv->val) == Analysis::SH_PROTO_DESC) {
+                    llvm::Value* slot_ptr = emit_const_entry_data_ptr(const_entries_[intern_const_value(*cv->val)]);
+                    desc_addr = builder_.CreateLoad(i64_ty_, slot_ptr, "proto.desc");
+                }
+            } else if (const auto* tv = std::get_if<TypedVal>(&arg); tv && tv->shape_id == Analysis::SH_PROTO_DESC) {
+                desc_addr = builder_.CreateLoad(i64_ty_, tv->ptr, "proto.desc");
+            }
+            if (desc_addr) {
+                llvm::Value* paddr = builder_.CreateCall(
+                    rt_fn("lang_rt_proto_from_desc_addr", i64_ty_, {ptr_ty_, i64_ty_}),
+                    {rt_ctx_arg(), desc_addr});
+                return emit_typed_scalar(Analysis::SH_PROTOTYPE, paddr);
+            }
+            ++fn_ctx_.scratch_ops_counter;
+            return DynVal{builder_.CreateCall(
+                rt_fn("lang_rt_make_proto", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
+                {rt_ctx_arg(), materialize_dyn(arg)})};
+        }
     }
     throw std::runtime_error("LlvmBackend: unhandled BuiltinKind");
 }

@@ -3,6 +3,7 @@
 #include "../runtime/CliArgs.h"
 #include "../runtime/PureOps.h"
 #include "../runtime/Runtime.h"
+#include "../utility/Overloaded.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -17,7 +18,6 @@ using namespace reverSilly::Lang::Runtime;
 
 struct LangRtCtx {
     RuntimeContext rt;
-    std::unordered_map<const void*, uint64_t> aot_proto_cache;
 
     LangRtCtx(size_t frame_bytes, size_t scratch_bytes) : rt(frame_bytes, scratch_bytes) {}
 };
@@ -164,27 +164,17 @@ uint64_t lang_rt_intern_sym(LangRtCtx* ctx, const char* name, uint64_t len) {
     return ctx->rt.symbols.intern(std::string_view(name ? name : "", static_cast<size_t>(len)));
 }
 
-uint64_t lang_rt_register_aot_proto(LangRtCtx* ctx, const char* name, LangAotProtoFn fn) {
+uint64_t lang_rt_register_aot_proto_desc(LangRtCtx* ctx, const char* name, LangAotProtoFn fn) {
     if (!fn) {
-        fatal_error("lang_rt_register_aot_proto: null function pointer");
+        fatal_error("lang_rt_register_aot_proto_desc: null function pointer");
     }
-    const void* key = reinterpret_cast<const void*>(fn);
-    if (auto it = ctx->aot_proto_cache.find(key); it != ctx->aot_proto_cache.end()) {
-        return it->second;
-    }
-    std::string label = name ? std::string(name) : std::string("aot_proto");
-    uint64_t addr = ctx->rt.prototypes.create_native(
-        std::move(label),
-        [ctx, fn](RuntimeContext&) -> EvalOutcome {
-            uint8_t is_break = 0;
-            Value out = fn(ctx, &is_break);
-            return EvalOutcome{out, is_break != 0};
-        });
-    ctx->aot_proto_cache.emplace(key, addr);
-    return addr;
+    return aot_try([&] {
+        std::string label = name ? std::string(name) : std::string("aot_proto");
+        return ctx->rt.proto_descs.intern_aot_fn(std::move(label), reinterpret_cast<void*>(fn));
+    });
 }
 
-uint64_t lang_rt_make_ffi_extern(
+uint64_t lang_rt_make_ffi_extern_desc(
     LangRtCtx* ctx,
     const char* lib_name,
     uint64_t lib_len,
@@ -202,15 +192,11 @@ uint64_t lang_rt_make_ffi_extern(
             ret_shape,
             ctx->rt.symbols.intern(std::string_view(cc ? cc : "", static_cast<size_t>(cc_len))),
         };
-        NativeFn fn = ctx->rt.ffi_cache.materialize_extern(ctx->rt, b);
-        std::string label = b.lib_name.empty()
-            ? ("ffi:" + b.symbol_name)
-            : ("ffi:" + b.lib_name + ":" + b.symbol_name);
-        return ctx->rt.prototypes.create_native(std::move(label), std::move(fn));
+        return ctx->rt.proto_descs.intern_ffi_extern(std::move(b));
     });
 }
 
-uint64_t lang_rt_make_ffi_bind_ptr(
+uint64_t lang_rt_make_ffi_bind_ptr_desc(
     LangRtCtx* ctx,
     const char* fn_slot,
     uint64_t fn_slot_len,
@@ -218,13 +204,15 @@ uint64_t lang_rt_make_ffi_bind_ptr(
     uint64_t ret_shape,
     const char* cc,
     uint64_t cc_len) {
-    FfiBindPtrSpec spec{
-        ctx->rt.symbols.intern(std::string_view(fn_slot ? fn_slot : "", static_cast<size_t>(fn_slot_len))),
-        args_shape,
-        ret_shape,
-        ctx->rt.symbols.intern(std::string_view(cc ? cc : "", static_cast<size_t>(cc_len))),
-    };
-    return ctx->rt.prototypes.create_ffi_bind_ptr(spec);
+    return aot_try([&] {
+        FfiBindPtrSpec spec{
+            ctx->rt.symbols.intern(std::string_view(fn_slot ? fn_slot : "", static_cast<size_t>(fn_slot_len))),
+            args_shape,
+            ret_shape,
+            ctx->rt.symbols.intern(std::string_view(cc ? cc : "", static_cast<size_t>(cc_len))),
+        };
+        return ctx->rt.proto_descs.intern_ffi_bind_ptr(spec);
+    });
 }
 
 void lang_rt_field_map_insert(
@@ -334,6 +322,57 @@ Value lang_rt_deref(LangRtCtx* ctx, Value ptr_val) {
 void lang_rt_write(LangRtCtx* ctx, Value dst_ptr_val, Value val) {
     const auto dst = unbox<PointerLayout>(ctx, dst_ptr_val, ctx->rt.shapes.pointer_shape, "#write: arg 0 must be a Pointer");
     aot_try([&] { ctx->rt.write(dst, val); return 0; });
+}
+
+uint64_t lang_rt_proto_from_desc_addr(LangRtCtx* ctx, uint64_t desc_addr) {
+    return aot_try([&] {
+        if (auto cached = ctx->rt.proto_descs.cached_proto(desc_addr)) {
+            return *cached;
+        }
+        const ProtoDescObject* desc = ctx->rt.proto_descs.get(desc_addr);
+        if (!desc) {
+            throw std::runtime_error("#proto: invalid ProtoDesc handle");
+        }
+        const uint64_t proto_addr = std::visit(Utility::Overloaded{
+            [&](const AotFnDesc& af) -> uint64_t {
+                auto fn = reinterpret_cast<LangAotProtoFn>(af.fn_ptr);
+                if (!fn) {
+                    throw std::runtime_error("#proto: null AotFnDesc function pointer");
+                }
+                return ctx->rt.prototypes.create_native(
+                    af.name,
+                    [ctx, fn](RuntimeContext&) -> EvalOutcome {
+                        uint8_t is_break = 0;
+                        Value out = fn(ctx, &is_break);
+                        return EvalOutcome{out, is_break != 0};
+                    });
+            },
+            [&](const FfiExternDesc& fe) -> uint64_t {
+                NativeFn fn = ctx->rt.ffi_cache.materialize_extern(ctx->rt, fe.binding);
+                std::string label = fe.binding.lib_name.empty()
+                    ? ("ffi:" + fe.binding.symbol_name)
+                    : ("ffi:" + fe.binding.lib_name + ":" + fe.binding.symbol_name);
+                return ctx->rt.prototypes.create_native(std::move(label), std::move(fn));
+            },
+            [&](const FfiBindPtrDesc& fb) -> uint64_t {
+                return ctx->rt.prototypes.create_ffi_bind_ptr(fb.spec);
+            },
+            [&](const AstProtoDesc&) -> uint64_t {
+                throw std::runtime_error("#proto: AstProtoDesc cannot be instantiated in AOT runtime");
+            },
+            [&](const IntrinsicDesc&) -> uint64_t {
+                throw std::runtime_error("#proto: IntrinsicDesc cannot be instantiated in AOT runtime");
+            },
+        }, desc->payload);
+        ctx->rt.proto_descs.cache_proto(desc_addr, proto_addr);
+        return proto_addr;
+    });
+}
+
+Value lang_rt_make_proto(LangRtCtx* ctx, Value desc_val) {
+    const uint64_t desc_addr = unbox<uint64_t>(
+        ctx, desc_val, ctx->rt.shapes.proto_desc_shape, "#proto: argument must be a ProtoDesc");
+    return ctx->rt.make_proto(lang_rt_proto_from_desc_addr(ctx, desc_addr));
 }
 
 Value lang_rt_eval_proto(LangRtCtx* ctx, Value proto_val, uint8_t* out_is_break) {

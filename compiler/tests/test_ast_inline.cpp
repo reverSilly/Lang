@@ -24,7 +24,7 @@ ExprPtr make_builtin(BuiltinKind k, std::vector<ExprPtr> args = {}) {
 }
 
 ExprPtr make_proto_val(ExprPtr body) {
-    return make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(body)}));
+    return make_builtin(BuiltinKind::Proto, {make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(body)}))});
 }
 
 void test_inline_shared_eval_and_distinct_ids() {
@@ -71,8 +71,12 @@ void test_inline_shared_eval_and_distinct_ids() {
     const auto* b2 = std::get_if<BuiltinExpr>(&d2->args[0]->node);
     assert(b1 && b1->kind == BuiltinKind::Block);
     assert(b2 && b2->kind == BuiltinKind::Block);
-    const auto* p1 = std::get_if<AstProtoVal>(&std::get<ValueExpr>(b1->args[0]->node).value.data);
-    const auto* p2 = std::get_if<AstProtoVal>(&std::get<ValueExpr>(b2->args[0]->node).value.data);
+    const auto* pr1 = std::get_if<BuiltinExpr>(&b1->args[0]->node);
+    const auto* pr2 = std::get_if<BuiltinExpr>(&b2->args[0]->node);
+    assert(pr1 && pr1->kind == BuiltinKind::Proto && pr1->args.size() == 1);
+    assert(pr2 && pr2->kind == BuiltinKind::Proto && pr2->args.size() == 1);
+    const auto* p1 = std::get_if<AstProtoVal>(&std::get<ValueExpr>(pr1->args[0]->node).value.data);
+    const auto* p2 = std::get_if<AstProtoVal>(&std::get<ValueExpr>(pr2->args[0]->node).value.data);
     assert(p1 && p2 && p1->ast.get() != p2->ast.get());
     auto pid1 = idx->ast_proto_id(p1->ast.get());
     auto pid2 = idx->ast_proto_id(p2->ast.get());

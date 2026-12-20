@@ -77,6 +77,7 @@ private:
         FieldEntry,
         Prototype,
         Handle,
+        ProtoDesc,
     };
 
     // Function-scoped lowering state (current_fn / rt_ctx_arg / out_is_break_arg
@@ -192,6 +193,7 @@ private:
     LoweredVal emit_direct_proto_and_check_break(llvm::Function* fn);
     LoweredVal emit_eval_proto_and_check_break(llvm::Value* proto_val);
     llvm::Function* try_monomorphic_target(const Ast::Expr* expr, int branch_idx = 0);
+    bool emit_proto_expr_side_effects(const Ast::ExprPtr& proto_expr);
     std::optional<LoweredVal> emit_eval_proto_expr(
         const Ast::ExprPtr& proto_expr, const Ast::Expr* call_expr, int branch_idx = 0);
     std::optional<LoweredVal> try_lower_static_frame_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled);
@@ -319,7 +321,7 @@ private:
     std::vector<ConstEntry> const_entries_;
     std::unordered_map<int32_t, uint32_t> const_id_by_value_id_;
     std::unordered_map<std::string, uint32_t> synth_sym_const_id_;
-    std::array<llvm::GlobalVariable*, 12> builtin_shape_gvs_{};
+    std::array<llvm::GlobalVariable*, 13> builtin_shape_gvs_{};
     std::unordered_map<std::string, llvm::GlobalVariable*> static_shape_gv_cache_;
     std::vector<llvm::GlobalVariable*> static_shapes_to_register_;
     std::unordered_set<std::string> static_sym_names_to_register_;

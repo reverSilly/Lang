@@ -12,7 +12,7 @@
 path := "lib/std/stage_target.lang" ;
 src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
 ast  := #evaluate($.c_syn.parse) ; #drop(.src) ;
-p_stage := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+p_stage := #proto(#evaluate($.c_ast.proto_desc)) ; #drop(.ast) ;
 #evaluate($.p_stage) ; #drop(.p_stage) ;
 
 ! Run Core AST optimization convergence loop (inline_small_protos <-> const_propagation) !

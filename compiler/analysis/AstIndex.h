@@ -31,6 +31,7 @@ enum BuiltinShapeId : int32_t {
     SH_FIELD_MAP   = 10,
     SH_FIELD_ENTRY = 11,
     SH_SHAPE_META  = 12,
+    SH_PROTO_DESC  = 13,
 };
 
 // Canonical DAG index for a standalone Core AST shared across StaticAnalysis,

@@ -36,7 +36,7 @@ static void test_pure_layer0_slots_and_intrinsics() {
         #bind(add8, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), intrinsics), add_int))), #deref(#field(#this, F)))) ;
         #bind(a, #allocate_val(#deref(#field(#this, v10)), #deref(#field(#this, F)))) ;
         #bind(b, #allocate_val(#deref(#field(#this, v32)), #deref(#field(#this, F)))) ;
-        #evaluate(#deref(#field(#this, add8)))
+        #evaluate(#proto(#deref(#field(#this, add8))))
     )";
 
     Value res = ev.run(fe.parse(src));
@@ -78,7 +78,7 @@ static void test_block_flatten_break_and_branch() {
     Value count_val = ev.run(fe.parse(R"(
         #bind(s, #allocate_val(#shape(#deref(#field(#this, closed_obj))), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
         #bind(map, #allocate_val(#deref(#field(#deref(#field(#this, s)), fields)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
-        #evaluate(#deref(#field(#field(#field(#this, capabilities), field_map), count)))
+        #evaluate(#proto(#deref(#field(#field(#field(#this, capabilities), field_map), count))))
     )"));
     assert(rt.as<uint64_t>(count_val) == 1);
 
@@ -118,7 +118,7 @@ static void test_block_flatten_break_and_branch() {
             std::vector<ExprPtr>{make_expr<BuiltinExpr>(
                 BuiltinKind::Block,
                 std::vector<ExprPtr>{
-                    make_expr<ValueExpr>(reify_ast_value(rt, rt.make_proto(inner2_p))),
+                    make_expr<BuiltinExpr>(BuiltinKind::Proto, std::vector<ExprPtr>{make_expr<ValueExpr>(reify_ast_value(rt, rt.make_proto_desc(rt.proto_descs.intern_ast(rt.prototypes.get(inner2_p)->payload.index() == 0 ? std::get<AstProto>(rt.prototypes.get(inner2_p)->payload).ast : nullptr))))}),
                     make_expr<ValueExpr>(reify_ast_value(rt, rt.push<uint8_t>(rt.shapes.raw1_shape, 0))),
                     make_symbol_expr("__parent"),
                     make_expr<BuiltinExpr>(BuiltinKind::This, std::vector<ExprPtr>{}),
@@ -187,7 +187,7 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
         make_expr<BuiltinExpr>(
             BuiltinKind::Block,
             std::vector<ExprPtr>{
-                make_expr<ValueExpr>(reify_ast_value(rt, rt.make_proto(inner_proto))),
+                make_expr<BuiltinExpr>(BuiltinKind::Proto, std::vector<ExprPtr>{make_expr<ValueExpr>(reify_ast_value(rt, rt.make_proto_desc(rt.proto_descs.intern_ast(std::get<AstProto>(rt.prototypes.get(inner_proto)->payload).ast))))}),
                 make_expr<ValueExpr>(reify_ast_value(rt, rt.push<uint8_t>(rt.shapes.raw1_shape, 0))),
             }),
         fe.parse("#break(#deref(#in))"),

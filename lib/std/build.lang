@@ -11,7 +11,7 @@
 path := "lib/std/stage_target.lang" ;
 src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
 ast  := #evaluate($.c_syn.parse) ; #drop(.src) ;
-p_stage := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+p_stage := #proto(#evaluate($.c_ast.proto_desc)) ; #drop(.ast) ;
 #evaluate($.p_stage) ; #drop(.p_stage) ;
 
 ! Emit pure Artifact from interpreter backend !
@@ -33,21 +33,21 @@ p_eq8 := #block($.ev, $.F, f, $.c_int.eq_bytes, $.F, width, $.W8, $.F, lhs, a, $
 
 sym_exec := executable ;
 sym_win  := windows ;
-is_exec  := #block($.ev, $.F, f, $.p_eq8, $.F, a, $.art.kind.__raw, $.F, b, $.sym_exec.__raw, $.F) ;
-is_win   := #block($.ev, $.F, f, $.p_eq8, $.F, a, $.art.target.os.__raw, $.F, b, $.sym_win.__raw, $.F) ;
+is_exec  := #block($.ev, $.F, f, #proto($.p_eq8), $.F, a, $.art.kind.__raw, $.F, b, $.sym_exec.__raw, $.F) ;
+is_win   := #block($.ev, $.F, f, #proto($.p_eq8), $.F, a, $.art.target.os.__raw, $.F, b, $.sym_win.__raw, $.F) ;
 
 #branch($.is_exec, ^(
     #branch($.is_win, ^( ok ), ^(
-        path_z := #block($.ev, $.F, f, $.c_int.bytes_concat, $.F, lhs, $.path, $.F, rhs, $.F, $.F) ;
+        path_z := #block($.ev, $.F, f, #proto($.c_int.bytes_concat), $.F, lhs, $.path, $.F, rhs, $.F, $.F) ;
         p_trunc := #block($.ev, $.F, f, $.c_int.trunc_int, $.F, from, $.W8, $.F, to, $.W4, $.F, src, x, $.F) ;
         m755_i64 := 493 ;
-        mode_755 := #block($.ev, $.F, f, $.p_trunc, $.F, x, $.m755_i64.__raw, $.F) ;
+        mode_755 := #block($.ev, $.F, f, #proto($.p_trunc), $.F, x, $.m755_i64.__raw, $.F) ;
         args_8_4 := #shape($#block(^( #this ), $.F, \0, $.c_con.u64_zero, $.F, \1, $.mode_755, $.F)) ;
         f_chmod := #block($.ev, $.F, f, $.caps.ffi.extern_symbol, $.F,
             lib, "", $.F, name, "chmod", $.F,
             abi, $#block(^( #this ), $.F, args, $.args_8_4, $.F, ret, $.c_con.raw4_shape, $.F, cc, c, $.F), $.F) ;
         p_path_z := #field(#this, path_z) ;
-        #block($.ev, $.F, f, $.f_chmod, $.F, \0, $.p_path_z.addr, $.F, \1, $.mode_755, $.F)
+        #block($.ev, $.F, f, #proto($.f_chmod), $.F, \0, $.p_path_z.addr, $.F, \1, $.mode_755, $.F)
     ))
 ), ^( ok )) ;
 

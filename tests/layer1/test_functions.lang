@@ -50,7 +50,7 @@ cond := $.single_check ; #evaluate($.assert_true) ; #drop(.cond) ;
 ! 2. Juxtaposition single-arg calls: `$.f $.x`, `$.f($.x)`, `$.f {}`, nested, curried !
 inc := {
     __env  := {} ;
-    __code := ^( $.__arg + 1 )
+    __code := `( $.__arg + 1 )
 } ;
 cond := $($.inc 41) == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
 cond := $($.inc(41)) == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
@@ -60,18 +60,18 @@ cond := $($.inc($($.inc(40)))) == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 get_zero := {
     __env  := {} ;
-    __code := ^( 0 )
+    __code := `( 0 )
 } ;
 cond := $($.get_zero {}) == 0 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 ! Closure with `__env` + curried juxtaposition `$.make_adder 10 32 == 42` !
 make_adder := {
     __env  := {} ;
-    __code := ^(
+    __code := `(
         base := $.__arg ;
         {
             __env  := { k := $.base } ;
-            __code := ^( $.k + $.__arg )
+            __code := `( $.k + $.__arg )
         }
     )
 } ;
@@ -81,7 +81,7 @@ cond := $($.make_adder 10 32) == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
 caller_secret := 999 ;
 check_iso := {
     __env  := {} ;
-    __code := ^(
+    __code := `(
         p_sec := .caller_secret ;
         $.p_sec.addr == $.__arg
     )

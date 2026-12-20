@@ -8,8 +8,8 @@ namespace reverSilly::Lang::Analysis {
 AstIndex::AstIndex() : shape_arena_(sym_pool_) {
     shape_addrs_.push_back(0);
     shape_asts_.emplace_back();
-    // Pre-register all 12 built-in .rodata shapes matching BuiltinShapeId (1..12).
-    const uint64_t builtins[12] = {
+    // Pre-register all 13 built-in .rodata shapes matching BuiltinShapeId (1..13).
+    const uint64_t builtins[13] = {
         shape_arena_.unit_shape,        // SH_UNIT        = 1
         shape_arena_.raw1_shape,        // SH_RAW1        = 2
         shape_arena_.raw2_shape,        // SH_RAW2        = 3
@@ -22,6 +22,7 @@ AstIndex::AstIndex() : shape_arena_(sym_pool_) {
         shape_arena_.field_map_shape,   // SH_FIELD_MAP   = 10
         shape_arena_.field_entry_shape, // SH_FIELD_ENTRY = 11
         shape_arena_.shape_meta,        // SH_SHAPE_META  = 12
+        shape_arena_.proto_desc_shape,  // SH_PROTO_DESC  = 13
     };
     for (uint64_t addr : builtins) {
         (void)register_shape_addr(addr);
@@ -105,20 +106,20 @@ int32_t AstIndex::compute_value_shape(const Ast::AstValue& av, int32_t vid) cons
                         mut_self->visit_expr(pv.ast);
                     }
                 }
-                return SH_PROTOTYPE;
+                return SH_PROTO_DESC;
             },
             [&](const Ast::IntrinsicVal& iv) -> int32_t {
                 if (mut_self) {
                     mut_self->intrinsic_id_by_key_.emplace(Ast::intrinsic_spec_key(iv.spec), vid);
                 }
-                return SH_PROTOTYPE;
+                return SH_PROTO_DESC;
             },
             [&](const Ast::FfiExternVal& fv) -> int32_t {
                 if (mut_self) (void)intern_shape(fv.ret);
-                return SH_PROTOTYPE;
+                return SH_PROTO_DESC;
             },
             [&](const Ast::FfiBindPtrVal&) -> int32_t {
-                return SH_PROTOTYPE;
+                return SH_PROTO_DESC;
             },
             [&](const Ast::StructVal& st) -> int32_t {
                 Ast::AstShape shape{st.size, st.align ? st.align : 1, {}};

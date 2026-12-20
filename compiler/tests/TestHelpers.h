@@ -57,7 +57,7 @@ inline Ast::ExprPtr make_block(Ast::ExprPtr body, uint8_t is_coro = 0) {
     return Ast::make_expr<Ast::BuiltinExpr>(
         Ast::BuiltinKind::Block,
         std::vector<Ast::ExprPtr>{
-            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(body)})),
+            Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::Proto, std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(body)}))}),
             make_raw1(is_coro),
         });
 }

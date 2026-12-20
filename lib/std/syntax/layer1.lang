@@ -13,42 +13,42 @@
 path := "lib/std/syntax/types.lang" ;
 src := #evaluate($.c_io.read_file) ; #drop(.path) ;
 ast := #evaluate($.c_syn.parse) ; #drop(.src) ;
-p_types := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+p_types := #proto(#evaluate($.c_ast.proto_desc)) ; #drop(.ast) ;
 #evaluate($.p_types) ;
 
 ! 2. Load lib/std/syntax/literals.lang -> registers Boolean & i64 literals on fe !
 path := "lib/std/syntax/literals.lang" ;
 src := #evaluate($.c_io.read_file) ; #drop(.path) ;
 ast := #evaluate($.c_syn.parse) ; #drop(.src) ;
-p_lits := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+p_lits := #proto(#evaluate($.c_ast.proto_desc)) ; #drop(.ast) ;
 #evaluate($.p_lits) ;
 
 ! 3. Load lib/std/syntax/ops.lang -> registers type-dispatched operators on fe !
 path := "lib/std/syntax/ops.lang" ;
 src := #evaluate($.c_io.read_file) ; #drop(.path) ;
 ast := #evaluate($.c_syn.parse) ; #drop(.src) ;
-p_ops := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+p_ops := #proto(#evaluate($.c_ast.proto_desc)) ; #drop(.ast) ;
 #evaluate($.p_ops) ;
 
 ! 4. Load lib/std/syntax/functions.lang -> registers ApplyExpr, LambdaExpr & `.sym` !
 path := "lib/std/syntax/functions.lang" ;
 src := #evaluate($.c_io.read_file) ; #drop(.path) ;
 ast := #evaluate($.c_syn.parse) ; #drop(.src) ;
-p_fns := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+p_fns := #proto(#evaluate($.c_ast.proto_desc)) ; #drop(.ast) ;
 #evaluate($.p_fns) ;
 
 ! 5. Load lib/std/syntax/tuples.lang -> registers TupleExpr (`a, b, c`) on fe !
 path := "lib/std/syntax/tuples.lang" ;
 src := #evaluate($.c_io.read_file) ; #drop(.path) ;
 ast := #evaluate($.c_syn.parse) ; #drop(.src) ;
-p_tups := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+p_tups := #proto(#evaluate($.c_ast.proto_desc)) ; #drop(.ast) ;
 #evaluate($.p_tups) ;
 
 ! 6. Load lib/std/syntax/raii.lang -> registers POD Gate & RAII block/break hooks !
 path := "lib/std/syntax/raii.lang" ;
 src := #evaluate($.c_io.read_file) ; #drop(.path) ;
 ast := #evaluate($.c_syn.parse) ; #drop(.src) ;
-p_raii := #evaluate($.c_ast.to_proto) ; #drop(.ast) ;
+p_raii := #proto(#evaluate($.c_ast.proto_desc)) ; #drop(.ast) ;
 #evaluate($.p_raii) ;
 
 ! Export full Layer 1 frontend as fe_layer1 !

@@ -24,7 +24,7 @@ c_ptr   := $.c_con.raw8_shape ;
 
 ! Construct a deterministic 4-byte 0 via Prototype-Factory trunc_int(8 -> 4) !
 trunc_8_4 := #block($.ev, $.F, f, $.c_int.trunc_int, $.F, from, $(($.c_con.raw8_shape).size), $.F, to, $(($.c_con.raw4_shape).size), $.F, src, x, $.F) ;
-i32_0 := #block($.ev, $.F, f, $.trunc_8_4, $.F, x, $.c_con.u64_zero, $.F) ;
+i32_0 := #block($.ev, $.F, f, #proto($.trunc_8_4), $.F, x, $.c_con.u64_zero, $.F) ;
 
 f64_s   := #shape($#block(^( #this ), $.F, __raw, $.c_con.u64_zero, $.F, __f64_tag, {}, $.F)) ;
 div_t_s := #shape($#block(^( #this ), $.F, quot, $.i32_0, $.F, rem, $.i32_0, $.F)) ;

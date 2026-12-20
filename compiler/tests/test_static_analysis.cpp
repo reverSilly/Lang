@@ -26,8 +26,10 @@ Opt::ConstPropResult run_cp(const Ast::ExprPtr& root) {
 }
 
 void test_fact_extractor_and_static_frame() {
-    auto add_proto = Ast::make_expr<Ast::ValueExpr>(
-        Ast::AstValue(Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "a", "b"}}));
+    auto add_proto = Ast::make_expr<Ast::BuiltinExpr>(
+        Ast::BuiltinKind::Proto,
+        std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::ValueExpr>(
+            Ast::AstValue(Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "a", "b"}}))});
     auto eval_add = Ast::make_expr<Ast::BuiltinExpr>(
         Ast::BuiltinKind::Evaluate, std::vector<Ast::ExprPtr>{add_proto});
     auto blk_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
@@ -38,7 +40,9 @@ void test_fact_extractor_and_static_frame() {
     auto blk = Ast::make_expr<Ast::BuiltinExpr>(
         Ast::BuiltinKind::Block,
         std::vector<Ast::ExprPtr>{
-            Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{blk_body})),
+            Ast::make_expr<Ast::BuiltinExpr>(
+                Ast::BuiltinKind::Proto,
+                std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{blk_body}))}),
             make_raw1(0),
         });
 
@@ -101,7 +105,7 @@ void test_coro_suspend_propagation_and_cross_frame_drop_guard() {
         make_break(make_raw8(0)),
     });
     auto inner_drop_blk = Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
-        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{inner_drop_body})),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Proto, std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{inner_drop_body}))}),
         make_raw1(0), Ast::make_symbol_expr("__parent"), make_this(), make_raw1(0),
     });
     auto outer_drop_blk = make_block(Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
@@ -137,8 +141,8 @@ void test_shape_interner_unification_and_indirect_branch() {
     Analysis::AstIndex idx;
     assert(idx.intern_shape(ptr_permuted) == Analysis::SH_POINTER);
 
-    auto then_p = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(1)}));
-    auto else_p = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(2)}));
+    auto then_p = Ast::make_expr<Ast::BuiltinExpr>(K::Proto, std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(1)}))});
+    auto else_p = Ast::make_expr<Ast::BuiltinExpr>(K::Proto, std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_raw8(2)}))});
     auto br_expr = Ast::make_expr<Ast::BuiltinExpr>(K::Branch, std::vector<Ast::ExprPtr>{
         Ast::make_expr<Ast::BuiltinExpr>(K::Destroy, std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::BuiltinExpr>(K::Caller, std::vector<Ast::ExprPtr>{})}),
         make_deref_field("then_fn"), make_deref_field("else_fn"),
@@ -164,7 +168,7 @@ void test_shape_interner_unification_and_indirect_branch() {
     // yet cp_branch_dead keeps the enclosing block StaticFrame + frame_always_breaks.
     auto dead_br = Ast::make_expr<Ast::BuiltinExpr>(K::Branch, std::vector<Ast::ExprPtr>{
         make_raw1(1),
-        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_break(make_raw8(42))})),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Proto, std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{make_break(make_raw8(42))}))}),
         Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
             Ast::make_expr<Ast::BuiltinExpr>(K::In, std::vector<Ast::ExprPtr>{}),
         }),

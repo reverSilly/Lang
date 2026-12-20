@@ -71,7 +71,6 @@ uint64_t PrototypeArena::create_ast(Ast::ExprPtr expr) { return emplace(AstProto
 uint64_t PrototypeArena::create_native(std::string extern_name, NativeFn fn) {
     return emplace(NativeProto{std::move(extern_name), std::move(fn)});
 }
-uint64_t PrototypeArena::create_ffi_extern(FfiBinding binding) { return emplace(FfiProto{std::move(binding)}); }
 uint64_t PrototypeArena::create_ffi_bind_ptr(FfiBindPtrSpec spec) { return emplace(FfiBindPtrProto{spec}); }
 uint64_t PrototypeArena::create_intrinsic(IntrinsicSpec spec) { return emplace(IntrinsicProto{spec}); }
 
@@ -339,9 +338,7 @@ EvalOutcome eval_sync_proto(RuntimeContext& rt, uint64_t proto_addr) {
         throw std::runtime_error("#evaluate: AstProto requires AST Evaluator");
     }
     Value val{};
-    if (const auto* p = std::get_if<FfiProto>(&obj->payload)) {
-        val = rt.ffi_cache.call_extern(rt, p->binding);
-    } else if (const auto* p = std::get_if<FfiBindPtrProto>(&obj->payload)) {
+    if (const auto* p = std::get_if<FfiBindPtrProto>(&obj->payload)) {
         void* fn_ptr = reinterpret_cast<void*>(rt.as<uint64_t>(read_slot_bytes(rt, p->spec.fn_slot, 8)));
         if (!fn_ptr) {
             throw std::runtime_error("#evaluate: ffi.bind_ptr received null function pointer");

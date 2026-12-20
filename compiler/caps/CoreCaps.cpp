@@ -27,7 +27,7 @@ uint8_t read_float_width(const StructView& args, std::string_view field_name, st
 }
 
 Runtime::Value runtime_intrinsic(Runtime::RuntimeContext& rt, Runtime::RuntimeIntrinsicKind kind) {
-    return rt.make_proto(rt.prototypes.create_intrinsic(Runtime::RuntimeOp{kind}));
+    return rt.make_proto_desc(rt.proto_descs.intern_intrinsic(Runtime::RuntimeOp{kind}));
 }
 
 template <typename OpT, auto WidthFn, auto Kind>
@@ -35,7 +35,7 @@ Runtime::Value make_binop_factory(Runtime::RuntimeContext& rt, std::string name)
     return native_proto(rt, "capabilities.intrinsics." + name, [name](Runtime::RuntimeContext& r) {
         auto args = frame_view(r, "capabilities.intrinsics");
         OpT op{Kind, WidthFn(args, "width", name), args.symbol("lhs"), args.symbol("rhs")};
-        return r.make_proto(r.prototypes.create_intrinsic(op));
+        return r.make_proto_desc(r.proto_descs.intern_intrinsic(op));
     });
 }
 
@@ -45,7 +45,7 @@ Runtime::Value make_signed_binop_factory(Runtime::RuntimeContext& rt, std::strin
         auto args = frame_view(r, "capabilities.intrinsics");
         OpT op{args.flag("signed") ? SignedKind : UnsignedKind,
                read_int_width(args, "width", name), args.symbol("lhs"), args.symbol("rhs")};
-        return r.make_proto(r.prototypes.create_intrinsic(op));
+        return r.make_proto_desc(r.proto_descs.intern_intrinsic(op));
     });
 }
 
@@ -54,7 +54,7 @@ Runtime::Value make_fixed_cast_factory(Runtime::RuntimeContext& rt, const char* 
     std::string full = std::string("capabilities.intrinsics.") + name;
     return native_proto(rt, full, [full](Runtime::RuntimeContext& r) {
         Runtime::CastOp op{Kind, FromW, ToW, frame_view(r, full).symbol("src")};
-        return r.make_proto(r.prototypes.create_intrinsic(op));
+        return r.make_proto_desc(r.proto_descs.intern_intrinsic(op));
     });
 }
 
@@ -83,6 +83,7 @@ Runtime::Value build_constants_module(Runtime::RuntimeContext& rt) {
         {"field_map_shape", shape_val(s.field_map_shape)},
         {"shape_meta", shape_val(s.shape_meta)},
         {"prototype_shape", shape_val(s.prototype_shape)},
+        {"proto_desc_shape", shape_val(s.proto_desc_shape)},
         {"handle_shape", shape_val(s.handle_shape)},
     });
 }
@@ -138,7 +139,7 @@ Runtime::Value build_intrinsics_module(Runtime::RuntimeContext& rt) {
         {"bit_not", native_proto(rt, "capabilities.intrinsics.bit_not", [](Runtime::RuntimeContext& r) {
             auto args = frame_view(r, "capabilities.intrinsics.bit_not");
             Runtime::IntUnaryOp op{IU::BitNot, read_int_width(args, "width", "bit_not"), args.symbol("src")};
-            return r.make_proto(r.prototypes.create_intrinsic(op));
+            return r.make_proto_desc(r.proto_descs.intern_intrinsic(op));
         })},
         {"shl", make_binop_factory<Runtime::IntBinOp, read_int_width, IB::Shl>(rt, "shl")},
         {"shr", make_signed_binop_factory<Runtime::IntBinOp, IB::AShr, IB::LShr>(rt, "shr")},
@@ -150,7 +151,7 @@ Runtime::Value build_intrinsics_module(Runtime::RuntimeContext& rt) {
             uint8_t to_w = read_int_width(args, "to", "ext_int");
             if (from_w >= to_w) throw std::runtime_error("capabilities.intrinsics.ext_int: requires from < to");
             Runtime::CastOp op{args.flag("signed") ? CK::SExt : CK::ZExt, from_w, to_w, args.symbol("src")};
-            return r.make_proto(r.prototypes.create_intrinsic(op));
+            return r.make_proto_desc(r.proto_descs.intern_intrinsic(op));
         })},
         {"trunc_int", native_proto(rt, "capabilities.intrinsics.trunc_int", [](Runtime::RuntimeContext& r) {
             auto args = frame_view(r, "capabilities.intrinsics.trunc_int");
@@ -158,7 +159,7 @@ Runtime::Value build_intrinsics_module(Runtime::RuntimeContext& rt) {
             uint8_t to_w = read_int_width(args, "to", "trunc_int");
             if (from_w <= to_w) throw std::runtime_error("capabilities.intrinsics.trunc_int: requires from > to");
             Runtime::CastOp op{CK::Trunc, from_w, to_w, args.symbol("src")};
-            return r.make_proto(r.prototypes.create_intrinsic(op));
+            return r.make_proto_desc(r.proto_descs.intern_intrinsic(op));
         })},
 
         // Float binary arithmetic -> bytes(width)
@@ -175,14 +176,14 @@ Runtime::Value build_intrinsics_module(Runtime::RuntimeContext& rt) {
             uint8_t from_w = read_int_width(args, "from", "int_to_float");
             uint8_t to_w = read_float_width(args, "to", "int_to_float");
             Runtime::CastOp op{args.flag("signed") ? CK::SIToFP : CK::UIToFP, from_w, to_w, args.symbol("src")};
-            return r.make_proto(r.prototypes.create_intrinsic(op));
+            return r.make_proto_desc(r.proto_descs.intern_intrinsic(op));
         })},
         {"float_to_int", native_proto(rt, "capabilities.intrinsics.float_to_int", [](Runtime::RuntimeContext& r) {
             auto args = frame_view(r, "capabilities.intrinsics.float_to_int");
             uint8_t from_w = read_float_width(args, "from", "float_to_int");
             uint8_t to_w = read_int_width(args, "to", "float_to_int");
             Runtime::CastOp op{args.flag("signed") ? CK::FPToSI : CK::FPToUI, from_w, to_w, args.symbol("src")};
-            return r.make_proto(r.prototypes.create_intrinsic(op));
+            return r.make_proto_desc(r.proto_descs.intern_intrinsic(op));
         })},
 
         // Comparisons -> bytes(1, 1) (0x01 / 0x00)
@@ -193,7 +194,7 @@ Runtime::Value build_intrinsics_module(Runtime::RuntimeContext& rt) {
                 throw std::runtime_error("capabilities.intrinsics.eq_bytes: width must be in 1..255");
             }
             Runtime::CmpOp op{CM::EqBytes, static_cast<uint8_t>(w), args.symbol("lhs"), args.symbol("rhs")};
-            return r.make_proto(r.prototypes.create_intrinsic(op));
+            return r.make_proto_desc(r.proto_descs.intern_intrinsic(op));
         })},
         {"lt_int",   make_signed_binop_factory<Runtime::CmpOp, CM::SLt, CM::ULt>(rt, "lt_int")},
         {"le_int",   make_signed_binop_factory<Runtime::CmpOp, CM::SLe, CM::ULe>(rt, "le_int")},

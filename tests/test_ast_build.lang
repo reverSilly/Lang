@@ -64,13 +64,14 @@ a_prog := #block(^(
 
 ! Pure Ast->Ast `ast.proto` constructor (zero RuntimeContext / zero `to_proto`) !
 a_proto_prog := #block(^( arena := $#deref(#field(#this, __parent)).arena ; ast := $#deref(#field(#this, __parent)).a_prog ; #break(#evaluate($#deref(#field(#this, __parent)).c_ast.proto)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-a_blk_p      := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).a_proto_prog ; \1 := $#deref(#field(#this, __parent)).a_false ; #break(#evaluate($#deref(#field(#this, __parent)).c_ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+a_pr_prog    := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := proto ; \0 := $#deref(#field(#this, __parent)).a_proto_prog ; #break(#evaluate($#deref(#field(#this, __parent)).c_ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+a_blk_p      := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).a_pr_prog ; \1 := $#deref(#field(#this, __parent)).a_false ; #break(#evaluate($#deref(#field(#this, __parent)).c_ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 a_blk_prog   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := deref ; \0 := $#deref(#field(#this, __parent)).a_blk_p ; #break(#evaluate($#deref(#field(#this, __parent)).c_ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 pure_proto_res := #block(^( ast := $#deref(#field(#this, __parent)).a_blk_prog ; #break(#evaluate($#deref(#field(#this, __parent)).c_run)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 cond := $.pure_proto_res == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 ! Stage into current compile-time env via `ast.to_proto` + `#block` !
-p_staged := #block(^( ast := $#deref(#field(#this, __parent)).a_prog ; #break(#evaluate($#deref(#field(#this, __parent)).c_ast.to_proto)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+p_staged := #block(^( ast := $#deref(#field(#this, __parent)).a_prog ; #break(#proto(#evaluate($#deref(#field(#this, __parent)).c_ast.proto_desc))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 staged_res := #block($.p_staged, $.caps.constants.\false) ;
 cond := $.staged_res == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
@@ -83,7 +84,7 @@ a_sym_hv := #block(^( arena := $#deref(#field(#this, __parent)).arena ; sym := h
 a_pfld   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := field ; \0 := $#deref(#field(#this, __parent)).a_parent ; \1 := $#deref(#field(#this, __parent)).a_sym_hv ; #break(#evaluate($#deref(#field(#this, __parent)).c_ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 a_pderef := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := deref ; \0 := $#deref(#field(#this, __parent)).a_pfld ; #break(#evaluate($#deref(#field(#this, __parent)).c_ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 a_pbrk   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := break ; \0 := $#deref(#field(#this, __parent)).a_pderef ; #break(#evaluate($#deref(#field(#this, __parent)).c_ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-p_host   := #block(^( ast := $#deref(#field(#this, __parent)).a_pbrk ; #break(#evaluate($#deref(#field(#this, __parent)).c_ast.to_proto)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+p_host   := #block(^( ast := $#deref(#field(#this, __parent)).a_pbrk ; #break(#proto(#evaluate($#deref(#field(#this, __parent)).c_ast.proto_desc))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 host_res := #block($.p_host, $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 cond := $.host_res == 77 ; #evaluate($.assert_true) ; #drop(.cond) ;
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../ast/Ast.h"
+#include "../runtime/EvalTask.h"
 #include "../runtime/Runtime.h"
 
 #include <coroutine>
@@ -12,60 +13,8 @@
 namespace reverSilly::Lang::Eval {
 
 using EvalOutcome = Runtime::EvalOutcome;
-
-struct EvalTask {
-    struct promise_type {
-        std::coroutine_handle<> continuation = std::noop_coroutine();
-        EvalOutcome result{};
-        std::exception_ptr exception = nullptr;
-
-        EvalTask get_return_object() noexcept {
-            return EvalTask{std::coroutine_handle<promise_type>::from_promise(*this)};
-        }
-        std::suspend_always initial_suspend() noexcept { return {}; }
-
-        struct FinalAwaiter {
-            bool await_ready() noexcept { return false; }
-            std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_type> h) noexcept {
-                return h.promise().continuation;
-            }
-            void await_resume() noexcept {}
-        };
-
-        FinalAwaiter final_suspend() noexcept { return {}; }
-        void return_value(EvalOutcome v) noexcept { result = std::move(v); }
-        void unhandled_exception() noexcept { exception = std::current_exception(); }
-    };
-
-    using Handle = std::coroutine_handle<promise_type>;
-    Handle handle{};
-
-    explicit EvalTask(Handle h) noexcept : handle(h) {}
-    EvalTask(EvalTask&& o) noexcept : handle(std::exchange(o.handle, {})) {}
-    EvalTask(const EvalTask&) = delete;
-    EvalTask& operator=(const EvalTask&) = delete;
-
-    ~EvalTask() {
-        if (handle) handle.destroy();
-    }
-
-    struct Awaiter {
-        Handle child;
-        bool await_ready() noexcept { return false; }
-        std::coroutine_handle<> await_suspend(std::coroutine_handle<> caller) noexcept {
-            child.promise().continuation = caller;
-            return child;
-        }
-        EvalOutcome await_resume() {
-            if (child.promise().exception) {
-                std::rethrow_exception(child.promise().exception);
-            }
-            return std::move(child.promise().result);
-        }
-    };
-
-    Awaiter operator co_await() && noexcept { return Awaiter{handle}; }
-};
+using EvalTask = Runtime::EvalTask;
+using EvalStep = Runtime::EvalStep;
 
 struct CoroEntry {
     struct promise_type {
@@ -113,9 +62,6 @@ public:
 
     explicit Evaluator(Runtime::RuntimeContext& runtime) : rt(runtime) {}
 
-    // Load-time materialization: resolve all FfiExternVal in `expr` into NativeProto before run().
-    void preload_ffi_externs(const Ast::ExprPtr& expr);
-
     Runtime::Value run(const Ast::ExprPtr& expr);
     Runtime::Value eval_proto_sync(uint64_t proto_addr, bool* out_is_break = nullptr);
     struct BlockSeed {
@@ -127,8 +73,6 @@ public:
         uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr);
 
 private:
-    std::exception_ptr child_exception_ = nullptr;
-    std::unordered_map<const Ast::FfiExternVal*, uint64_t> preloaded_ffi_protos_;
 
     struct ResumeAwaiter {
         Evaluator& ev;
