@@ -1,0 +1,12 @@
+diff --git a/compiler/analysis/static_analysis.dl b/compiler/analysis/static_analysis.dl
+index 3eca08a..17d6d39 100644
+--- a/compiler/analysis/static_analysis.dl
++++ b/compiler/analysis/static_analysis.dl
+@@ -28,6 +28,7 @@
+ #define K_BREAK           18
+ #define K_RESUME          19
+ #define K_MOVE            20
++#define K_PROTO           21
+ 
+ // ============================================================================
+ // EDB: Structural AST + AstConstProp Facts
