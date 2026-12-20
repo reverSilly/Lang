@@ -636,13 +636,13 @@ bool abstract_values_equal(const ShapeArena& shapes, const AbstractValue& a, con
         const ShapeLayout* sl = sl_of(ca->shape_addr);
         if (!sl || sl->size == 0) return true;
         if (ca->ptr == cb.ptr) return true;
-        return ca->ptr && cb.ptr && std::memcmp(ca->ptr, cb->ptr, sl->size) == 0;
+        return ca->ptr && cb.ptr && std::memcmp(ca->ptr, cb.ptr, sl->size) == 0;
     }
     if (const auto* fa = std::get_if<SymbolicFrame>(&a.data)) {
         const auto& fb = std::get<SymbolicFrame>(b.data);
         if (fa->frame_id != fb.frame_id) return false;
         if (fa->shape == fb.shape) return true;
-        return fa->shape && fb.shape && same_complete_frame_shape(*fa->shape, *fb.shape);
+        return fa->shape && fb.shape && same_complete_frame_shape(*fa->shape, *fb->shape);
     }
     if (const auto* sa = std::get_if<SymbolicSlot>(&a.data)) {
         return *sa == std::get<SymbolicSlot>(b.data);
