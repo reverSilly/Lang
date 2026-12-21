@@ -1,0 +1,196 @@
+From 378018123806878672d887b97cab42bab32244d4 Mon Sep 17 00:00:00 2001
+From: Gemini <gemini@google.com>
+Date: Mon, 21 Dec 2026 08:07:40 +0000
+Subject: [PATCH] fix(llvm,constprop): store static-frame seed shapes, fix
+ runtime attrs, and close constprop soundness holes
+
+---
+ compiler/backend/LlvmBackend.cpp     |  5 -----
+ compiler/backend/LlvmStaticFrame.cpp | 25 +++++++++++++------------
+ compiler/opt/AstConstProp.cpp        | 20 ++++++++++++++------
+ compiler/opt/AstConstProp.h          |  1 +
+ compiler/opt/AstConstPropLattice.cpp |  2 +-
+ 5 files changed, 29 insertions(+), 24 deletions(-)
+
+diff --git a/compiler/backend/LlvmBackend.cpp b/compiler/backend/LlvmBackend.cpp
+index c643e25..aa5fce3 100644
+--- a/compiler/backend/LlvmBackend.cpp
++++ b/compiler/backend/LlvmBackend.cpp
+@@ -300,14 +300,9 @@ llvm::FunctionCallee HybridLowerer::rt_fn(
+                 fn->addFnAttr(llvm::Attribute::NoReturn);
+                 fn->addFnAttr(llvm::Attribute::Cold);
+             } else if (sv == "lang_rt_scratch_mark" || sv == "lang_rt_frame_stack_mark" ||
+-                       sv == "lang_rt_this" || sv == "lang_rt_caller" || sv == "lang_rt_in" ||
+-                       sv == "lang_rt_symbol_byte_len" || sv == "lang_rt_symbol_byte_at" ||
+                        sv == "lang_rt_cli_arg_count" || sv == "lang_rt_extract_exit_code") {
+                 fn->addFnAttr(llvm::Attribute::getWithMemoryEffects(ctx_, llvm::MemoryEffects::readOnly()));
+                 fn->addFnAttr(llvm::Attribute::WillReturn);
+-            } else if (sv == "lang_rt_scratch_alloc" || sv == "lang_rt_scratch_push" ||
+-                       sv == "lang_rt_push_static_frame") {
+-                fn->addRetAttr(llvm::Attribute::NoAlias);
+             }
+         }
+     }
+diff --git a/compiler/backend/LlvmStaticFrame.cpp b/compiler/backend/LlvmStaticFrame.cpp
+index 98ad8a1..08b1a02 100644
+--- a/compiler/backend/LlvmStaticFrame.cpp
++++ b/compiler/backend/LlvmStaticFrame.cpp
+@@ -254,7 +254,7 @@ LoweredVal HybridLowerer::emit_call_sf_proto(
+ }
+ 
+ llvm::Value* HybridLowerer::emit_static_block_placed(
+-    const Ast::BuiltinExpr& b,
++    const Ast::BuiltinExpr& /*b*/,
+     const Ast::Expr* block_expr,
+     const Ast::ExprPtr& body,
+     llvm::ArrayRef<LoweredVal> seed_args,
+@@ -274,20 +274,21 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
+          llvm::ConstantPointerNull::get(ptr_ty_)},
+         ("sf.frame." + std::to_string(b_id)).c_str());
+ 
+-    // Store pre-evaluated seeds into exact offsets computed by AstConstProp::eval_block.
+-    for (size_t i = 0; i + 2 < seed_args.size(); i += 3) {
+-        const size_t seed_idx = i / 3;
+-        if (seed_idx >= fsum.seed_offsets.size()) break;
+-        const Ast::Expr* val_e = b.args[2 + i + 1].get();
+-        const Opt::AbstractValue* vav = cp_expr_summary(val_e);
+-        const Runtime::ShapeLayout* sl = (vav && cp_.rt)
+-            ? vav->shape_layout(cp_.rt->shapes)
+-            : nullptr;
+-        if (!sl) continue;
++    // Store pre-evaluated seeds into exact offsets/shapes computed by AstConstProp::eval_block.
++    // Never silently skip a seed: leaving a static-frame seed slot uninitialized causes UB.
++    const size_t num_seeds = seed_args.size() / 3;
++    if (fsum.seed_offsets.size() != num_seeds || fsum.seed_shapes.size() != num_seeds) {
++        throw std::runtime_error("LlvmBackend: static frame seed metadata count mismatch");
++    }
++    for (size_t seed_idx = 0; seed_idx < num_seeds; ++seed_idx) {
++        const Runtime::ShapeLayout* sl = fsum.seed_shapes[seed_idx];
++        if (!sl) {
++            throw std::runtime_error("LlvmBackend: static frame seed missing ShapeLayout");
++        }
+         emit_store_lowered_to_ptr(
+             emit_sf_offset_ptr(this_sf, fsum.seed_offsets[seed_idx], "sf.seed"),
+             intern_cp_shape(sl),
+-            seed_args[i + 1]);
++            seed_args[seed_idx * 3 + 1]);
+     }
+ 
+     const auto* ptr_sl = reinterpret_cast<const Runtime::ShapeLayout*>(cp_.rt->shapes.pointer_shape);
+diff --git a/compiler/opt/AstConstProp.cpp b/compiler/opt/AstConstProp.cpp
+index ff757e1..f62c4c5 100644
+--- a/compiler/opt/AstConstProp.cpp
++++ b/compiler/opt/AstConstProp.cpp
+@@ -187,7 +187,7 @@ private:
+         c.frame_escaped = c.frame_escaped || s.frame_escaped;
+         if (c.is_static_layout && s.is_static_layout && c.frame_id == s.frame_id && c.body_size == s.body_size &&
+             c.body_align == s.body_align && c.closed_shape == s.closed_shape && c.closed_src_offsets == s.closed_src_offsets &&
+-            c.seed_offsets == s.seed_offsets && c.break_shape == s.break_shape) {
++            c.seed_offsets == s.seed_offsets && c.seed_shapes == s.seed_shapes && c.break_shape == s.break_shape) {
+             return;
+         }
+         c.is_static_layout = false;
+@@ -197,6 +197,7 @@ private:
+         c.closed_shape = nullptr;
+         c.closed_src_offsets.clear();
+         c.seed_offsets.clear();
++        c.seed_shapes.clear();
+         if (c.break_shape != s.break_shape) c.break_shape = nullptr;
+     }
+ 
+@@ -859,15 +860,17 @@ private:
+             escape.mark_frame_escaped(child_fid);
+             fs.clobber_all_frames(&escape);
+             fs.cur().alloc_unknown_placeholder();
+-            record_frame_summary(block_expr, FrameSummary{block_expr, child_fid, false, 0, 1, nullptr, {}, {}, nullptr, true});
++            record_frame_summary(block_expr, FrameSummary{block_expr, child_fid, false, 0, 1, nullptr, {}, {}, {}, nullptr, true});
+             return {AbstractValue::shaped(ptr_sl), false};
+         }
+ 
+         std::vector<uint64_t> seed_offsets;
++        std::vector<const ShapeLayout*> seed_shapes;
+         auto make_child = [&](bool widen_seeds, const FrameEnv* rec_frame) {
+             FrameEnv c;
+             c.frame_id = child_fid;
+             seed_offsets.clear();
++            seed_shapes.clear();
+             for (size_t i = 2; i < args.size(); i += 3) {
+                 auto sym = read_const<SymbolId>(args[i].val, rt.shapes.symbol_shape);
+                 auto sm = read_const<uint8_t>(args[i + 2].val, rt.shapes.raw1_shape);
+@@ -895,13 +898,19 @@ private:
+                             }
+                         }
+                         const uint64_t off = c.alloc_slot(addr_of(seed_sl), SlotState::Live, *sm != 0, std::move(sval), aid);
++                        // Block seed arguments are never stripped by dead-slot rewriting, so
++                        // keeping seed slots live prevents dropping a `#drop` on a seed that
++                        // would otherwise remain bound when the frame closes or rebinds.
++                        escape.mark_slot_live(make_slot_key(c.frame_id, aid));
+                         if (!widened) escape.record_store(make_slot_key(c.frame_id, aid), args[i + 1].val);
+                         (void)c.dyn.bind(*sym, off, addr_of(seed_sl));
+                         seed_offsets.push_back(off);
++                        seed_shapes.push_back(seed_sl);
+                     } else {
+                         escape.mark_value_escaped(args[i + 1].val);
+                         uint32_t aid = 0;
+                         const uint64_t off = c.alloc_slot(0, SlotState::Live, *sm != 0, AbstractValue::top(), aid);
++                        escape.mark_slot_live(make_slot_key(c.frame_id, aid));
+                         (void)c.dyn.bind(*sym, off, 0);
+                         c.has_untracked_layout = true;
+                     }
+@@ -972,6 +981,7 @@ private:
+         FrameSummary fsum{block_expr, done.frame_id, done.is_closed_world(), done.dyn.peak_size,
+                           done.dyn.open_shape.align ? done.dyn.open_shape.align : 1, nullptr, {},
+                           done.is_closed_world() ? std::move(seed_offsets) : std::vector<uint64_t>{},
++                          done.is_closed_world() ? std::move(seed_shapes) : std::vector<const ShapeLayout*>{},
+                           done.break_acc.shape_layout(rt.shapes), blk_escaped};
+ 
+         if (done.flow == FlowState::Diverged && done.break_acc.is_bottom()) {
+@@ -1098,10 +1108,8 @@ private:
+ 
+     void clobber_current_frame(FrameEnv& f) {
+         escape.mark_frame_escaped(f.frame_id);
+-        for (auto& [off, slot] : f.slot_vals) {
++        for (auto& [_, slot] : f.slot_vals) {
+             escape.mark_value_escaped(slot.value);
+-            const FieldEntry* fe = f.dyn.find_direct_slot(off);
+-            if (fe && !fe->mutability()) continue;
+             const ShapeLayout* sl = slot.value.shape_layout(rt.shapes);
+             slot.value = sl ? AbstractValue::shaped(sl) : AbstractValue::top();
+         }
+@@ -1402,7 +1410,7 @@ ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptio
+             progress = false;
+             for (const auto& [e, rec] : analyzer.records) {
+                 if (!rec.visited || rec.target_slots.empty()) continue;
+-                bool keep_node = rec.target_slots_unknown;
++                bool keep_node = rec.target_slots_unknown || rec.may_trap_self;
+                 if (!keep_node) {
+                     for (SlotKey k : rec.target_slots) {
+                         if (!analyzer.escape.is_slot_dead(k)) { keep_node = true; break; }
+diff --git a/compiler/opt/AstConstProp.h b/compiler/opt/AstConstProp.h
+index 3a8b2db..d2eb69b 100644
+--- a/compiler/opt/AstConstProp.h
++++ b/compiler/opt/AstConstProp.h
+@@ -151,6 +151,7 @@ struct FrameSummary {
+     const Runtime::ShapeLayout* closed_shape = nullptr;
+     std::vector<uint64_t> closed_src_offsets;
+     std::vector<uint64_t> seed_offsets;
++    std::vector<const Runtime::ShapeLayout*> seed_shapes;
+     const Runtime::ShapeLayout* break_shape = nullptr;
+     bool frame_escaped = true;
+ };
+diff --git a/compiler/opt/AstConstPropLattice.cpp b/compiler/opt/AstConstPropLattice.cpp
+index 91e2ad5..8b0397a 100644
+--- a/compiler/opt/AstConstPropLattice.cpp
++++ b/compiler/opt/AstConstPropLattice.cpp
+@@ -469,7 +469,7 @@ void FrameEnv::clobber_all(EscapeSink* sink) {
+ 
+ void FrameEnv::weaken_mut_slots(const ShapeArena&, EscapeSink* sink) {
+     for (const FieldEntry& fe : dyn.entries) {
+-        if (!fe.mutability()) continue;
++        if (!fe.mutability() && fe.slot_state() == SlotState::Live) continue;
+         if (fe.slot_state() == SlotState::Uninitialized) has_untracked_layout = true;
+         auto it = slot_vals.find(fe.offset());
+         if (it == slot_vals.end()) continue;
+-- 
+2.39.5
+
