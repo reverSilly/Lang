@@ -649,9 +649,10 @@ bool frame_stacks_equal(const ShapeArena& shapes, const FrameStack& a, const Fra
             fa.has_untracked_layout != fb.has_untracked_layout ||
             fa.has_untracked_binds != fb.has_untracked_binds ||
             fa.has_external_effect != fb.has_external_effect ||
-            fa.dyn.open_shape.size != fb.dyn.open_shape.size ||
-            fa.dyn.open_shape.align != fb.dyn.open_shape.align ||
-            fa.dyn.peak_size != fb.dyn.peak_size ||
+            (!fa.has_untracked_layout && (
+                fa.dyn.open_shape.size != fb.dyn.open_shape.size ||
+                fa.dyn.open_shape.align != fb.dyn.open_shape.align ||
+                fa.dyn.peak_size != fb.dyn.peak_size)) ||
             fa.dyn.entries.size() != fb.dyn.entries.size() ||
             !abstract_values_equal(shapes, fa.break_acc, fb.break_acc)) {
             return false;

@@ -1098,8 +1098,10 @@ private:
 
     void clobber_current_frame(FrameEnv& f) {
         escape.mark_frame_escaped(f.frame_id);
-        for (auto& [_, slot] : f.slot_vals) {
+        for (auto& [off, slot] : f.slot_vals) {
             escape.mark_value_escaped(slot.value);
+            const FieldEntry* fe = f.dyn.find_direct_slot(off);
+            if (fe && !fe->mutability()) continue;
             const ShapeLayout* sl = slot.value.shape_layout(rt.shapes);
             slot.value = sl ? AbstractValue::shaped(sl) : AbstractValue::top();
         }
