@@ -300,14 +300,9 @@ llvm::FunctionCallee HybridLowerer::rt_fn(
                 fn->addFnAttr(llvm::Attribute::NoReturn);
                 fn->addFnAttr(llvm::Attribute::Cold);
             } else if (sv == "lang_rt_scratch_mark" || sv == "lang_rt_frame_stack_mark" ||
-                       sv == "lang_rt_this" || sv == "lang_rt_caller" || sv == "lang_rt_in" ||
-                       sv == "lang_rt_symbol_byte_len" || sv == "lang_rt_symbol_byte_at" ||
                        sv == "lang_rt_cli_arg_count" || sv == "lang_rt_extract_exit_code") {
                 fn->addFnAttr(llvm::Attribute::getWithMemoryEffects(ctx_, llvm::MemoryEffects::readOnly()));
                 fn->addFnAttr(llvm::Attribute::WillReturn);
-            } else if (sv == "lang_rt_scratch_alloc" || sv == "lang_rt_scratch_push" ||
-                       sv == "lang_rt_push_static_frame") {
-                fn->addRetAttr(llvm::Attribute::NoAlias);
             }
         }
     }
@@ -822,7 +817,7 @@ std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
     if (b.kind == K::Allocate || b.kind == K::AllocateVal) {
         if (const Opt::AbstractValue* av = cp_expr_summary(expr)) {
             if (const auto* ss = std::get_if<Opt::SymbolicSlot>(&av->data);
-                ss && ss->frame_id == fn_ctx_.cur_sf_cp_fid) {
+                ss && ss->alloc_id != 0 && ss->target_shape && ss->frame_id == fn_ctx_.cur_sf_cp_fid) {
                 handled = true;
                 auto arg0 = lower_expr(b.args[0]);
                 if (!arg0) return std::nullopt;

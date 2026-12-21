@@ -103,8 +103,12 @@ private:
                     out_.cp_expr_ptr_unknown.push_back(eid);
                 }
             } else if (const auto* ss = std::get_if<Opt::SymbolicSlot>(&val.data)) {
-                if (auto fit = cp_fid_to_eid.find(ss->frame_id); fit != cp_fid_to_eid.end()) {
-                    out_.cp_expr_ptr_slot.emplace_back(eid, fit->second);
+                if (ss->alloc_id != 0) {
+                    if (auto fit = cp_fid_to_eid.find(ss->frame_id); fit != cp_fid_to_eid.end()) {
+                        out_.cp_expr_ptr_slot.emplace_back(eid, fit->second);
+                    } else {
+                        out_.cp_expr_ptr_unknown.push_back(eid);
+                    }
                 } else {
                     out_.cp_expr_ptr_unknown.push_back(eid);
                 }
