@@ -25,7 +25,7 @@ uint64_t pack_u64(int32_t hi, int32_t lo) noexcept {
 
 class FactExtractor {
 public:
-    ExtractedFacts run(const Ast::ExprPtr& root, const Opt::ConstPropResult& cp) {
+    ExtractedFacts run(const Ast::ExprPtr& root, const Opt::ConstPropAnalysis& cp) {
         out_.index = AstIndex::build(root);
         if (!root) return std::move(out_);
 
@@ -57,7 +57,7 @@ public:
 
 private:
     std::optional<int32_t> resolve_cp_proto(
-        const AstIndex& idx, const Opt::ConstPropResult& cp, const Ast::Expr* arg_e) const {
+        const AstIndex& idx, const Opt::ConstPropAnalysis& cp, const Ast::Expr* arg_e) const {
         if (!cp.rt) return std::nullopt;
         if (auto it = cp.exprs.find(arg_e); it != cp.exprs.end()) {
             if (const auto* sp = std::get_if<Opt::SymbolicProto>(&it->second.value.data); sp && sp->desc) {
@@ -75,7 +75,7 @@ private:
         return std::nullopt;
     }
 
-    void emit_constprop_facts(const AstIndex& idx, const Opt::ConstPropResult& cp) {
+    void emit_constprop_facts(const AstIndex& idx, const Opt::ConstPropAnalysis& cp) {
         std::unordered_map<uint32_t, int32_t> cp_fid_to_eid;
         cp_fid_to_eid.emplace(0u, 0);
         for (const auto& [expr, ei] : cp.exprs) {
@@ -217,7 +217,7 @@ bool static_analysis_available() noexcept {
 #endif
 }
 
-ExtractedFacts extract_facts(const Ast::ExprPtr& root, const Opt::ConstPropResult& cp) {
+ExtractedFacts extract_facts(const Ast::ExprPtr& root, const Opt::ConstPropAnalysis& cp) {
     return FactExtractor().run(root, cp);
 }
 
@@ -259,7 +259,7 @@ std::string AnalysisResult::describe_expr(const Ast::Expr* expr) const {
     return oss.str();
 }
 
-AnalysisResult analyze_ast(const Ast::ExprPtr& root, const Opt::ConstPropResult& cp) {
+AnalysisResult analyze_ast(const Ast::ExprPtr& root, const Opt::ConstPropAnalysis& cp) {
     AnalysisResult res;
     if (!root) return res;
 
@@ -358,9 +358,8 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root, const Opt::ConstPropResult&
 
 AnalysisResult analyze_ast(const Ast::ExprPtr& root) {
     Opt::ConstPropOptions opts;
-    opts.analyze_only = true;
     opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
-    return analyze_ast(root, Opt::const_propagation(root, opts));
+    return analyze_ast(root, Opt::analyze_ast(root, opts));
 }
 
 } // namespace reverSilly::Lang::Analysis

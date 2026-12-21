@@ -31,10 +31,15 @@ namespace {
 // std::deque guarantees pointer stability on emplace_back.
 struct AstArena {
     std::deque<Ast::ExprPtr> nodes;
+    std::deque<std::shared_ptr<const Opt::ConstPropAnalysis>> analyses;
 
     uint64_t alloc(Ast::ExprPtr expr) {
         nodes.push_back(std::move(expr));
         return reinterpret_cast<uint64_t>(&nodes.back());
+    }
+    uint64_t alloc_analysis(std::shared_ptr<const Opt::ConstPropAnalysis> an) {
+        analyses.push_back(std::move(an));
+        return reinterpret_cast<uint64_t>(&analyses.back());
     }
 };
 
@@ -61,6 +66,33 @@ AstArena* load_ast_arena(const StructView& args) {
 }
 Ast::ExprPtr load_ast_node(uint64_t h) {
     return *load_handle_ptr<const Ast::ExprPtr>(h, "capabilities.ast: null AST handle");
+}
+std::shared_ptr<const Opt::ConstPropAnalysis> load_analysis_handle(uint64_t h) {
+    auto* slot = load_handle_ptr<std::shared_ptr<const Opt::ConstPropAnalysis>>(
+        h, "capabilities.opt: null analysis handle");
+    if (!*slot) {
+        throw std::runtime_error("capabilities.opt: analysis handle already released");
+    }
+    return *slot;
+}
+Opt::ConstPropOptions parse_constprop_options(const StructView& args, const char* ctx) {
+    Opt::ConstPropOptions opts;
+    if (auto o = args.try_struct("options")) {
+        if (o->try_field_ptr("enabled"))           opts.enabled = o->flag("enabled");
+        if (o->try_field_ptr("max_struct_fields")) opts.max_struct_fields = static_cast<size_t>(o->u64("max_struct_fields"));
+        if (o->try_field_ptr("max_struct_depth"))  opts.max_struct_depth = static_cast<size_t>(o->u64("max_struct_depth"));
+        if (auto tp = o->try_symbol_name("trap_policy")) {
+            if (*tp == "preserve")    opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
+            else if (*tp == "warn")   opts.trap_policy = Opt::TrapPolicy::WarnOnGuaranteedTrap;
+            else if (*tp == "reject") opts.trap_policy = Opt::TrapPolicy::RejectUnconditional;
+            else {
+                throw std::runtime_error(
+                    std::string(ctx) + ": unsupported options.trap_policy '" +
+                    std::string(*tp) + "' (expected 'preserve', 'warn', or 'reject')");
+            }
+        }
+    }
+    return opts;
 }
 FrontendArena* load_frontend_arena(const StructView& args) {
     return load_handle_ptr<FrontendArena>(args.u64("fe"), "capabilities.syntax: null frontend handle");
@@ -458,7 +490,12 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
                     read_stack_options(*opts, "capabilities.backends.llvm.emit", emit_opts.frame_bytes, emit_opts.scratch_bytes);
                 }
 
-                Backend::LlvmEmitResult res = Backend::emit_llvm(expr, emit_opts);
+                std::shared_ptr<const Opt::ConstPropAnalysis> an;
+                if (args.try_field_ptr("analysis")) {
+                    uint64_t ah = args.u64("analysis");
+                    if (ah != 0) an = load_analysis_handle(ah);
+                }
+                Backend::LlvmEmitResult res = Backend::emit_llvm(expr, emit_opts, an.get());
                 return build_emit_artifact(
                     r, (res.kind == Backend::LlvmEmitKind::Ir) ? "ir" : "object", res.format,
                     res.arch, res.os, res.abi, "lang_user_main", res.bytes);
@@ -494,27 +531,48 @@ Runtime::Value build_opt_module(Runtime::RuntimeContext& rt) {
                 {"changed", r.push<uint8_t>(r.shapes.raw1_shape, changed)},
             });
         })},
+        {"analyze", native_proto(rt, "capabilities.opt.analyze", [](Runtime::RuntimeContext& r) {
+            auto args = frame_view(r, "capabilities.opt.analyze");
+            AstArena* arena = load_ast_arena(args);
+            Ast::ExprPtr expr = load_ast_node(args.u64("ast"));
+            Opt::ConstPropOptions opts = parse_constprop_options(args, "capabilities.opt.analyze");
+
+            auto an = std::make_shared<Opt::ConstPropAnalysis>(Opt::analyze_ast(expr, opts));
+            for (const auto& d : an->diagnostics) {
+                if (d.severity == Opt::Diagnostic::Severity::Error) {
+                    throw std::runtime_error("capabilities.opt.analyze: " + d.message);
+                }
+            }
+            return build_struct(r, {
+                {"analysis", r.make_handle(arena->alloc_analysis(std::move(an)))},
+            });
+        })},
+        {"rewrite", native_proto(rt, "capabilities.opt.rewrite", [](Runtime::RuntimeContext& r) {
+            auto args = frame_view(r, "capabilities.opt.rewrite");
+            AstArena* arena = load_ast_arena(args);
+            Ast::ExprPtr expr = load_ast_node(args.u64("ast"));
+            auto an = load_analysis_handle(args.u64("analysis"));
+
+            Opt::RewriteResult res = Opt::rewrite_ast(expr, *an);
+            return build_struct(r, {
+                {"ast",     r.make_handle(arena->alloc(std::move(res.root)))},
+                {"changed", r.push<uint8_t>(r.shapes.raw1_shape, res.changed ? 1 : 0)},
+            });
+        })},
+        {"release_analysis", native_proto(rt, "capabilities.opt.release_analysis", [](Runtime::RuntimeContext& r) {
+            auto args = frame_view(r, "capabilities.opt.release_analysis");
+            uint64_t h = args.u64("analysis");
+            if (h != 0) {
+                auto* slot = reinterpret_cast<std::shared_ptr<const Opt::ConstPropAnalysis>*>(h);
+                slot->reset();
+            }
+            return r.make_unit();
+        })},
         {"const_propagation", native_proto(rt, "capabilities.opt.const_propagation", [](Runtime::RuntimeContext& r) {
             auto args = frame_view(r, "capabilities.opt.const_propagation");
             AstArena* arena = load_ast_arena(args);
             Ast::ExprPtr expr = load_ast_node(args.u64("ast"));
-
-            Opt::ConstPropOptions opts;
-            if (auto o = args.try_struct("options")) {
-                if (o->try_field_ptr("enabled"))           opts.enabled = o->flag("enabled");
-                if (o->try_field_ptr("max_struct_fields")) opts.max_struct_fields = static_cast<size_t>(o->u64("max_struct_fields"));
-                if (o->try_field_ptr("max_struct_depth"))  opts.max_struct_depth = static_cast<size_t>(o->u64("max_struct_depth"));
-                if (auto tp = o->try_symbol_name("trap_policy")) {
-                    if (*tp == "preserve")    opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
-                    else if (*tp == "warn")   opts.trap_policy = Opt::TrapPolicy::WarnOnGuaranteedTrap;
-                    else if (*tp == "reject") opts.trap_policy = Opt::TrapPolicy::RejectUnconditional;
-                    else {
-                        throw std::runtime_error(
-                            "capabilities.opt.const_propagation: unsupported options.trap_policy '" +
-                            std::string(*tp) + "' (expected 'preserve', 'warn', or 'reject')");
-                    }
-                }
-            }
+            Opt::ConstPropOptions opts = parse_constprop_options(args, "capabilities.opt.const_propagation");
 
             Opt::ConstPropResult res = Opt::const_propagation(expr, opts);
             for (const auto& d : res.diagnostics) {

@@ -15,29 +15,47 @@ ast  := #evaluate($.c_syn.parse) ; #drop(.src) ;
 p_stage := #proto(#evaluate($.c_ast.proto_desc)) ; #drop(.ast) ;
 #evaluate($.p_stage) ; #drop(.p_stage) ;
 
-! Run Core AST optimization convergence loop (inline_small_protos <-> const_propagation) !
+! Run Core AST optimization convergence loop (inline_small_protos <-> analyze/rewrite) !
 c_opt     := $.caps.opt ;
 opt_T     := $.caps.constants.\true ;
 opt_ast   := #allocate_val($.ast, $.opt_T) ;
+opt_an    := #allocate_val($.ast, $.opt_T) ;
 opt_round := #allocate_val(0, $.opt_T) ;
 opt_more  := #allocate_val(true, $.opt_T) ;
 (
     r_inl := #block($.ev, $.F, f, $.c_opt.inline_small_protos, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F) ;
-    r_cp  := #block($.ev, $.F, f, $.c_opt.const_propagation,   $.F, arena, $.arena, $.F, ast, $.r_inl.ast, $.F) ;
-    .opt_ast = $.r_cp.ast ;
+    r_an  := #block($.ev, $.F, f, $.c_opt.analyze,             $.F, arena, $.arena, $.F, ast, $.r_inl.ast, $.F) ;
+    r_rw  := #block($.ev, $.F, f, $.c_opt.rewrite,             $.F, arena, $.arena, $.F, ast, $.r_inl.ast, $.F, analysis, $.r_an.analysis, $.F) ;
+    .opt_ast = $.r_rw.ast ;
     .opt_round = $.opt_round + 1 ;
-    .opt_more = #branch($.r_cp.changed, ^( $.opt_round < 6 ), ^( #branch($.r_inl.changed, ^( $.opt_round < 6 ), ^( false )) )) ;
-    #drop(.r_inl) ; #drop(.r_cp)
+    .opt_more = #branch($.r_rw.changed, ^( $.opt_round < 6 ), ^( #branch($.r_inl.changed, ^( $.opt_round < 6 ), ^( false )) )) ;
+    #branch($.opt_more.__raw, ^(
+        #block($.ev, $.F, f, $.c_opt.release_analysis, $.F, analysis, $.r_an.analysis, $.F)
+    ), ^(
+        #branch($.r_rw.changed, ^(
+            #block($.ev, $.F, f, $.c_opt.release_analysis, $.F, analysis, $.r_an.analysis, $.F) ;
+            r_fin := #block($.ev, $.F, f, $.c_opt.analyze, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F) ;
+            .opt_an = $.r_fin.analysis ;
+            #drop(.r_fin)
+        ), ^(
+            .opt_an = $.r_an.analysis
+        ))
+    )) ;
+    #drop(.r_inl) ; #drop(.r_an) ; #drop(.r_rw)
 ) while $.opt_more ;
 #drop(.ast) ;
 ast := $.opt_ast ;
-#drop(.opt_ast) ; #drop(.opt_round) ; #drop(.opt_more) ; #drop(.opt_T) ; #drop(.c_opt) ;
+analysis := $.opt_an ;
+#drop(.opt_ast) ; #drop(.opt_an) ; #drop(.opt_round) ; #drop(.opt_more) ; #drop(.opt_T) ;
 
-! Emit relocatable object file Artifact from LLVM backend !
+! Emit relocatable object file Artifact from LLVM backend using converged analysis handle !
 options := $#block(^( #this ), $.F, kind, object, $.F, opt_level, O2, $.F) ;
 art := #evaluate($.caps.backends.llvm.emit) ;
+#block($.ev, $.F, f, $.c_opt.release_analysis, $.F, analysis, $.analysis, $.F) ;
 #drop(.options) ;
+#drop(.analysis) ;
 #drop(.ast) ;
+#drop(.c_opt) ;
 
 ! Write `.o` bytes to `cli.at(2)` !
 path  := $#block($.cli_at, $.F, fn, $.caps.cli.at, $.F, i, 2, $.F) ;

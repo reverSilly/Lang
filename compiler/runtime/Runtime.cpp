@@ -142,7 +142,8 @@ Value RuntimeContext::deref(const PointerLayout& ptr) {
     }
     if (active_coro) {
         auto found = active_coro->find_slot_in_chain(ptr.addr);
-        if (found.entry && found.entry->slot_state() != SlotState::Live) {
+        if (!slot_deref_allowed(found.entry != nullptr,
+                                found.entry ? found.entry->slot_state() : SlotState::Live)) {
             throw std::runtime_error("#deref: cannot read Uninitialized slot");
         }
     }
@@ -167,9 +168,8 @@ void RuntimeContext::write(const PointerLayout& dst_ptr, Value val) {
 
     const auto src = bytes(val);
     if (found.entry) {
-        bool allowed = (found.entry->slot_state() == SlotState::Uninitialized) ||
-                       (dst_ptr.mutability == 1 && found.entry->mutability() == 1);
-        if (!allowed) {
+        if (!slot_write_allowed(true, found.entry->slot_state(),
+                                dst_ptr.mutability == 1, found.entry->mutability() == 1)) {
             throw std::runtime_error("#write: cannot overwrite immutable Live slot");
         }
         if (!src.empty()) {

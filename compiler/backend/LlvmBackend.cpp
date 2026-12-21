@@ -56,22 +56,28 @@ HybridLowerer::HybridLowerer(llvm::LLVMContext& ctx, llvm::Module& mod)
       shape_layout_ty_(llvm::StructType::create(
           ctx, {i64_ty_, i64_ty_, field_map_ty_}, "LangShapeLayout")) {}
 
-void HybridLowerer::emit_entry(const Ast::ExprPtr& root) {
+void HybridLowerer::emit_entry(const Ast::ExprPtr& root, const Opt::ConstPropAnalysis* analysis) {
     if (!root) {
         throw std::runtime_error("LlvmBackend: null AST root");
     }
-    Opt::ConstPropOptions cp_opts;
-    cp_opts.analyze_only = true;
-    cp_opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
-    cp_ = Opt::const_propagation(root, cp_opts);
-    analysis_ = Analysis::analyze_ast(root, cp_);
+    cp_ = analysis;
     cp_fid_to_eid_.clear();
-    cp_fid_to_eid_.emplace(0u, 0);
-    for (const auto& [blk_e, ei] : cp_.exprs) {
-        if (!ei.frame) continue;
-        if (auto eid = analysis_.index ? analysis_.index->expr_id(blk_e) : std::nullopt) {
-            cp_fid_to_eid_.emplace(ei.frame->frame_id, *eid);
+    if (cp_) {
+        if (cp_->analyzed_root != root.get()) {
+            throw std::runtime_error(
+                "LlvmBackend: ConstPropAnalysis does not match AST root");
         }
+        analysis_ = Analysis::analyze_ast(root, *cp_);
+        cp_fid_to_eid_.emplace(0u, 0);
+        for (const auto& [blk_e, ei] : cp_->exprs) {
+            if (!ei.frame) continue;
+            if (auto eid = analysis_.index ? analysis_.index->expr_id(blk_e) : std::nullopt) {
+                cp_fid_to_eid_.emplace(ei.frame->frame_id, *eid);
+            }
+        }
+    } else {
+        analysis_ = Analysis::AnalysisResult{};
+        analysis_.index = Analysis::AstIndex::build(root);
     }
 
     const_ctx_gv_ = new llvm::GlobalVariable(
@@ -474,8 +480,8 @@ void HybridLowerer::emit_copy_typed_value(
 
 void HybridLowerer::emit_store_static_place_as_ptr(llvm::Value* dst_ptr, const StaticPlace& p) {
     llvm::Value* addr_i64 = builder_.CreatePtrToInt(emit_static_place_ptr(p), i64_ty_);
-    const Runtime::ShapeLayout* frame_sl = (p.is_frame && p.frame_shape && cp_.rt)
-        ? reinterpret_cast<const Runtime::ShapeLayout*>(p.frame_shape->dyn.intern_open_shape(cp_.rt->shapes))
+    const Runtime::ShapeLayout* frame_sl = (p.is_frame && p.frame_shape && cp_ && cp_->rt)
+        ? reinterpret_cast<const Runtime::ShapeLayout*>(p.frame_shape->dyn.intern_open_shape(cp_->rt->shapes))
         : nullptr;
     llvm::Value* target_sh = p.is_frame
         ? emit_cp_shape_addr(frame_sl)
@@ -769,7 +775,7 @@ std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
     if (b.kind == K::This) {
         handled = true;
         const Opt::AbstractFrameShape* fsh = nullptr;
-        if (const Opt::AbstractValue* av = cp_expr_summary(expr); av && cp_.rt) {
+        if (const Opt::AbstractValue* av = cp_expr_summary(expr); av && cp_ && cp_->rt) {
             if (const auto* sf = std::get_if<Opt::SymbolicFrame>(&av->data)) {
                 fsh = sf->shape.get();
             }
@@ -795,8 +801,8 @@ std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
         handled = true;
         if (!lower_expr(b.args[0])) return std::nullopt;
         if (!lower_expr(b.args[1])) return std::nullopt;
-        if (cp_.rt) {
-            if (auto ok = cp_.const_as<uint8_t>(expr, cp_.rt->shapes.raw1_shape)) {
+        if (cp_ && cp_->rt) {
+            if (auto ok = cp_->const_as<uint8_t>(expr, cp_->rt->shapes.raw1_shape)) {
                 return ConstAstVal{*ok ? &true_raw1_ast_val_ : &false_raw1_ast_val_};
             }
         }
@@ -843,7 +849,7 @@ std::optional<LoweredVal> HybridLowerer::lower_memory_builtin(const Ast::Builtin
         auto ptr_val = lower_expr(b.args[0]);
         if (!ptr_val) return std::nullopt;
         if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val); sp && !sp->is_frame) {
-            if (const Opt::AbstractValue* av = cp_expr_summary(expr); av && cp_.rt) {
+            if (const Opt::AbstractValue* av = cp_expr_summary(expr); av && cp_ && cp_->rt) {
                 if (const auto* sf = std::get_if<Opt::SymbolicFrame>(&av->data)) {
                     if (auto fit = cp_fid_to_eid_.find(sf->frame_id);
                         fit != cp_fid_to_eid_.end() && fit->second > 0 && analysis_.static_frames.contains(fit->second)) {
@@ -923,8 +929,8 @@ std::optional<LoweredVal> HybridLowerer::lower_control_builtin(
         auto cond_val = lower_expr(b.args[0]);
         if (!cond_val) return std::nullopt;
         std::optional<uint8_t> const_cond = try_const_raw1(*cond_val);
-        if (!const_cond && cp_.rt) {
-            const_cond = cp_.const_as<uint8_t>(b.args[0].get(), cp_.rt->shapes.raw1_shape);
+        if (!const_cond && cp_ && cp_->rt) {
+            const_cond = cp_->const_as<uint8_t>(b.args[0].get(), cp_->rt->shapes.raw1_shape);
         }
         if (const_cond) {
             cond_sc.reset_now();
@@ -1126,11 +1132,11 @@ std::optional<LoweredVal> HybridLowerer::lower_expr(const Ast::ExprPtr& expr) {
     if (!expr) {
         throw std::runtime_error("LlvmBackend: null ExprPtr");
     }
-    if (!std::holds_alternative<Ast::ValueExpr>(expr->node) && cp_.rt) {
-        if (const Opt::ExprInfo* ei = cp_.info(expr.get()); ei && ei->is_pure && ei->value.is_const()) {
+    if (!std::holds_alternative<Ast::ValueExpr>(expr->node) && cp_ && cp_->rt) {
+        if (const Opt::ExprInfo* ei = cp_->info(expr.get()); ei && ei->is_pure && ei->value.is_const()) {
             try {
                 auto av = std::make_unique<Ast::AstValue>(
-                    Runtime::reify_ast_value(*cp_.rt, std::get<Runtime::Value>(ei->value.data)));
+                    Runtime::reify_ast_value(*cp_->rt, std::get<Runtime::Value>(ei->value.data)));
                 const Ast::AstValue* ptr = av.get();
                 cp_folded_vals_.push_back(std::move(av));
                 return ConstAstVal{ptr};
@@ -1185,7 +1191,7 @@ std::string llvm_backend_version() {
     return {};
 }
 
-LlvmEmitResult emit_llvm(const Ast::ExprPtr&, const LlvmEmitOptions&) {
+LlvmEmitResult emit_llvm(const Ast::ExprPtr&, const LlvmEmitOptions&, const Opt::ConstPropAnalysis*) {
     throw std::runtime_error(
         "LLVM backend is not enabled in this build (configure CMake with -DLANG_ENABLE_LLVM=ON)");
 }
@@ -1307,7 +1313,7 @@ std::string llvm_backend_version() {
     return LLVM_VERSION_STRING;
 }
 
-LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast, const LlvmEmitOptions& opts) {
+LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast, const LlvmEmitOptions& opts, const Opt::ConstPropAnalysis* analysis) {
     ensure_llvm_native_target_initialized();
 
     const std::string triple_str = opts.target_triple.empty()
@@ -1346,7 +1352,7 @@ LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast, const LlvmEmitOptions& opts) {
         llvm::ConstantInt::get(i64_ty, opts.scratch_bytes), "lang_root_scratch_bytes");
 
     Detail::HybridLowerer lowerer(ctx, mod);
-    lowerer.emit_entry(ast);
+    lowerer.emit_entry(ast, analysis);
 
     std::string verify_err;
     llvm::raw_string_ostream verify_os(verify_err);

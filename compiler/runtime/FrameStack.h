@@ -212,4 +212,18 @@ public:
     size_t live_count() const noexcept { return slots_.size() - free_list_.size(); }
 };
 
+// SSOT slot access rules shared by Runtime::RuntimeContext and Opt::AstConstProp (RFC-010 §3.2).
+// `hits_slot_head` is true iff the target address equals the slot's start address (byte offset == 0).
+inline bool slot_deref_allowed(bool hits_slot_head, SlotState state) noexcept {
+    return !hits_slot_head || state == SlotState::Live;
+}
+
+inline bool slot_write_allowed(bool hits_slot_head, SlotState state,
+                               bool ptr_mut, bool slot_mut) noexcept {
+    if (hits_slot_head) {
+        return state == SlotState::Uninitialized || (ptr_mut && slot_mut);
+    }
+    return ptr_mut;
+}
+
 } // namespace reverSilly::Lang::Runtime

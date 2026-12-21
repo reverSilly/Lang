@@ -1,0 +1,198 @@
+#pragma once
+
+#include "AstConstPropInternal.h"
+
+#include <algorithm>
+#include <cassert>
+#include <cstddef>
+#include <cstring>
+#include <optional>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace reverSilly::Lang::Opt::Detail {
+
+struct EvalRes {
+    AbstractValue val = AbstractValue::bottom();
+    bool pure = false;
+};
+
+inline uint64_t subfield_byte_offset(const Runtime::ShapeLayout* root, const std::vector<uint32_t>& path) noexcept {
+    uint64_t off = 0;
+    const Runtime::ShapeLayout* cur = root;
+    for (uint32_t idx : path) {
+        if (!cur || idx >= cur->fields.count) return UINT64_MAX;
+        const Runtime::FieldEntry& fe = cur->fields.entries_begin()[idx];
+        off += fe.offset();
+        cur = sl_of(fe.sub_shape_addr());
+    }
+    return off;
+}
+
+inline int expected_arity(Ast::BuiltinKind k) noexcept {
+    using K = Ast::BuiltinKind;
+    switch (k) {
+        case K::This: case K::Caller: case K::In: return 0;
+        case K::Shape: case K::Proto: case K::Touch: case K::Drop: case K::Move: case K::Deref:
+        case K::Break: case K::Destroy: case K::CoroRootFrame: case K::Evaluate: return 1;
+        case K::Allocate: case K::AllocateVal: case K::Bind:
+        case K::Field: case K::Write: case K::Resume: return 2;
+        case K::Branch: case K::New: return 3;
+        case K::Block: return -1;
+    }
+    return -1;
+}
+
+class Analyzer {
+public:
+    Runtime::RuntimeContext& rt;
+    Utility::VirtualStack& pool;
+    const ConstPropOptions& opts;
+    ConstPropStats& stats;
+    std::vector<Diagnostic>& diagnostics;
+    std::unordered_map<uint64_t, size_t> diag_index_;
+    std::unordered_map<const Ast::Expr*, ExprRecord> records;
+    std::unordered_map<const Ast::Expr*, FrameSummary> frame_summaries;
+    std::unordered_map<const Ast::Expr*, const Runtime::ShapeLayout*> intrinsic_frame_shapes;
+    EscapeSink escape;
+
+    Analyzer(Runtime::RuntimeContext& r, Utility::VirtualStack& p, const ConstPropOptions& o,
+             ConstPropStats& st, std::vector<Diagnostic>& diags)
+        : rt(r), pool(p), opts(o), stats(st), diagnostics(diags) {}
+
+    void run(const Ast::ExprPtr& root);
+
+    struct ResolvedSlot { FrameEnv* frame = nullptr; Runtime::FieldEntry* fe = nullptr; AbstractSlot* slot = nullptr; bool trapped = false; };
+
+private:
+    static constexpr size_t kMaxConstUnroll = 8;
+    static constexpr size_t kMaxUnrollDepth = 64;
+    static constexpr size_t kMaxUnrollSteps = 16;
+
+    struct ActiveProto {
+        const Ast::Expr* body = nullptr;
+        bool is_block = false;
+        bool hit_rec = false;
+        bool hit_cross_frame_rec = false;
+        bool in_fixpoint = false;
+        uint32_t entry_dyn_depth = 0;
+        size_t unroll_steps = 0;
+        uint32_t entry_frame_id = 0;
+        size_t entry_stack_depth = 0;
+        std::optional<FrameStack> back_acc;
+        std::optional<FrameEnv> rec_call_frame;
+        AbstractValue ret_val = AbstractValue::bottom();
+    };
+
+    std::pair<ActiveProto*, size_t> find_outermost_active(const Ast::Expr* body) noexcept {
+        ActiveProto* first = nullptr;
+        size_t count = 0;
+        for (auto& ap : active_protos_) {
+            if (ap.body == body) {
+                if (!first) first = &ap;
+                ++count;
+            }
+        }
+        return {first, count};
+    }
+
+    std::vector<ActiveProto> active_protos_;
+    std::unordered_set<const Ast::Expr*> escaped_protos_;
+    std::unordered_map<const Ast::Expr*, AbstractValue> value_expr_cache_;
+    uint32_t next_block_frame_id_ = 1;
+    uint32_t dynamic_branch_depth_ = 0;
+    bool has_unknown_call_ = false;
+
+    uint32_t frame_id_for_block(const Ast::Expr* block_expr, const FrameStack& fs) {
+        auto it = frame_summaries.find(block_expr);
+        uint32_t fid = (it != frame_summaries.end()) ? it->second.frame_id : next_block_frame_id_++;
+        return fs.find(fid) ? next_block_frame_id_++ : fid;
+    }
+
+    void record_frame_summary(const Ast::Expr* block_expr, FrameSummary s) {
+        auto [it, ins] = frame_summaries.emplace(block_expr, std::move(s));
+        if (ins) return;
+        FrameSummary& c = it->second;
+        c.frame_escaped = c.frame_escaped || s.frame_escaped;
+        if (c.is_static_layout && s.is_static_layout && c.frame_id == s.frame_id && c.body_size == s.body_size &&
+            c.body_align == s.body_align && c.closed_shape == s.closed_shape && c.closed_src_offsets == s.closed_src_offsets &&
+            c.seed_offsets == s.seed_offsets && c.seed_shapes == s.seed_shapes && c.break_shape == s.break_shape) {
+            return;
+        }
+        c.is_static_layout = false;
+        c.frame_escaped = true;
+        c.body_size = std::max(c.body_size, s.body_size);
+        c.body_align = std::max(c.body_align, s.body_align);
+        c.closed_shape = nullptr;
+        c.closed_src_offsets.clear();
+        c.seed_offsets.clear();
+        c.seed_shapes.clear();
+        if (c.break_shape != s.break_shape) c.break_shape = nullptr;
+    }
+
+    void collect_escaped_val(const Ast::AstValue& av) {
+        if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av.data)) {
+            if (ap->ast) escaped_protos_.insert(ap->ast.get());
+        } else if (const auto* sv = std::get_if<Ast::StructVal>(&av.data)) {
+            for (const auto& f : sv->fields) collect_escaped_val(f.value);
+        }
+    }
+
+    void collect_escaped_protos(const Ast::Expr* e, bool is_direct_callee, std::unordered_set<const Ast::Expr*>& seen) {
+        if (!e) return;
+        if (const auto* ve = std::get_if<Ast::ValueExpr>(&e->node)) {
+            if (!is_direct_callee) collect_escaped_val(ve->value);
+            return;
+        }
+        if (!seen.insert(e).second) return;
+        if (const auto* seq = std::get_if<Ast::SequenceExpr>(&e->node)) {
+            for (const auto& i : seq->items) collect_escaped_protos(i.get(), false, seen);
+        } else if (const auto* b = std::get_if<Ast::BuiltinExpr>(&e->node)) {
+            if (b->kind == Ast::BuiltinKind::Proto && b->args.size() == 1) {
+                collect_escaped_protos(b->args[0].get(), is_direct_callee, seen);
+                return;
+            }
+            for (size_t i = 0; i < b->args.size(); ++i) {
+                const bool callee =
+                    (i == 0 && (b->kind == Ast::BuiltinKind::Evaluate || b->kind == Ast::BuiltinKind::Block || b->kind == Ast::BuiltinKind::New)) ||
+                    ((i == 1 || i == 2) && b->kind == Ast::BuiltinKind::Branch);
+                collect_escaped_protos(b->args[i].get(), callee, seen);
+            }
+        }
+    }
+
+    AbstractValue unit_val() const noexcept { return AbstractValue::constant(Runtime::Value{rt.shapes.unit_shape, nullptr}); }
+
+    void record_expr(const Ast::Expr* e, const AbstractValue& val, bool pure) {
+        auto& r = records[e];
+        if (!r.visited) { r.visited = true; r.summary = val; r.pure = pure; }
+        else { r.summary = join_values(rt.shapes, opts, r.summary, val, 0, nullptr); r.pure = r.pure && pure; }
+    }
+
+    void mark_unknown_slot_op(const Ast::Expr* e, FrameStack& fs,
+                              const AbstractValue* val0 = nullptr, const AbstractValue* val1 = nullptr) {
+        fs.mark_external_effect();
+        records[e].record_slot_op_unknown(escape);
+        if (val0) escape.mark_value_escaped(*val0);
+        if (val1) escape.mark_value_escaped(*val1);
+    }
+
+    EvalRes trap(const Ast::Expr* e, Diagnostic::Kind kind, std::string msg, FrameStack& fs, size_t depth);
+    ResolvedSlot resolve_slot(const Ast::Expr* e, const SymbolicSlot& ss, FrameStack& fs,
+                              size_t depth, bool require_cur_frame, bool require_direct);
+    EvalRes eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth);
+    EvalRes eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, FrameStack& fs, size_t depth);
+    EvalRes eval_branch(const Ast::Expr* expr, const std::vector<EvalRes>& args,
+                        bool args_pure, FrameStack& fs, size_t depth);
+    EvalRes eval_block(const Ast::Expr* block_expr, const std::vector<EvalRes>& args, FrameStack& fs, size_t depth);
+    const Ast::Expr* resolve_ast_proto_expr(const AbstractValue& pval) const noexcept;
+    void widen_frame_slots_for_recursion(FrameEnv& dst, const FrameEnv* rec_frame);
+    void clobber_current_frame(FrameEnv& f);
+    EvalRes eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, size_t depth);
+    EvalRes eval_proto(const Ast::Expr* site, const AbstractValue& pval, FrameStack& fs, size_t depth);
+    std::optional<Diagnostic::Kind> check_int_ub(const Runtime::IntBinOp& op, Runtime::Value av, Runtime::Value bv) const noexcept;
+    EvalRes eval_intrinsic_abs(const Ast::Expr* site, const Runtime::IntrinsicSpec& spec, FrameStack& fs, size_t depth);
+};
+
+} // namespace reverSilly::Lang::Opt::Detail

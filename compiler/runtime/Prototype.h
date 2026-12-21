@@ -216,4 +216,14 @@ constexpr IntrinsicSignature intrinsic_signature(const IntrinsicSpec& spec) noex
 Value eval_intrinsic(RuntimeContext& rt, const IntrinsicSpec& spec);
 EvalOutcome eval_sync_proto(RuntimeContext& rt, uint64_t proto_addr);
 
+enum class ScalarUbKind : uint8_t {
+    None,
+    DivByZero,
+    SignedOverflow,
+    ShiftOutOfRange,
+};
+
+// SSOT integer binary UB predicate shared by Runtime::eval_intrinsic and Opt::AstConstProp.
+ScalarUbKind check_int_binop_ub(const IntBinOp& op, const uint8_t* a_ptr, const uint8_t* b_ptr) noexcept;
+
 } // namespace reverSilly::Lang::Runtime

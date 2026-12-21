@@ -94,7 +94,7 @@ AbstractValue join_values(Runtime::ShapeArena& shapes, const ConstPropOptions& o
                           const AbstractValue& a, const AbstractValue& b, size_t depth = 0,
                           EscapeSink* sink = nullptr);
 
-enum class FlowState : uint8_t { Normal, Broke, Diverged };
+enum class FlowState : uint8_t { Normal, Broke, Unreachable };
 
 struct AbstractSlot {
     uint32_t alloc_id = 0;
@@ -107,8 +107,17 @@ struct FrameEnv : AbstractFrameShape {
     std::unordered_map<uint64_t, AbstractSlot> slot_vals;
     FlowState flow = FlowState::Normal;
     AbstractValue break_acc = AbstractValue::bottom();
+    mutable std::shared_ptr<const AbstractFrameShape> cached_shape_;
 
     bool is_closed_world() const noexcept { return is_complete(); }
+    void invalidate_shape_cache() noexcept { cached_shape_.reset(); }
+    std::shared_ptr<const AbstractFrameShape> snapshot_shape() const {
+        if (!cached_shape_) {
+            cached_shape_ = std::make_shared<const AbstractFrameShape>(
+                static_cast<const AbstractFrameShape&>(*this));
+        }
+        return cached_shape_;
+    }
 
     uint64_t alloc_slot(uint64_t shape_addr, Runtime::SlotState state, bool is_mut,
                         AbstractValue val, uint32_t& out_alloc_id);
@@ -184,9 +193,39 @@ struct ExprRecord {
     BlockFoldDec block_fold_dec = BlockFoldDec::Unvisited;
     AbstractValue block_fold_val = AbstractValue::bottom();
     uint8_t block_fold_mut = 0;
+    struct SeedSiteInfo {
+        std::vector<SlotKey> target_slots;
+        bool target_slots_unknown = false;
+
+        void record_slot(SlotKey k, EscapeSink& escape) {
+            if (target_slots_unknown) {
+                escape.mark_slot_live(k);
+                return;
+            }
+            for (SlotKey existing : target_slots) {
+                if (existing == k) return;
+            }
+            if (target_slots.size() >= 8) {
+                target_slots_unknown = true;
+                for (SlotKey existing : target_slots) escape.mark_slot_live(existing);
+                escape.mark_slot_live(k);
+                target_slots.clear();
+                return;
+            }
+            target_slots.push_back(k);
+        }
+
+        void record_unknown(EscapeSink& escape) {
+            target_slots_unknown = true;
+            for (SlotKey existing : target_slots) escape.mark_slot_live(existing);
+            target_slots.clear();
+        }
+    };
+
     SlotAccessKind slot_access = SlotAccessKind::None;
     std::vector<SlotKey> target_slots;
     bool target_slots_unknown = false;
+    std::vector<SeedSiteInfo> seed_sites;
 
     void record_slot_op(SlotKey k, EscapeSink& escape) {
         slot_access = SlotAccessKind::Op;
@@ -213,6 +252,11 @@ struct ExprRecord {
         for (SlotKey existing : target_slots) escape.mark_slot_live(existing);
         target_slots.clear();
     }
+};
+
+struct RewritePlan {
+    std::unordered_map<const Ast::Expr*, ExprRecord> records;
+    EscapeSink escape;
 };
 
 struct RewriteOutcome {

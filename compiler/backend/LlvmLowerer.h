@@ -61,7 +61,7 @@ class HybridLowerer {
 public:
     HybridLowerer(llvm::LLVMContext& ctx, llvm::Module& mod);
 
-    void emit_entry(const Ast::ExprPtr& root);
+    void emit_entry(const Ast::ExprPtr& root, const Opt::ConstPropAnalysis* analysis = nullptr);
 
 private:
     enum class BuiltinShapeKind : uint8_t {
@@ -307,7 +307,7 @@ private:
     Ast::AstValue false_raw1_ast_val_{Ast::RawBytes{1, {0}}};
 
     FnContext fn_ctx_;
-    Opt::ConstPropResult cp_;
+    const Opt::ConstPropAnalysis* cp_ = nullptr;
     Analysis::AnalysisResult analysis_;
     std::unordered_map<const Runtime::ShapeLayout*, int32_t> cp_shape_id_cache_;
     std::unordered_map<uint32_t, int32_t> cp_fid_to_eid_;

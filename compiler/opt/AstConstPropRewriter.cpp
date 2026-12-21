@@ -42,6 +42,16 @@ public:
                k == K::Write || k == K::Touch || k == K::Drop;
     }
 
+    bool is_dead_seed(const ExprRecord* r, size_t seed_idx) const noexcept {
+        if (!r || r->may_trap_self || seed_idx >= r->seed_sites.size()) return false;
+        const auto& ss = r->seed_sites[seed_idx];
+        if (ss.target_slots_unknown || ss.target_slots.empty()) return false;
+        for (SlotKey key : ss.target_slots) {
+            if (!escape.is_slot_dead(key)) return false;
+        }
+        return true;
+    }
+
     bool is_dead_slot_op(const Ast::Expr* e, Ast::BuiltinKind k) const noexcept {
         if (!is_slot_op_kind(k)) return false;
         const ExprRecord* r = rec_of(e);
@@ -333,16 +343,54 @@ public:
                     return memo.emplace(expr.get(), std::move(res)).first->second;
                 }
             }
-            bool any = false;
-            std::vector<Ast::ExprPtr> nargs;
-            nargs.reserve(b->args.size());
-            for (size_t i = 0; i < b->args.size(); ++i) {
-                Ast::ExprPtr na = (i == 0 && (b->kind == Ast::BuiltinKind::Evaluate || b->kind == Ast::BuiltinKind::Block))
-                                      ? rewrite_proto_target(b->args[i]) : rewrite(b->args[i]);
-                any = any || (na.get() != b->args[i].get());
-                nargs.push_back(std::move(na));
+            if (b->kind == Ast::BuiltinKind::Block && b->args.size() >= 2 && (b->args.size() - 2) % 3 == 0) {
+                bool any = false;
+                std::vector<Ast::ExprPtr> pre_effects;
+                std::vector<Ast::ExprPtr> nargs;
+                nargs.reserve(b->args.size());
+                Ast::ExprPtr na0 = rewrite_proto_target(b->args[0]);
+                Ast::ExprPtr na1 = rewrite(b->args[1]);
+                any = any || (na0.get() != b->args[0].get()) || (na1.get() != b->args[1].get());
+                nargs.push_back(std::move(na0));
+                nargs.push_back(std::move(na1));
+                for (size_t i = 2; i < b->args.size(); i += 3) {
+                    const size_t seed_idx = (i - 2) / 3;
+                    if (is_dead_seed(rec, seed_idx)) {
+                        any = true;
+                        ++stats.eliminated_dead_slots;
+                        if (Ast::ExprPtr eff = rewrite_for_effect(b->args[i + 1])) {
+                            pre_effects.push_back(std::move(eff));
+                        }
+                        continue;
+                    }
+                    for (size_t j = 0; j < 3; ++j) {
+                        Ast::ExprPtr na = rewrite(b->args[i + j]);
+                        any = any || (na.get() != b->args[i + j].get());
+                        nargs.push_back(std::move(na));
+                    }
+                }
+                if (any) {
+                    changed = true;
+                    Ast::ExprPtr blk_n = Ast::make_expr<Ast::BuiltinExpr>(b->kind, std::move(nargs));
+                    if (!pre_effects.empty()) {
+                        pre_effects.push_back(std::move(blk_n));
+                        res = Ast::make_expr<Ast::SequenceExpr>(std::move(pre_effects));
+                    } else {
+                        res = std::move(blk_n);
+                    }
+                }
+            } else {
+                bool any = false;
+                std::vector<Ast::ExprPtr> nargs;
+                nargs.reserve(b->args.size());
+                for (size_t i = 0; i < b->args.size(); ++i) {
+                    Ast::ExprPtr na = (i == 0 && b->kind == Ast::BuiltinKind::Evaluate)
+                                          ? rewrite_proto_target(b->args[i]) : rewrite(b->args[i]);
+                    any = any || (na.get() != b->args[i].get());
+                    nargs.push_back(std::move(na));
+                }
+                if (any) { changed = true; res = Ast::make_expr<Ast::BuiltinExpr>(b->kind, std::move(nargs)); }
             }
-            if (any) { changed = true; res = Ast::make_expr<Ast::BuiltinExpr>(b->kind, std::move(nargs)); }
         }
         return memo.emplace(expr.get(), std::move(res)).first->second;
     }

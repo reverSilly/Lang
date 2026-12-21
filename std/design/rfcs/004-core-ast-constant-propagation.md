@@ -22,7 +22,7 @@ Core AST
 
 ### 三条铁律
 1. **严格只处理 Core 层且严格遵守 `check_arch.py` 分层（`opt -> {"ast", "runtime", "utility"}`）**：
-   - 直接复用 `Runtime::RuntimeContext`（`ShapeArena`、`SymbolPool`、`FieldMapArena`、`PrototypeArena`、`VirtualStack`）、`Runtime::Value`、`Runtime::eval_intrinsic`、`Runtime::intern_ast_value` / `reify_ast_value` 与 `Utility::ScalarOps`；
+   - 直接复用 `Runtime::RuntimeContext`（`ShapeArena`、`SymbolPool`、`FieldMapArena`、`PrototypeArena`、`VirtualStack`）、`Runtime::Value`、`Runtime::eval_intrinsic`、`Runtime::intern_ast_value` / `reify_ast_value` 与 `compiler/runtime/PureOps.h`；
    - **零平行轮子**（不重造 `ShapeInterner`、`PrototypeValue`、`ShapeField` 或 `try_reify_ast_value`）；
    - **零 Layer 1 语法特判、零魔术符号名、零 `analysis/`/`aot/`/`eval/`/`backend/`/`caps/` 依赖**。
 2. **分工明确，不造第二套指向分析、不做克隆膨胀**：
@@ -265,12 +265,12 @@ struct FrameStack {
 
 ## 5. 全部 6 类 Core Intrinsic 求值（100% 复用 `Runtime::eval_intrinsic`）
 
-依托 RFC-005 落地后的 `Runtime::eval_intrinsic(RuntimeContext&, const IntrinsicSpec&)` 与 `Utility::ScalarOps` 独立 `*_ok` 谓词，**不再手写任何平行 Intrinsic 模拟器**：
+依托 RFC-005 落地后的 `Runtime::eval_intrinsic(RuntimeContext&, const IntrinsicSpec&)` 与 `compiler/runtime/PureOps.h` 独立 `*_ok` 谓词，**不再手写任何平行 Intrinsic 模拟器**：
 
 1. **检查输入槽**：按 `spec` 需要的槽名（如 `lhs`/`rhs`/`src`/`map`/`sym`/`bytes`/`shape` 等）读取当前帧 `FrameEnv` 中对应的 `AbstractValue`；
 2. **全常量（`is_const()`）快路径**：
    - 将各 `Runtime::Value` 临时播种进 `rt` 的隔离临时帧（`Runtime::BlockScope`）；
-   - 调用 `Runtime::eval_intrinsic(rt, spec)`（内部已含 `Utility::ScalarOps::*_ok` 除零/移位 UB 门禁与越界异常）；
+   - 调用 `Runtime::eval_intrinsic(rt, spec)`（内部已含 `compiler/runtime/PureOps.h` 的 `scalar_*` 除零/移位 UB 门禁与越界异常）；
    - 若执行成功：将返回的 `Runtime::Value` 拷贝入稳定字节池，返回 **`Runtime::Value(result)`**；
    - 若抛出异常（除零、移位越界、索引越界、槽宽度不匹配等）：按第 6 节触发对应 `Diagnostic`，置 `cur_frame.flow = FlowState::Diverged` 返回 `Bottom`（或保守退化为 `ShapedValue{ret_sl}`）；
 3. **非全常量退化路径**：

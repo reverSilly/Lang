@@ -295,9 +295,8 @@ int main(int argc, char** argv) {
             inline_stats = inl.stats;
         }
         Opt::ConstPropOptions cp_opts;
-        cp_opts.analyze_only = true;
         cp_opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
-        auto cp = Opt::const_propagation(root_ast, cp_opts);
+        auto cp = Opt::analyze_ast(root_ast, cp_opts);
         auto facts = Analysis::extract_facts(root_ast, cp);
         auto res = Analysis::analyze_ast(root_ast, cp);
         auto meta = compute_proto_meta(facts);
