@@ -300,14 +300,9 @@ llvm::FunctionCallee HybridLowerer::rt_fn(
                 fn->addFnAttr(llvm::Attribute::NoReturn);
                 fn->addFnAttr(llvm::Attribute::Cold);
             } else if (sv == "lang_rt_scratch_mark" || sv == "lang_rt_frame_stack_mark" ||
-                       sv == "lang_rt_this" || sv == "lang_rt_caller" || sv == "lang_rt_in" ||
-                       sv == "lang_rt_symbol_byte_len" || sv == "lang_rt_symbol_byte_at" ||
                        sv == "lang_rt_cli_arg_count" || sv == "lang_rt_extract_exit_code") {
                 fn->addFnAttr(llvm::Attribute::getWithMemoryEffects(ctx_, llvm::MemoryEffects::readOnly()));
                 fn->addFnAttr(llvm::Attribute::WillReturn);
-            } else if (sv == "lang_rt_scratch_alloc" || sv == "lang_rt_scratch_push" ||
-                       sv == "lang_rt_push_static_frame") {
-                fn->addRetAttr(llvm::Attribute::NoAlias);
             }
         }
     }

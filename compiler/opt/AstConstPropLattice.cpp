@@ -469,7 +469,7 @@ void FrameEnv::clobber_all(EscapeSink* sink) {
 
 void FrameEnv::weaken_mut_slots(const ShapeArena&, EscapeSink* sink) {
     for (const FieldEntry& fe : dyn.entries) {
-        if (!fe.mutability()) continue;
+        if (!fe.mutability() && fe.slot_state() == SlotState::Live) continue;
         if (fe.slot_state() == SlotState::Uninitialized) has_untracked_layout = true;
         auto it = slot_vals.find(fe.offset());
         if (it == slot_vals.end()) continue;

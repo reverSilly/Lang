@@ -254,7 +254,7 @@ LoweredVal HybridLowerer::emit_call_sf_proto(
 }
 
 llvm::Value* HybridLowerer::emit_static_block_placed(
-    const Ast::BuiltinExpr& b,
+    const Ast::BuiltinExpr& /*b*/,
     const Ast::Expr* block_expr,
     const Ast::ExprPtr& body,
     llvm::ArrayRef<LoweredVal> seed_args,
@@ -274,20 +274,21 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
          llvm::ConstantPointerNull::get(ptr_ty_)},
         ("sf.frame." + std::to_string(b_id)).c_str());
 
-    // Store pre-evaluated seeds into exact offsets computed by AstConstProp::eval_block.
-    for (size_t i = 0; i + 2 < seed_args.size(); i += 3) {
-        const size_t seed_idx = i / 3;
-        if (seed_idx >= fsum.seed_offsets.size()) break;
-        const Ast::Expr* val_e = b.args[2 + i + 1].get();
-        const Opt::AbstractValue* vav = cp_expr_summary(val_e);
-        const Runtime::ShapeLayout* sl = (vav && cp_.rt)
-            ? vav->shape_layout(cp_.rt->shapes)
-            : nullptr;
-        if (!sl) continue;
+    // Store pre-evaluated seeds into exact offsets/shapes computed by AstConstProp::eval_block.
+    // Never silently skip a seed: leaving a static-frame seed slot uninitialized causes UB.
+    const size_t num_seeds = seed_args.size() / 3;
+    if (fsum.seed_offsets.size() != num_seeds || fsum.seed_shapes.size() != num_seeds) {
+        throw std::runtime_error("LlvmBackend: static frame seed metadata count mismatch");
+    }
+    for (size_t seed_idx = 0; seed_idx < num_seeds; ++seed_idx) {
+        const Runtime::ShapeLayout* sl = fsum.seed_shapes[seed_idx];
+        if (!sl) {
+            throw std::runtime_error("LlvmBackend: static frame seed missing ShapeLayout");
+        }
         emit_store_lowered_to_ptr(
             emit_sf_offset_ptr(this_sf, fsum.seed_offsets[seed_idx], "sf.seed"),
             intern_cp_shape(sl),
-            seed_args[i + 1]);
+            seed_args[seed_idx * 3 + 1]);
     }
 
     const auto* ptr_sl = reinterpret_cast<const Runtime::ShapeLayout*>(cp_.rt->shapes.pointer_shape);

@@ -151,6 +151,7 @@ struct FrameSummary {
     const Runtime::ShapeLayout* closed_shape = nullptr;
     std::vector<uint64_t> closed_src_offsets;
     std::vector<uint64_t> seed_offsets;
+    std::vector<const Runtime::ShapeLayout*> seed_shapes;
     const Runtime::ShapeLayout* break_shape = nullptr;
     bool frame_escaped = true;
 };
