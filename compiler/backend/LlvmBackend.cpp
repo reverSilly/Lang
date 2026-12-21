@@ -822,7 +822,7 @@ std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
     if (b.kind == K::Allocate || b.kind == K::AllocateVal) {
         if (const Opt::AbstractValue* av = cp_expr_summary(expr)) {
             if (const auto* ss = std::get_if<Opt::SymbolicSlot>(&av->data);
-                ss && ss->frame_id == fn_ctx_.cur_sf_cp_fid) {
+                ss && ss->alloc_id != 0 && ss->target_shape && ss->frame_id == fn_ctx_.cur_sf_cp_fid) {
                 handled = true;
                 auto arg0 = lower_expr(b.args[0]);
                 if (!arg0) return std::nullopt;

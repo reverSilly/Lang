@@ -133,13 +133,19 @@ AbstractValue field_at_idx(const AbstractValue& av, ShapeArena& shapes, const Sh
         if (const auto* ss = std::get_if<SymbolicSlot>(&av.data)) {
             if (fe.offset() == offsetof(PointerLayout, addr)) {
                 if (sink) sink->mark_value_escaped(av);
-                return AbstractValue::sym_addr(nullptr);
+                return ss->alloc_id != 0
+                    ? AbstractValue::sym_addr(nullptr)
+                    : AbstractValue::shaped(sl_of(shapes.raw8_shape));
             }
             if (sink) {
                 if (ss->alloc_id != 0) sink->mark_slot_live(make_slot_key(ss->frame_id, ss->alloc_id));
                 else sink->mark_frame_escaped(ss->frame_id);
             }
-            if (fe.offset() == offsetof(PointerLayout, shape_ptr)) return AbstractValue::sym_addr(ss->target_shape);
+            if (fe.offset() == offsetof(PointerLayout, shape_ptr)) {
+                return ss->alloc_id != 0
+                    ? AbstractValue::sym_addr(ss->target_shape)
+                    : AbstractValue::shaped(sl_of(shapes.raw8_shape));
+            }
         } else if (const auto* sf = std::get_if<SymbolicFrame>(&av.data)) {
             if (fe.offset() == offsetof(PointerLayout, addr)) {
                 if (sink) sink->mark_frame_escaped(sf->frame_id);
