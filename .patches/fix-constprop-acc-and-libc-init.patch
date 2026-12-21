@@ -1,0 +1,141 @@
+From 7b734e67af3b022bf0f9f7a5a13497ca34986c70 Mon Sep 17 00:00:00 2001
+From: Gemini <gemini@google.com>
+Date: Mon, 21 Dec 2026 05:01:12 +0000
+Subject: [PATCH] fix(constprop,std): restore fixpoint ACC, preserve immutable
+ slots, and emit pure Core AST for libc init
+
+---
+ compiler/opt/AstConstProp.cpp        |  4 +-
+ compiler/opt/AstConstPropLattice.cpp |  7 +--
+ lib/std/stage_target.lang            | 70 ++++++++++++++++++++++++++--
+ 3 files changed, 73 insertions(+), 8 deletions(-)
+
+diff --git a/compiler/opt/AstConstProp.cpp b/compiler/opt/AstConstProp.cpp
+index f028599..ff757e1 100644
+--- a/compiler/opt/AstConstProp.cpp
++++ b/compiler/opt/AstConstProp.cpp
+@@ -1098,8 +1098,10 @@ private:
+ 
+     void clobber_current_frame(FrameEnv& f) {
+         escape.mark_frame_escaped(f.frame_id);
+-        for (auto& [_, slot] : f.slot_vals) {
++        for (auto& [off, slot] : f.slot_vals) {
+             escape.mark_value_escaped(slot.value);
++            const FieldEntry* fe = f.dyn.find_direct_slot(off);
++            if (fe && !fe->mutability()) continue;
+             const ShapeLayout* sl = slot.value.shape_layout(rt.shapes);
+             slot.value = sl ? AbstractValue::shaped(sl) : AbstractValue::top();
+         }
+diff --git a/compiler/opt/AstConstPropLattice.cpp b/compiler/opt/AstConstPropLattice.cpp
+index 44e7ac4..91e2ad5 100644
+--- a/compiler/opt/AstConstPropLattice.cpp
++++ b/compiler/opt/AstConstPropLattice.cpp
+@@ -649,9 +649,10 @@ bool frame_stacks_equal(const ShapeArena& shapes, const FrameStack& a, const Fra
+             fa.has_untracked_layout != fb.has_untracked_layout ||
+             fa.has_untracked_binds != fb.has_untracked_binds ||
+             fa.has_external_effect != fb.has_external_effect ||
+-            fa.dyn.open_shape.size != fb.dyn.open_shape.size ||
+-            fa.dyn.open_shape.align != fb.dyn.open_shape.align ||
+-            fa.dyn.peak_size != fb.dyn.peak_size ||
++            (!fa.has_untracked_layout && (
++                fa.dyn.open_shape.size != fb.dyn.open_shape.size ||
++                fa.dyn.open_shape.align != fb.dyn.open_shape.align ||
++                fa.dyn.peak_size != fb.dyn.peak_size)) ||
+             fa.dyn.entries.size() != fb.dyn.entries.size() ||
+             !abstract_values_equal(shapes, fa.break_acc, fb.break_acc)) {
+             return false;
+diff --git a/lib/std/stage_target.lang b/lib/std/stage_target.lang
+index aa781b4..98cb3d5 100644
+--- a/lib/std/stage_target.lang
++++ b/lib/std/stage_target.lang
+@@ -27,7 +27,7 @@ path := $#block($.cli_at, $.F, fn, $.caps.cli.at, $.F, i, 1, $.F) ;
+ src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
+ user_ast := #evaluate($.c_syn.parse) ; #drop(.src) ;
+ 
+-! 4. Lift `libc`, `mem`, and `cli` into target Core AST !
++! 4. Lift `libc`, `mem`, and `cli` into target Core AST (pure Core AST, no Layer 1 RAII hooks) !
+ a_false := #block($.ev, $.F, f, $.c_ast.value, $.F, arena, $.arena, $.F, val, $.F, $.F) ;
+ 
+ lift_bind := ^(
+@@ -38,13 +38,75 @@ lift_bind := ^(
+ ) ;
+ 
+ a_bind_libc_desc := $#block($.lift_bind, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, libc_desc, $.F, val, #deref(.libc), $.F) ;
+-src := "libc := { shapes := $#deref(#field(#this, __parent)).libc_desc.shapes ; malloc := #proto($#deref(#field(#this, __parent)).libc_desc.malloc) ; calloc := #proto($#deref(#field(#this, __parent)).libc_desc.calloc) ; realloc := #proto($#deref(#field(#this, __parent)).libc_desc.realloc) ; free := #proto($#deref(#field(#this, __parent)).libc_desc.free) ; memcpy := #proto($#deref(#field(#this, __parent)).libc_desc.memcpy) ; memmove := #proto($#deref(#field(#this, __parent)).libc_desc.memmove) ; memset := #proto($#deref(#field(#this, __parent)).libc_desc.memset) ; memcmp := #proto($#deref(#field(#this, __parent)).libc_desc.memcmp) ; strlen := #proto($#deref(#field(#this, __parent)).libc_desc.strlen) ; strcmp := #proto($#deref(#field(#this, __parent)).libc_desc.strcmp) ; strncmp := #proto($#deref(#field(#this, __parent)).libc_desc.strncmp) ; fopen := #proto($#deref(#field(#this, __parent)).libc_desc.fopen) ; fread := #proto($#deref(#field(#this, __parent)).libc_desc.fread) ; fwrite := #proto($#deref(#field(#this, __parent)).libc_desc.fwrite) ; fflush := #proto($#deref(#field(#this, __parent)).libc_desc.fflush) ; fclose := #proto($#deref(#field(#this, __parent)).libc_desc.fclose) ; puts := #proto($#deref(#field(#this, __parent)).libc_desc.puts) ; putchar := #proto($#deref(#field(#this, __parent)).libc_desc.putchar) ; remove := #proto($#deref(#field(#this, __parent)).libc_desc.remove) ; abs := #proto($#deref(#field(#this, __parent)).libc_desc.abs) ; div := #proto($#deref(#field(#this, __parent)).libc_desc.div) ; strtod := #proto($#deref(#field(#this, __parent)).libc_desc.strtod) ; strtoll := #proto($#deref(#field(#this, __parent)).libc_desc.strtoll) ; exit := #proto($#deref(#field(#this, __parent)).libc_desc.exit) } ; #drop(.libc_desc)" ;
+-a_init_libc := #evaluate($.c_syn.parse) ; #drop(.src) ;
++
++! Construct `libc` init block in pure Core AST: materialize ProtoDesc -> Prototype without RAII block hooks !
++a_this := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, this,  $.F) ;
++a_w_d  := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym,  __d,   $.F) ;
++a_f_d  := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, field, $.F, \0, $.a_this, $.F, \1, $.a_w_d, $.F) ;
++
++mk_libc_fn := ^(
++    w_s := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym, $.sym, $.F) ;
++    a_f := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, field, $.F, \0, $.a_f_d, $.F, \1, $.w_s, $.F) ;
++    a_d := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, deref, $.F, \0, $.a_f,   $.F) ;
++    a_p := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, proto, $.F, \0, $.a_d,   $.F) ;
++    a_a := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, allocate_val, $.F, \0, $.a_p, $.F, \1, $.a_false, $.F) ;
++    #break($#block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind, $.F, \0, $.w_s, $.F, \1, $.a_a, $.F))
++) ;
++
++a_w_sh := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym,  shapes, $.F) ;
++a_f_sh := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, field,  $.F, \0, $.a_f_d, $.F, \1, $.a_w_sh, $.F) ;
++a_d_sh := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, deref,  $.F, \0, $.a_f_sh, $.F) ;
++a_a_sh := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, allocate_val, $.F, \0, $.a_d_sh, $.F, \1, $.a_false, $.F) ;
++a_lc_0 := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind,   $.F, \0, $.a_w_sh, $.F, \1, $.a_a_sh, $.F) ;
++
++a_lc_1 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, malloc, $.F) ;
++a_lc_2 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, calloc, $.F) ;
++a_lc_3 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, realloc, $.F) ;
++a_lc_4 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, free, $.F) ;
++a_lc_5 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, memcpy, $.F) ;
++a_lc_6 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, memmove, $.F) ;
++a_lc_7 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, memset, $.F) ;
++a_lc_8 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, memcmp, $.F) ;
++a_lc_9 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, strlen, $.F) ;
++a_lc_10 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, strcmp, $.F) ;
++a_lc_11 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, strncmp, $.F) ;
++a_lc_12 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, fopen, $.F) ;
++a_lc_13 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, fread, $.F) ;
++a_lc_14 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, fwrite, $.F) ;
++a_lc_15 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, fflush, $.F) ;
++a_lc_16 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, fclose, $.F) ;
++a_lc_17 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, puts, $.F) ;
++a_lc_18 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, putchar, $.F) ;
++a_lc_19 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, remove, $.F) ;
++a_lc_20 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, abs, $.F) ;
++a_lc_21 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, div, $.F) ;
++a_lc_22 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, strtod, $.F) ;
++a_lc_23 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, strtoll, $.F) ;
++a_lc_24 := $#block($.mk_libc_fn, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_f_d, $.a_f_d, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, exit, $.F) ;
++a_drop_d := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, drop, $.F, \0, $.a_f_d, $.F) ;
++a_lc_body := #block($.ev, $.F, f, $.c_ast.seq, $.F, arena, $.arena, $.F, \0, $.a_lc_0, $.F, \1, $.a_lc_1, $.F, \2, $.a_lc_2, $.F, \3, $.a_lc_3, $.F, \4, $.a_lc_4, $.F, \5, $.a_lc_5, $.F, \6, $.a_lc_6, $.F, \7, $.a_lc_7, $.F, \8, $.a_lc_8, $.F, \9, $.a_lc_9, $.F, \10, $.a_lc_10, $.F, \11, $.a_lc_11, $.F, \12, $.a_lc_12, $.F, \13, $.a_lc_13, $.F, \14, $.a_lc_14, $.F, \15, $.a_lc_15, $.F, \16, $.a_lc_16, $.F, \17, $.a_lc_17, $.F, \18, $.a_lc_18, $.F, \19, $.a_lc_19, $.F, \20, $.a_lc_20, $.F, \21, $.a_lc_21, $.F, \22, $.a_lc_22, $.F, \23, $.a_lc_23, $.F, \24, $.a_lc_24, $.F, \25, $.a_drop_d, $.F) ;
++a_lc_pd   := #block($.ev, $.F, f, $.c_ast.proto,   $.F, arena, $.arena, $.F, ast,  $.a_lc_body, $.F) ;
++a_lc_pr   := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, proto, $.F, \0, $.a_lc_pd, $.F) ;
++a_w_ld    := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym,  libc_desc, $.F) ;
++a_f_ld    := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, field, $.F, \0, $.a_this, $.F, \1, $.a_w_ld, $.F) ;
++a_d_ld    := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, deref, $.F, \0, $.a_f_ld, $.F) ;
++a_lc_blk  := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, block, $.F, \0, $.a_lc_pr, $.F, \1, $.a_false, $.F, \2, $.a_w_d, $.F, \3, $.a_d_ld, $.F, \4, $.a_false, $.F) ;
++a_w_lc    := #block($.ev, $.F, f, $.c_ast.word,    $.F, arena, $.arena, $.F, sym,  libc, $.F) ;
++a_lc_bind := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, bind, $.F, \0, $.a_w_lc, $.F, \1, $.a_lc_blk, $.F) ;
++a_drop_ld := #block($.ev, $.F, f, $.c_ast.builtin, $.F, arena, $.arena, $.F, kind, drop, $.F, \0, $.a_f_ld, $.F) ;
++a_init_libc := #block($.ev, $.F, f, $.c_ast.seq, $.F, arena, $.arena, $.F, \0, $.a_lc_bind, $.F, \1, $.a_drop_ld, $.F) ;
++
+ a_bind_mem  := $#block($.lift_bind, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, mem,  $.F, val, #deref(.mem),  $.F) ;
+ a_bind_cli  := $#block($.lift_bind, $.F, ev, $.ev, $.F, c_ast, $.c_ast, $.F, arena, $.arena, $.F, a_false, $.a_false, $.F, F, $.F, $.F, sym, cli,  $.F, val, $.caps.cli,    $.F) ;
+ 
+ ast := #block($.ev, $.F, f, $.c_ast.seq, $.F, arena, $.arena, $.F, \0, $.a_bind_libc_desc, $.F, \1, $.a_init_libc, $.F, \2, $.a_bind_mem, $.F, \3, $.a_bind_cli, $.F, \4, $.user_ast, $.F) ;
+ 
+-#drop(.lift_bind) ; #drop(.a_false) ; #drop(.a_bind_libc_desc) ; #drop(.a_init_libc) ; #drop(.a_bind_mem) ; #drop(.a_bind_cli) ;
++#drop(.lift_bind) ; #drop(.mk_libc_fn) ; #drop(.a_false) ; #drop(.a_this) ; #drop(.a_w_d) ; #drop(.a_f_d) ;
++#drop(.a_w_sh) ; #drop(.a_f_sh) ; #drop(.a_d_sh) ; #drop(.a_a_sh) ;
++
++#drop(.a_lc_0) ; #drop(.a_lc_1) ; #drop(.a_lc_2) ; #drop(.a_lc_3) ; #drop(.a_lc_4) ; #drop(.a_lc_5) ; #drop(.a_lc_6) ; #drop(.a_lc_7) ; #drop(.a_lc_8) ; #drop(.a_lc_9) ; #drop(.a_lc_10) ; #drop(.a_lc_11) ; #drop(.a_lc_12) ; #drop(.a_lc_13) ; #drop(.a_lc_14) ; #drop(.a_lc_15) ; #drop(.a_lc_16) ; #drop(.a_lc_17) ; #drop(.a_lc_18) ; #drop(.a_lc_19) ; #drop(.a_lc_20) ; #drop(.a_lc_21) ; #drop(.a_lc_22) ; #drop(.a_lc_23) ; #drop(.a_lc_24) ;
++#drop(.a_drop_d) ; #drop(.a_lc_body) ; #drop(.a_lc_pd) ; #drop(.a_lc_pr) ;
++#drop(.a_w_ld) ; #drop(.a_f_ld) ; #drop(.a_d_ld) ; #drop(.a_lc_blk) ; #drop(.a_w_lc) ; #drop(.a_lc_bind) ; #drop(.a_drop_ld) ;
++#drop(.a_bind_libc_desc) ; #drop(.a_init_libc) ; #drop(.a_bind_mem) ; #drop(.a_bind_cli) ;
+ #drop(.user_ast) ; #drop(.libc) ; #drop(.mem) ;
+ ok
+-- 
+2.39.5
+
