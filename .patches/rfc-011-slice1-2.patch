@@ -1,0 +1,898 @@
+From fd14c90eec06c12cfde174cc8e1b84a420f04291 Mon Sep 17 00:00:00 2001
+From: Gemini <gemini@google.com>
+Date: Tue, 22 Dec 2026 12:15:03 +0000
+Subject: [PATCH 1/3] feat(opt,ast): RFC-011 Slice 1 - OriginProtoId SCC
+ breaker and structural changed check
+
+---
+ compiler/ast/Ast.h                            |   7 +
+ compiler/opt/AstConstPropRewriter.cpp         |  97 +++++++++++-
+ compiler/opt/AstInline.cpp                    | 123 ++++++++++++---
+ compiler/runtime/AstValueBridge.cpp           |   4 +-
+ compiler/runtime/ProtoDesc.cpp                |  14 +-
+ compiler/runtime/ProtoDesc.h                  |   3 +-
+ ...1-ast-expansion-explosion-and-staged-pe.md | 142 ++++++++++++++++++
+ 7 files changed, 362 insertions(+), 28 deletions(-)
+ create mode 100644 std/design/rfcs/011-ast-expansion-explosion-and-staged-pe.md
+
+diff --git a/compiler/ast/Ast.h b/compiler/ast/Ast.h
+index b66d91d..73a7663 100644
+--- a/compiler/ast/Ast.h
++++ b/compiler/ast/Ast.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <atomic>
+ #include <cstdint>
+ #include <memory>
+ #include <string>
+@@ -142,8 +143,14 @@ struct ShapeVal {
+     AstShape shape;
+ };
+ 
++inline uint64_t alloc_proto_origin_id() noexcept {
++    static std::atomic<uint64_t> counter{1};
++    return counter.fetch_add(1, std::memory_order_relaxed);
++}
++
+ struct AstProtoVal {
+     ExprPtr ast;
++    uint64_t origin_id = alloc_proto_origin_id(); // Stable identity across clones/rewrites (RFC-011)
+ };
+ 
+ struct IntrinsicVal {
+diff --git a/compiler/opt/AstConstPropRewriter.cpp b/compiler/opt/AstConstPropRewriter.cpp
+index e39403a..4bdc6ee 100644
+--- a/compiler/opt/AstConstPropRewriter.cpp
++++ b/compiler/opt/AstConstPropRewriter.cpp
+@@ -1,4 +1,5 @@
+ #include "AstConstPropInternal.h"
++#include <unordered_set>
+ 
+ #include "../runtime/AstValueBridge.h"
+ 
+@@ -141,7 +142,7 @@ public:
+                 ancestor_protos.insert(ap->ast.get());
+                 Ast::ExprPtr nb = rewrite(ap->ast);
+                 ancestor_protos.erase(ap->ast.get());
+-                if (nb.get() != ap->ast.get()) { vc = true; return Ast::AstValue(Ast::AstProtoVal{std::move(nb)}); }
++                if (nb.get() != ap->ast.get()) { vc = true; return Ast::AstValue(Ast::AstProtoVal{std::move(nb), ap->origin_id}); }
+             }
+         } else if (const auto* sv = std::get_if<Ast::StructVal>(&av.data)) {
+             Ast::StructVal out = *sv;
+@@ -174,7 +175,7 @@ public:
+                         ancestor_protos.erase(ap->ast.get());
+                         changed = true;
+                         ++stats.folded_proto_targets;
+-                        auto desc_val = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(rw)}));
++                        auto desc_val = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(rw), ap->origin_id ? ap->origin_id : Ast::alloc_proto_origin_id()}));
+                         return Ast::make_expr<Ast::BuiltinExpr>(
+                             Ast::BuiltinKind::Proto, std::vector<Ast::ExprPtr>{std::move(desc_val)});
+                     }
+@@ -394,6 +395,91 @@ public:
+ 
+ } // namespace
+ 
++static bool shapes_eq(const Ast::AstShape& a, const Ast::AstShape& b) {
++    if (a.size != b.size || a.align != b.align || a.fields.size() != b.fields.size()) return false;
++    for (size_t i = 0; i < a.fields.size(); ++i) {
++        const auto &fa = a.fields[i], &fb = b.fields[i];
++        if (fa.name != fb.name || fa.offset != fb.offset || fa.mutability != fb.mutability || !shapes_eq(fa.shape, fb.shape))
++            return false;
++    }
++    return true;
++}
++
++static bool exprs_eq(const Ast::Expr* a, const Ast::Expr* b, std::unordered_set<uint64_t>& eq_memo);
++
++static bool vals_eq(const Ast::AstValue& a, const Ast::AstValue& b, std::unordered_set<uint64_t>& eq_memo) {
++    if (a.data.index() != b.data.index()) return false;
++    return std::visit([&](const auto& va) -> bool {
++        using T = std::decay_t<decltype(va)>;
++        const auto& vb = std::get<T>(b.data);
++        if constexpr (std::is_same_v<T, Ast::RawBytes>) {
++            return va.align == vb.align && va.bytes == vb.bytes;
++        } else if constexpr (std::is_same_v<T, Ast::SymbolVal>) {
++            return va.name == vb.name;
++        } else if constexpr (std::is_same_v<T, Ast::ShapeVal>) {
++            return shapes_eq(va.shape, vb.shape);
++        } else if constexpr (std::is_same_v<T, Ast::AstProtoVal>) {
++            return exprs_eq(va.ast.get(), vb.ast.get(), eq_memo);
++        } else if constexpr (std::is_same_v<T, Ast::IntrinsicVal>) {
++            if (va.spec.index() != vb.spec.index()) return false;
++            return std::visit([&](const auto& sa) -> bool {
++                using S = std::decay_t<decltype(sa)>;
++                const auto& sb = std::get<S>(vb.spec);
++                if constexpr (std::is_same_v<S, Ast::AstIntBinOp>) return sa.op == sb.op && sa.width == sb.width && sa.lhs == sb.lhs && sa.rhs == sb.rhs;
++                else if constexpr (std::is_same_v<S, Ast::AstIntUnaryOp>) return sa.op == sb.op && sa.width == sb.width && sa.src == sb.src;
++                else if constexpr (std::is_same_v<S, Ast::AstFloatBinOp>) return sa.op == sb.op && sa.width == sb.width && sa.lhs == sb.lhs && sa.rhs == sb.rhs;
++                else if constexpr (std::is_same_v<S, Ast::AstCastOp>) return sa.op == sb.op && sa.from_width == sb.from_width && sa.to_width == sb.to_width && sa.src == sb.src;
++                else if constexpr (std::is_same_v<S, Ast::AstCmpOp>) return sa.op == sb.op && sa.width == sb.width && sa.lhs == sb.lhs && sa.rhs == sb.rhs;
++                else return sa.op == sb.op;
++            }, va.spec);
++        } else if constexpr (std::is_same_v<T, Ast::FfiExternVal>) {
++            return va.lib_name == vb.lib_name && va.symbol_name == vb.symbol_name && va.cc == vb.cc &&
++                   shapes_eq(va.args, vb.args) && shapes_eq(va.ret, vb.ret);
++        } else if constexpr (std::is_same_v<T, Ast::FfiBindPtrVal>) {
++            return va.fn_slot == vb.fn_slot && va.cc == vb.cc &&
++                   shapes_eq(va.args, vb.args) && shapes_eq(va.ret, vb.ret);
++        } else {
++            if (va.size != vb.size || va.align != vb.align || va.fields.size() != vb.fields.size()) return false;
++            for (size_t i = 0; i < va.fields.size(); ++i) {
++                const auto &fa = va.fields[i], &fb = vb.fields[i];
++                if (fa.name != fb.name || fa.offset != fb.offset || fa.mutability != fb.mutability || !vals_eq(fa.value, fb.value, eq_memo))
++                    return false;
++            }
++            return true;
++        }
++    }, a.data);
++}
++
++static bool exprs_eq(const Ast::Expr* a, const Ast::Expr* b, std::unordered_set<uint64_t>& eq_memo) {
++    if (a == b) return true;
++    if (!a || !b || a->node.index() != b->node.index()) return false;
++    uint64_t pa = reinterpret_cast<uintptr_t>(a), pb = reinterpret_cast<uintptr_t>(b);
++    uint64_t key = pa ^ (pb * 0x9e3779b97f4a7c15ULL + (pa << 6) + (pa >> 2));
++    if (eq_memo.contains(key)) return true;
++    bool ok = false;
++    if (const auto* ba = std::get_if<Ast::BuiltinExpr>(&a->node)) {
++        const auto& bb = std::get<Ast::BuiltinExpr>(b->node);
++        if (ba->kind == bb.kind && ba->args.size() == bb.args.size()) {
++            ok = true;
++            for (size_t i = 0; i < ba->args.size(); ++i) {
++                if (!exprs_eq(ba->args[i].get(), bb.args[i].get(), eq_memo)) { ok = false; break; }
++            }
++        }
++    } else if (const auto* sa = std::get_if<Ast::SequenceExpr>(&a->node)) {
++        const auto& sb = std::get<Ast::SequenceExpr>(b->node);
++        if (sa->items.size() == sb.items.size()) {
++            ok = true;
++            for (size_t i = 0; i < sa->items.size(); ++i) {
++                if (!exprs_eq(sa->items[i].get(), sb.items[i].get(), eq_memo)) { ok = false; break; }
++            }
++        }
++    } else {
++        ok = vals_eq(std::get<Ast::ValueExpr>(a->node).value, std::get<Ast::ValueExpr>(b->node).value, eq_memo);
++    }
++    if (ok) eq_memo.insert(key);
++    return ok;
++}
++
+ RewriteOutcome rewrite_ast(const RuntimeContext& rt,
+                            const std::unordered_map<const Ast::Expr*, ExprRecord>& records,
+                            const EscapeSink& escape,
+@@ -401,7 +487,12 @@ RewriteOutcome rewrite_ast(const RuntimeContext& rt,
+                            const Ast::ExprPtr& root) {
+     Rewriter rw(rt, records, escape, stats);
+     Ast::ExprPtr out = rw.rewrite(root);
+-    return RewriteOutcome{std::move(out), rw.changed, std::move(rw.memo)};
++    bool really_changed = rw.changed;
++    if (really_changed) {
++        std::unordered_set<uint64_t> eq_memo;
++        if (exprs_eq(root.get(), out.get(), eq_memo)) { really_changed = false; out = root; }
++    }
++    return RewriteOutcome{std::move(out), really_changed, std::move(rw.memo)};
+ }
+ 
+ } // namespace reverSilly::Lang::Opt::Detail
+diff --git a/compiler/opt/AstInline.cpp b/compiler/opt/AstInline.cpp
+index 6baccd5..d57d86f 100644
+--- a/compiler/opt/AstInline.cpp
++++ b/compiler/opt/AstInline.cpp
+@@ -1,5 +1,6 @@
+ #include "AstInline.h"
+ 
++#include <algorithm>
+ #include <optional>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -30,6 +31,7 @@ public:
+             res.root = root;
+             return res;
+         }
++        compute_scc_origins(root.get());
+         if (opts_.max_block_clone_nodes > 0) {
+             std::unordered_set<const Expr*> seen;
+             count_block_refs(root.get(), seen);
+@@ -66,8 +68,13 @@ private:
+         return count;
+     }
+ 
+-    static const ExprPtr* match_direct_proto_val(const ExprPtr& arg) noexcept {
+-        if (!arg) return nullptr;
++    struct DirectProto {
++        const ExprPtr* ast = nullptr;
++        uint64_t origin_id = 0;
++    };
++
++    static DirectProto match_direct_proto_val(const ExprPtr& arg) noexcept {
++        if (!arg) return {};
+         const ExprPtr* val_expr = &arg;
+         if (const auto* b = std::get_if<BuiltinExpr>(&arg->node);
+             b && b->kind == BuiltinKind::Proto && b->args.size() == 1 && b->args[0]) {
+@@ -75,25 +82,98 @@ private:
+         }
+         const auto* ve = std::get_if<ValueExpr>(&(*val_expr)->node);
+         const auto* ap = ve ? std::get_if<AstProtoVal>(&ve->value.data) : nullptr;
+-        return (ap && ap->ast) ? &ap->ast : nullptr;
++        return (ap && ap->ast) ? DirectProto{&ap->ast, ap->origin_id} : DirectProto{};
+     }
+ 
+-    static const ExprPtr* match_direct_proto(const BuiltinExpr& b) noexcept {
++    static DirectProto match_direct_proto(const BuiltinExpr& b) noexcept {
+         if (!((b.kind == BuiltinKind::Evaluate && b.args.size() == 1) ||
+               (b.kind == BuiltinKind::Block && b.args.size() >= 2))) {
+-            return nullptr;
++            return {};
+         }
+         return match_direct_proto_val(b.args[0]);
+     }
+ 
++    // Build static origin_id containment/call graph and find non-trivial SCCs via Tarjan's algorithm (RFC-011).
++    void compute_scc_origins(const Expr* root) {
++        std::unordered_map<uint64_t, std::vector<uint64_t>> adj;
++        std::unordered_set<uint64_t> nodes;
++        std::unordered_map<uint64_t, std::unordered_set<const Expr*>> visited;
++
++        auto walk_val = [&](auto& self_v, auto& self_e, const AstValue& av, uint64_t owner) -> void {
++            if (const auto* ap = std::get_if<AstProtoVal>(&av.data); ap && ap->ast) {
++                uint64_t cid = ap->origin_id;
++                if (cid != 0) {
++                    nodes.insert(cid);
++                    if (owner != 0) adj[owner].push_back(cid);
++                }
++                self_e(self_e, ap->ast.get(), cid);
++            } else if (const auto* sv = std::get_if<StructVal>(&av.data)) {
++                for (const auto& f : sv->fields) self_v(self_v, self_e, f.value, owner);
++            }
++        };
++
++        auto walk_expr = [&](auto& self_e, const Expr* e, uint64_t owner) -> void {
++            if (!e || !visited[owner].insert(e).second) return;
++            if (const auto* b = std::get_if<BuiltinExpr>(&e->node)) {
++                for (const auto& arg : b->args) self_e(self_e, arg.get(), owner);
++            } else if (const auto* s = std::get_if<SequenceExpr>(&e->node)) {
++                for (const auto& item : s->items) self_e(self_e, item.get(), owner);
++            } else if (const auto* v = std::get_if<ValueExpr>(&e->node)) {
++                walk_val(walk_val, self_e, v->value, owner);
++            }
++        };
++
++        walk_expr(walk_expr, root, 0);
++
++        std::unordered_map<uint64_t, int> index, low;
++        std::unordered_set<uint64_t> on_stack;
++        std::vector<uint64_t> st;
++        int cur_idx = 0;
++
++        auto tarjan = [&](auto& self, uint64_t u) -> void {
++            index[u] = low[u] = ++cur_idx;
++            st.push_back(u);
++            on_stack.insert(u);
++            bool self_loop = false;
++            if (auto it = adj.find(u); it != adj.end()) {
++                for (uint64_t v : it->second) {
++                    if (v == u) self_loop = true;
++                    if (!index.contains(v)) {
++                        self(self, v);
++                        low[u] = std::min(low[u], low[v]);
++                    } else if (on_stack.contains(v)) {
++                        low[u] = std::min(low[u], index[v]);
++                    }
++                }
++            }
++            if (low[u] == index[u]) {
++                std::vector<uint64_t> comp;
++                while (true) {
++                    uint64_t w = st.back();
++                    st.pop_back();
++                    on_stack.erase(w);
++                    comp.push_back(w);
++                    if (w == u) break;
++                }
++                if (comp.size() >= 2 || self_loop) {
++                    for (uint64_t w : comp) scc_origins_.insert(w);
++                }
++            }
++        };
++
++        for (uint64_t u : nodes) {
++            if (!index.contains(u)) tarjan(tarjan, u);
++        }
++    }
++
+     void count_block_refs(const Expr* e, std::unordered_set<const Expr*>& seen) {
+         if (!e || !seen.insert(e).second) return;
+         if (const auto* b = std::get_if<BuiltinExpr>(&e->node)) {
+             if (b->kind == BuiltinKind::Block) {
+-                if (const ExprPtr* body = match_direct_proto(*b)) ++block_proto_refs_[body->get()];
++                if (DirectProto body = match_direct_proto(*b); body.ast) ++block_proto_refs_[body.ast->get()];
+             } else if (b->kind == BuiltinKind::Branch && b->args.size() == 3) {
+                 for (size_t i = 1; i <= 2; ++i) {
+-                    if (const ExprPtr* arm = match_direct_proto_val(b->args[i])) ++block_proto_refs_[arm->get()];
++                    if (DirectProto arm = match_direct_proto_val(b->args[i]); arm.ast) ++block_proto_refs_[arm.ast->get()];
+                 }
+             }
+             for (const auto& arg : b->args) count_block_refs(arg.get(), seen);
+@@ -144,8 +224,12 @@ private:
+         return out;
+     }
+ 
+-    ExprPtr try_clone_body(const ExprPtr& body, size_t depth, size_t max_nodes, size_t& site_counter) {
++    ExprPtr try_clone_body(const ExprPtr& body, uint64_t origin_id, size_t depth, size_t max_nodes, size_t& site_counter) {
+         if (max_nodes == 0) return nullptr;
++        if (origin_id != 0 && scc_origins_.contains(origin_id)) {
++            ++stats_.skipped_by_depth_or_cycle;
++            return nullptr;
++        }
+         if (depth >= opts_.max_inline_depth || active_occurrences(body.get()) > opts_.max_recursive_unroll) {
+             ++stats_.skipped_by_depth_or_cycle;
+             return nullptr;
+@@ -176,18 +260,18 @@ private:
+ 
+         ExprPtr result = expr;
+         if (const auto* b = std::get_if<BuiltinExpr>(&expr->node)) {
+-            if (const ExprPtr* body = match_direct_proto(*b)) {
++            if (DirectProto body = match_direct_proto(*b); body.ast) {
+                 if (b->kind == BuiltinKind::Evaluate) {
+-                    if (ExprPtr inlined = try_clone_body(*body, 0, opts_.max_body_nodes, stats_.inlined_eval_sites)) {
++                    if (ExprPtr inlined = try_clone_body(*body.ast, body.origin_id, 0, opts_.max_body_nodes, stats_.inlined_eval_sites)) {
+                         return inlined;
+                     }
+-                } else if (auto it = block_proto_refs_.find(body->get()); it != block_proto_refs_.end() && it->second > 1) {
+-                    if (ExprPtr cloned = try_clone_body(*body, 0, opts_.max_block_clone_nodes, stats_.cloned_block_sites)) {
++                } else if (auto it = block_proto_refs_.find(body.ast->get()); it != block_proto_refs_.end() && it->second > 1) {
++                    if (ExprPtr cloned = try_clone_body(*body.ast, body.origin_id, 0, opts_.max_block_clone_nodes, stats_.cloned_block_sites)) {
+                         std::vector<ExprPtr> new_args;
+                         new_args.reserve(b->args.size());
+                         new_args.push_back(Ast::make_expr<BuiltinExpr>(
+                             BuiltinKind::Proto,
+-                            std::vector<ExprPtr>{Ast::make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(cloned)}))}));
++                            std::vector<ExprPtr>{Ast::make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(cloned), body.origin_id}))}));
+                         for (size_t i = 1; i < b->args.size(); ++i) new_args.push_back(rewrite_cow(b->args[i]));
+                         return Ast::make_expr<BuiltinExpr>(b->kind, std::move(new_args));
+                     }
+@@ -198,12 +282,12 @@ private:
+                 for (size_t i = 0; i < 3; ++i) {
+                     ExprPtr next_arg;
+                     if (i >= 1) {
+-                        if (const ExprPtr* arm = match_direct_proto_val(b->args[i])) {
+-                            if (auto it = block_proto_refs_.find(arm->get()); it != block_proto_refs_.end() && it->second > 1) {
+-                                if (ExprPtr cloned = try_clone_body(*arm, 0, opts_.max_block_clone_nodes, stats_.cloned_block_sites)) {
++                        if (DirectProto arm = match_direct_proto_val(b->args[i]); arm.ast) {
++                            if (auto it = block_proto_refs_.find(arm.ast->get()); it != block_proto_refs_.end() && it->second > 1) {
++                                if (ExprPtr cloned = try_clone_body(*arm.ast, arm.origin_id, 0, opts_.max_block_clone_nodes, stats_.cloned_block_sites)) {
+                                     next_arg = Ast::make_expr<BuiltinExpr>(
+                                         BuiltinKind::Proto,
+-                                        std::vector<ExprPtr>{Ast::make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(cloned)}))});
++                                        std::vector<ExprPtr>{Ast::make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(cloned), arm.origin_id}))});
+                                     branch_changed = true;
+                                 }
+                             }
+@@ -252,8 +336,8 @@ private:
+                 return Ast::make_expr<BuiltinExpr>(b->kind, std::vector<ExprPtr>{});
+             }
+             if (b->kind == BuiltinKind::Evaluate) {
+-                if (const ExprPtr* body = match_direct_proto(*b)) {
+-                    if (ExprPtr inlined = try_clone_body(*body, depth, opts_.max_body_nodes, stats_.inlined_eval_sites)) {
++                if (DirectProto body = match_direct_proto(*b); body.ast) {
++                    if (ExprPtr inlined = try_clone_body(*body.ast, body.origin_id, depth, opts_.max_body_nodes, stats_.inlined_eval_sites)) {
+                         return clone_map.emplace(expr.get(), std::move(inlined)).first->second;
+                     }
+                     cloned = Ast::make_expr<BuiltinExpr>(b->kind, std::vector<ExprPtr>{rewrite_cow(b->args[0])});
+@@ -286,6 +370,7 @@ private:
+     std::unordered_map<const Expr*, ExprPtr> cow_cache_;
+     std::unordered_set<const Expr*> seen_zero_arg_;
+     std::vector<const Expr*> active_stack_;
++    std::unordered_set<uint64_t> scc_origins_;
+ };
+ 
+ } // namespace
+diff --git a/compiler/runtime/AstValueBridge.cpp b/compiler/runtime/AstValueBridge.cpp
+index 5a485f9..5307318 100644
+--- a/compiler/runtime/AstValueBridge.cpp
++++ b/compiler/runtime/AstValueBridge.cpp
+@@ -142,7 +142,7 @@ Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val) {
+         if (!desc) throw std::runtime_error("ast.value: invalid ProtoDesc handle");
+         return std::visit(Utility::Overloaded{
+             [&](const AstProtoDesc& p) -> Ast::AstValue {
+-                return Ast::AstValue{Ast::AstProtoVal{p.ast}};
++                return Ast::AstValue{Ast::AstProtoVal{p.ast, p.origin_id ? p.origin_id : Ast::alloc_proto_origin_id()}};
+             },
+             [&](const IntrinsicDesc& p) -> Ast::AstValue {
+                 return Ast::AstValue{Ast::IntrinsicVal{reify_intrinsic(rt, p.spec)}};
+@@ -225,7 +225,7 @@ Value intern_ast_value(RuntimeContext& rt, const Ast::AstValue& av) {
+             return rt.make_pointer(PointerLayout{addr, rt.shapes.shape_meta, 0});
+         },
+         [&](const Ast::AstProtoVal& pv) -> Value {
+-            return rt.make_proto_desc(rt.proto_descs.intern_ast(pv.ast));
++            return rt.make_proto_desc(rt.proto_descs.intern_ast(pv.ast, pv.origin_id));
+         },
+         [&](const Ast::IntrinsicVal& iv) -> Value {
+             return rt.make_proto_desc(rt.proto_descs.intern_intrinsic(intern_intrinsic(rt, iv.spec)));
+diff --git a/compiler/runtime/ProtoDesc.cpp b/compiler/runtime/ProtoDesc.cpp
+index acef7d4..80bbcf4 100644
+--- a/compiler/runtime/ProtoDesc.cpp
++++ b/compiler/runtime/ProtoDesc.cpp
+@@ -57,11 +57,19 @@ std::string ffi_bind_ptr_key(const FfiBindPtrSpec& s) {
+ 
+ } // namespace
+ 
+-uint64_t ProtoDescArena::intern_ast(Ast::ExprPtr expr) {
++uint64_t ProtoDescArena::intern_ast(Ast::ExprPtr expr, uint64_t origin_id) {
+     if (!expr) throw std::runtime_error("ProtoDescArena::intern_ast: null AST expression");
+     const Ast::Expr* raw = expr.get();
+-    if (auto it = ast_intern_.find(raw); it != ast_intern_.end()) return it->second;
+-    const uint64_t addr = emplace(AstProtoDesc{std::move(expr)});
++    if (auto it = ast_intern_.find(raw); it != ast_intern_.end()) {
++        if (origin_id != 0) {
++            auto* obj = reinterpret_cast<ProtoDescObject*>(it->second);
++            if (auto* ap = std::get_if<AstProtoDesc>(&obj->payload); ap && ap->origin_id == 0) {
++                ap->origin_id = origin_id;
++            }
++        }
++        return it->second;
++    }
++    const uint64_t addr = emplace(AstProtoDesc{std::move(expr), origin_id});
+     ast_intern_.emplace(raw, addr);
+     return addr;
+ }
+diff --git a/compiler/runtime/ProtoDesc.h b/compiler/runtime/ProtoDesc.h
+index 02f4b68..8942a17 100644
+--- a/compiler/runtime/ProtoDesc.h
++++ b/compiler/runtime/ProtoDesc.h
+@@ -13,6 +13,7 @@ namespace reverSilly::Lang::Runtime {
+ 
+ struct AstProtoDesc {
+     Ast::ExprPtr ast;
++    uint64_t origin_id = 0;
+ };
+ 
+ struct IntrinsicDesc {
+@@ -61,7 +62,7 @@ private:
+     }
+ 
+ public:
+-    uint64_t intern_ast(Ast::ExprPtr expr);
++    uint64_t intern_ast(Ast::ExprPtr expr, uint64_t origin_id = 0);
+     uint64_t intern_intrinsic(IntrinsicSpec spec);
+     uint64_t intern_ffi_extern(FfiBinding binding);
+     uint64_t intern_ffi_bind_ptr(FfiBindPtrSpec spec);
+diff --git a/std/design/rfcs/011-ast-expansion-explosion-and-staged-pe.md b/std/design/rfcs/011-ast-expansion-explosion-and-staged-pe.md
+new file mode 100644
+index 0000000..bce34f0
+--- /dev/null
++++ b/std/design/rfcs/011-ast-expansion-explosion-and-staged-pe.md
+@@ -0,0 +1,142 @@
++# RFC-011: 消除 AST 展开爆炸与发散——Stdlib 预优化、外部根环境与递归断路器
++
++* **状态**：Draft
++
++* **日期**：2026-12-22
++
++* **关联文档**：`std/design/CORE_SPEC.md`、`std/design/STATIC_ANALYSIS.md`、`std/design/rfcs/004-core-ast-constant-propagation.md`、`std/design/rfcs/005-unified-eval-substrate-and-module-architecture.md`、`std/design/rfcs/006-constprop-driven-static-analysis-and-codegen.md`、`std/design/rfcs/007-proto-desc-and-explicit-instantiation.md`、`std/design/rfcs/009-escape-analysis-and-dead-slot-elimination.md`、`std/design/rfcs/010-constprop-soundness-and-pass-contract.md`
++
++## 1. 问题陈述与实测证据
++
++在 `master`（`67648c0`，RFC-010 合并后）上对三项基准测试运行默认预算（`opt_round < 6`、`max_body_nodes = 256`、`max_added_nodes = 8,192`）与最大预算（`opt_round < 64`、`max_body_nodes = 10^6`、`max_added_nodes = 10^8`、`kMaxConstUnroll = 1024`），实测结果如下：
++
++| Benchmark | 默认预算运行 | 默认 `.o` / 函数数 | 默认动态帧 vs 静态帧 | 最大预算编译与峰值 | 最大预算最终状态 | 
++| ----- | ----- | ----- | ----- | ----- | ----- | 
++| `empty.lang` | 1.02–1.33 ms | 23.9 KB / 1 | — | — | 启动地板（\~1 ms） | 
++| `bench_loop` | 197–219 ms | 4.98 MB / 2,762 | 134,426 动态 vs 5 静态 | 184–197 s，RSS 3.27 GB；第 15 轮峰值 **1,527,847 exprs / 60,414 protos** | 第 51 轮坍缩至 **5,684 exprs / 162 protos**，8/8 静态帧，运行 **0.98 ms**（循环被编译期全折叠） | 
++| `bench_calls` | 540–569 ms | 4.07 MB / 2,404 | 200,437 动态 vs 22 静态 | **>300 s 超时**，RSS 2.52 GB；第 31 轮 **1,456,577 exprs / 55,930 protos** | **单调发散不收敛**，无产物 | 
++| `bench_mem_struct` | 226–240 ms | 3.82 MB / 2,243 | 64,606 动态 vs 5 静态 | **>300 s 超时**，RSS 2.19 GB；第 36 轮 **1,231,532 exprs / 45,843 protos** | **单调发散不收敛**（即使 `max_inline_depth = 1` 仍在 31 轮达 499,638 exprs / 21,490 protos 超时） | 
++
++核心结论：
++
++1. **优化方向本身成立，代价失控**：`bench_loop` 放开预算后从 281 帧仅 5 静态（197 ms）收敛到 8/8 全静态（0.98 ms），说明多层展开 + `AstConstProp` + Soufflé 静态帧分析的语义链路本身能工作。
++
++2. **调 `AstInline` 阈值是 workaround**：默认预算把 `bench_loop` 截断在膨胀半山腰；放开预算后 `bench_calls` / `bench_mem_struct` 直接进入单边发散。
++
++## 2. 本质复杂度 vs 偶然复杂度
++
++### 2.1 本质复杂度
++
++1. **Core AST 无静态类型系统**：Layer 1 的算术/比较（`op_add`、`op_eq`）、向上查找（`fn_lookup_sym`）、智能绑定（`p_smart_bind`）和 RAII 反射（`fn_is_pod`、`fn_destroy`）脱离调用点时对参数 `Shape` 一无所知，必须依赖上下文敏感的部分求值才能特化为单态静态代码。
++
++2. **多层展开往往是必要过程**：即使单层展开本身不立即触发化简（例如先剥开 `p_eval_op` → `op_add` → `is_i64`），展开多层后暴露出具体 `Shape` 和常量，才能像 `bench_loop` 一样整段坍缩并全静态化。
++
++3. **0-CFA 按 `ExprId`/`ProtoId` 聚合**：共享 `AstProtoVal` 在不同调用上下文下若不拆分，会导致布局冲突（基线 `bench_loop` 中 276 个失格帧有 260 个因 layout 失格，其中 168 个与 `record_frame_summary` 多调用上下文不一致有关）。
++
++### 2.2 偶然复杂度
++
++1. **Stdlib 包裹层未经预优化就直接注入用户程序**：`ops.lang`（`wrap_std_op`、`ops.lang:43-59`）和 `raii.lang`（`wrap_raii_p`、`raii.lang:44-60`）通过外层 proto 用 `#bind(iops, <ValueExpr: StructVal>)` / `#bind(__ro, <ValueExpr: StructVal>)` 绑定模块常量结构体，再 `#evaluate(#proto(op_raw))` / `#evaluate(#proto(raii_raw))`。这些 `AstValue` 其实已经在包裹 proto 内部可见，却以运行期 `#bind` + `#field`/`#deref` 形式随每次展开被成倍复制。
++
++2. **存在四类真正的发散结构**（见第 3 节）。
++
++3. **Stdlib 分支内存在动态绑定分叉，且 `constprop` 缺少外部传入的分析 root**（见第 4 节）。
++
++## 3. 四类发散结构剖析
++
++### 3.1 跨轮次失忆的自递归 / 分叉递归无界展开
++
++* **代码定位**：`compiler/opt/AstInline.cpp:63-67, 149-163`。
++
++* **机制**：`active_stack_` 仅在单次 `inline_small_protos` 调用内比较指针（`p == proto_root`）。`instantiate_cloned` 克隆后产生新 `ExprPtr` 地址；本轮结束 `active_stack_` 清空，下一轮完全不记得新副本源自哪个递归定义。
++
++* **实测实例（`tests/benchmarks/bench_calls.lang:29-34`）**：`ConstProp` 把 `$.req.self` 折叠为 `#proto(fib_step)` 后，每轮 `AstInline` 在 `a`/`b` 两个调用点各克隆一份副本，按 $2^k$ 指数增长。
++
++### 3.2 共享模板块的跨轮次“剥洋葱”链式克隆
++
++* **代码定位**：`compiler/opt/AstInline.cpp:184-211, 267-270`。
++
++* **机制**：`block_proto_refs_[B] > 1` 触发浅克隆（保留嵌套 `AstProtoVal` 共享指针），但克隆外层块 `A` 会使其内部所有嵌套子 proto 的引用计数立刻翻倍（`> 1`）；下一轮 `depth` 归零，所有内层子 proto 再次被克隆。因此即使把 `max_inline_depth` 调回 `1`，`bench_mem_struct` 仍在 31 轮涨到 499,638 exprs / 21,490 protos 并超时。
++
++### 3.3 `ConstProp` 冻结 × `AstInline` 展开的正反馈死循环
++
++只要递归或 `while` 循环的**调用目标**被折叠成字面 `#proto(P)`，而**终止条件**未折叠（运行期输入、`bench_mem_struct` 中 `__destroy` 经 `acc_p` 逃逸修改 `.acc`、或命中 `kMaxConstUnroll` / `clobber_current_frame`），`ConstProp` 就会保留包含 `#evaluate(#proto(P))` / `#block(#proto(P), ...)` 的分支；下一轮 `AstInline` 看到字面 `#proto(P)` 又无条件展开一层。`bench_loop` 第 15 轮之所以能坍缩，是因为其循环上界全为常量且小于 `kMaxConstUnroll = 1024`。
++
++### 3.4 外层收敛循环的 `changed` 假阳性
++
++* **代码定位**：`compiler/opt/AstConstPropRewriter.cpp`、`lib/std/build_llvm.lang:31`。
++
++* **实测证据**：`bench_loop` 第 51–64 轮连续 14 轮中 `inline` 全为 0、AST 序列化字节数（`161957`）与哈希（`1256fbb938400dd4`）完全不变，但 `RewriteResult.changed` 仍为 `1`，只能靠轮次上限硬停。
++
++## 4. 动态帧退化规则与外部根环境
++
++### 4.1 明确 `has_untracked_layout` 与 `has_untracked_binds` 的既有语义
++
++分析器（`AstConstProp.h:43-46`）本来就把这两个标志分开了：
++
++* **`has_untracked_layout`**：只管**物理布局**（偏移/大小是否完全确定，能否静态分配帧）。要确定帧静态布局，`sym`、`mut`、`shape` 三者必须全部确定；少任何一个（包括 `AstConstProp.cpp:308-318` 中 `seed_sl == nullptr`），标 `has_untracked_layout = true` **是完全正确的**。此时仅表示该槽与该帧不能静态化，**已知变量的常量传播与已知 `Shape` 折叠仍然正常进行**。
++
++* **`has_untracked_binds`**：只管**符号表完整性**（是否发生过未知符号名的 `#bind`），用于判断 `bind` 是否必然成功（`AstConstPropBuiltins.cpp:169`）以及 `field` 未命中时能否断定返回 null（`AstConstPropBuiltins.cpp:305`）。
++
++### 4.2 `clobber_current_frame` 保持保守实现
++
++在 Lang Core 中，`mut == false` 只禁止 `#write` 原地改写，**不禁止 `#drop`**。若在未完全展开的循环/递归体中强行保留不可变槽原值，或省略 `escape.mark_frame_escaped` / `has_untracked_binds = true`，会引入 unsoundness（后续 `#deref` 错折已 drop 的槽、`resolve_slot` 误判 closed-world trap、`bind` 错折返回常量、死槽消除误删 `#bind`/`#drop`）。
++
++因此，本 RFC **保持 `AstConstProp.cpp:514-525` 的 `clobber_current_frame` 保守实现不变**。
++
++### 4.3 真正需要修改的两处问题
++
++1. **`constprop` 缺少外部传入的分析 root（`AstConstProp.cpp:82-94`）**：
++
++   * 目前 `Analyzer::run` 要么以封闭空根帧（`FrameEnv{}`）运行程序 root（这对 closed-world root 是正确的），要么在对逃逸/无调用点 proto 重分析时造一个 `has_untracked_layout = true; has_untracked_binds = true;` 的全黑洞根帧。
++
++   * **改动**：让 `analyze_ast`（以及暴露给 Layer 1 的 `optimize_proto`）支持**外部传入分析 root / 初始 `FrameEnv`**，显式指定已知的不可变环境绑定（常量值）和未知入口参数（名字与可变性已知、值为 `Top`），使 stdlib proto 能在注入用户程序前以正确的部分已知上下文做预优化。
++
++2. **Stdlib 分支内的动态绑定分叉（修 stdlib，不扭曲分析器）**：
++
++   * 以 `lib/std/syntax/raii.lang:156-200`（`p_raii_assign`）为例，`then` 分支绑定 `unb`/`same_t`，`else` 分支绑定 `pod_b`，同一帧在两个分支中产生不同符号集，`join_frame_env`（`AstConstPropLattice.cpp:227-249, 777-792`）将其标为动态帧是符合语义的。
++
++   * **改动**：修 stdlib 写法——将各分支独有的临时绑定收进各自独立的子 `#block`，或将公共槽前置绑定。
++
++## 5. 架构解法与范围收敛
++
++### 5.1 支柱一：Stdlib Staging 期预优化（保留 Layer 1 语法）
++
++* 不要求 `ops.lang`、`raii.lang`、`functions.lang`、`mem.lang` 手写 Layer 0 Core。
++
++* 这些模块中 `iops`/`__ro`/`F`/`T` 已经通过外层包裹 proto（`wrap_std_op`、`wrap_raii_p`）作为字面 `AstValue` 存在于 proto 内部；只需在 `stage_target.lang` / `layer1.lang` 注入用户程序之前，通过第 4.3 节的外部 root 入口对包裹后的 stdlib proto 执行一次 **`ConstProp + Rewrite`**（可配合单次小预算内联展开内层跳板）。
++
++* 目标：一次性折叠掉 `#bind(iops, ...)`、`#bind(__ro, ...)`、模块内 `#field`/`#deref` 查表与单层转发跳板；依赖调用点 `Shape` 的多态分支留给用户程序编译期处理。
++
++### 5.2 支柱二：根治四类发散结构（守住 RFC-010 健全性）
++
++* **跨轮次 `OriginProtoId` + SCC 递归断路器**：为 `AstProtoVal` 分配稳定 `OriginProtoId`（克隆时继承）；`AstInline` 每轮构建静态调用图并运行 Tarjan 找 SCC。凡属于非平凡 SCC（自环或节点数 $\ge 2$）的 `OriginProtoId`，禁止 `AstInline` 跨轮次递归展开，切断发散结构 3.1、3.2、3.3。
++
++* **修复 `RewriteResult.changed` 假阳性**：`AstConstPropRewriter.cpp` 仅在真实发生语义等价改写（或 AST 结构哈希变化）时置 `changed = true`，切断发散结构 3.4。
++
++* **保留多轮 `AstInline ↔ AstConstProp`**：正因为 `AstInline` 拿不到未来多层展开后的分析信息，而单层展开又未必立刻触发化简（`bench_loop` 即反例），本 RFC **保留**现有多轮“展开 → 折叠收缩”机制，用 stdlib 预优化压低单份展开体积，用 SCC 断路器保证终止。暂不引入 `SpecKey` 缓存表或全局 post-order 重写；后续视 Slice 1/2 实测结果再评估。
++
++### 5.3 明确不做“死 proto 消除”
++
++核查代码后的事实：
++
++1. `compiler/backend/LlvmConstTable.cpp:445-450` **只在遍历 AST 实际遇到的 `ValueExpr(AstProtoVal)` 时**才调用 `get_or_emit_ast_proto_fn(v.ast)`。若 proto 在 AST 中已被完全内联或删除，根本不会被编译发射。
++
++2. 仓库目前只有 `compiler/opt/AstConstPropAnalyzer.h:146-175` 中的轻量句法收集 `collect_escaped_protos` / `escaped_protos_`，用途仅限 `AstConstProp.cpp:82-94`（当存在 `has_unknown_call_` 时重分析逃逸 proto），**并不存在**足以支撑 codegen 删除决策的完备 proto 逃逸分析。
++
++3. 因此，本 RFC **不包含** `LlvmConstTable` 死 proto 消除。
++
++## 6. 分阶段实施路线与验收指标
++
++| Slice | 改动范围 | 核心交付 | 验收指标 | 
++| ----- | ----- | ----- | ----- | 
++| **Slice 1：终止性断路器** | `Ast.h`（`OriginProtoId`）、`AstInline.cpp`（SCC 断路器）、`AstConstPropRewriter.cpp`（精准 `changed`） | 根治四类发散结构；保持 `clobber_current_frame` 保守实现不变 | 1\. 大预算下 `bench_calls` / `bench_mem_struct` 不再超时，有限轮次自然收敛；2. `bench_loop` 收敛后无连续 `changed=1` 空转；3. `ctest` 全通过 + `check_arch.py` 6/6 OK | 
++| **Slice 2：外部根环境与 Stdlib 预优化** | `AstConstProp`（支持外部传入分析 root / 初始 `FrameEnv`）、`CompilerCaps`（暴露 `optimize_proto`）、`lib/std/syntax/layer1.lang`、`raii.lang`（清理分支动态绑定分叉） | Stdlib 保持 Layer 1 写法，注入用户程序前一次性折叠外层包裹中的模块常量与跳板；消除 `p_raii_assign` 等分支符号分叉 | 1\. Round 0 用户程序 AST 节点数显著下降；2. 注入后的 `op_*`/`p_raii_*` 内部 `#bind(iops/__ro, ...)` 与跳板被消除；3. 全量 `ctest` 通过 | 
++| **Slice 3：动态基准与实测评估** | `tests/benchmarks/bench_loop_dyn.lang`、`scripts/run_bench.py` | 补齐动态输入循环基准，评估 Slice 1+2 后的默认预算编译耗时、AST 峰值与静态帧比例，再决定是否需进一步调整内联策略 | 1\. 产出 Slice 1+2 前后四项基准对比数据；2. 明确后续是否需要让 `AstInline` 消费部分分析摘要 | 
++
++## 7. 风险与权衡
++
++* **外部 root 预优化的 soundness**：传入 `analyze_ast` 的 `known_env` 必须是 staging 期完全不可变的纯常量值，所有调用期可变化输入（`__arg`、`__parent`、`a`/`b`、`ptr`、`dst`、`rhs`）必须显式作为 `Top` 参数传入。
++
++* **保守 `clobber_current_frame` 的代价**：在 `#drop` 语义允许丢弃不可变槽的前提下，保持保守 clobber 会牺牲部分未收敛循环后的常量折叠机会，但能以零复杂度代价守住 soundness。
++
++* **守住 RFC-010 不变量**：本 RFC 不修改 RFC-010 确立的 `FlowState` 格公理、槽生命周期原子事务与 `analyze`/`rewrite` 分离契约。
+\ No newline at end of file
+-- 
+2.39.5
+
+
+From 2e7f07e145dceba0f27f91f4328a827a1eac753e Mon Sep 17 00:00:00 2001
+From: Gemini <gemini@google.com>
+Date: Tue, 22 Dec 2026 12:48:01 +0000
+Subject: [PATCH 2/3] feat(opt,std): RFC-011 Slice 2 - open_root/RootSeed and
+ stdlib proto pre-opt
+
+---
+ compiler/caps/CompilerCaps.cpp | 40 ++++++++++++++++++++++++++++++++++
+ compiler/opt/AstConstProp.cpp  | 24 +++++++++++++++++++-
+ compiler/opt/AstConstProp.h    |  8 +++++++
+ lib/std/syntax/ops.lang        | 13 +++++++++--
+ lib/std/syntax/raii.lang       | 32 ++++++++++++++++++++++-----
+ 5 files changed, 109 insertions(+), 8 deletions(-)
+
+diff --git a/compiler/caps/CompilerCaps.cpp b/compiler/caps/CompilerCaps.cpp
+index c2aaeaf..a9b263f 100644
+--- a/compiler/caps/CompilerCaps.cpp
++++ b/compiler/caps/CompilerCaps.cpp
+@@ -586,6 +586,46 @@ Runtime::Value build_opt_module(Runtime::RuntimeContext& rt) {
+                 {"changed", r.push<uint8_t>(r.shapes.raw1_shape, res.changed ? 1 : 0)},
+             });
+         })},
++        {"optimize_proto", native_proto(rt, "capabilities.opt.optimize_proto", [](Runtime::RuntimeContext& r) {
++            auto args = frame_view(r, "capabilities.opt.optimize_proto");
++            const uint64_t desc_addr = args.u64("proto");
++            const Runtime::ProtoDescObject* desc = r.proto_descs.get(desc_addr);
++            if (!desc) throw std::runtime_error("capabilities.opt.optimize_proto: invalid ProtoDesc handle");
++            const auto* ap = std::get_if<Runtime::AstProtoDesc>(&desc->payload);
++            if (!ap || !ap->ast) {
++                return r.make_proto_desc(desc_addr);
++            }
++            Opt::ConstPropOptions cp_opts;
++            cp_opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
++            cp_opts.open_root = args.try_field_ptr("open_root") ? args.flag("open_root") : true;
++            if (auto pview = args.try_struct("params")) {
++                if (const auto* sl = reinterpret_cast<const Runtime::ShapeLayout*>(pview->ptr.shape_ptr)) {
++                    const Runtime::FieldEntry* arr = sl->fields.entries_begin();
++                    for (uint32_t i = 0; i < sl->fields.count; ++i) {
++                        if (arr[i].sym == 0) continue;
++                        std::string name(r.symbols.name(arr[i].sym));
++                        cp_opts.root_seeds.push_back(Opt::RootSeed{std::move(name), std::nullopt, true});
++                    }
++                }
++            }
++            const size_t max_rounds = args.try_field_ptr("rounds") ? static_cast<size_t>(args.u64("rounds")) : 3;
++            Opt::InlineOptions inl_opts;
++            inl_opts.max_body_nodes = 128;
++            inl_opts.max_block_clone_nodes = 128;
++            inl_opts.max_inline_depth = 1;
++            inl_opts.max_added_nodes = 4096;
++
++            Ast::ExprPtr cur = ap->ast;
++            for (size_t i = 0; i < max_rounds; ++i) {
++                Opt::InlineResult ir = Opt::inline_small_protos(cur, inl_opts);
++                const bool inl_changed = (ir.stats.inlined_eval_sites > 0 || ir.stats.cloned_block_sites > 0);
++                Opt::ConstPropResult cr = Opt::const_propagation(ir.root, cp_opts);
++                cur = std::move(cr.root);
++                if (!inl_changed && !cr.changed) break;
++            }
++            const uint64_t origin = ap->origin_id ? ap->origin_id : Ast::alloc_proto_origin_id();
++            return r.make_proto_desc(r.proto_descs.intern_ast(std::move(cur), origin));
++        })},
+     });
+ }
+ 
+diff --git a/compiler/opt/AstConstProp.cpp b/compiler/opt/AstConstProp.cpp
+index eff63bc..732b23c 100644
+--- a/compiler/opt/AstConstProp.cpp
++++ b/compiler/opt/AstConstProp.cpp
+@@ -60,7 +60,29 @@ void Analyzer::run(const Ast::ExprPtr& root) {
+         if (!root) return;
+         {
+             FrameStack fs;
+-            fs.frames.push_back(FrameEnv{});
++            FrameEnv root_env;
++            if (opts.open_root) root_env.has_untracked_layout = true;
++            for (const auto& rs : opts.root_seeds) {
++                const SymbolId sid = rt.symbols.intern(rs.sym);
++                if (root_env.dyn.field(sid) != nullptr) continue;
++                uint32_t aid = 0;
++                if (rs.value.has_value()) {
++                    const Value rv = Runtime::intern_ast_value(rt, *rs.value);
++                    const ShapeLayout* sl = rv.shape();
++                    const uint64_t sa = addr_of(sl);
++                    const uint64_t off = root_env.alloc_slot(sa, SlotState::Live, rs.is_mut, AbstractValue::constant(rv), aid);
++                    (void)root_env.dyn.bind(sid, off, sa);
++                    escape.record_store(make_slot_key(root_env.frame_id, aid), AbstractValue::constant(rv));
++                } else {
++                    const uint64_t off = root_env.alloc_slot(0, SlotState::Live, rs.is_mut, AbstractValue::top(), aid);
++                    (void)root_env.dyn.bind(sid, off, 0);
++                    root_env.has_untracked_layout = true;
++                    escape.mark_slot_live(make_slot_key(root_env.frame_id, aid));
++                }
++                root_env.invalidate_shape_cache();
++            }
++            if (!root_env.is_closed_world()) escape.mark_frame_escaped(root_env.frame_id);
++            fs.frames.push_back(std::move(root_env));
+             EvalRes root_res = eval_expr(root.get(), fs, 0);
+             escape.mark_value_escaped(root_res.val);
+             if (!fs.frames.empty() && !fs.frames[0].is_closed_world()) {
+diff --git a/compiler/opt/AstConstProp.h b/compiler/opt/AstConstProp.h
+index 8a0febf..08a4f74 100644
+--- a/compiler/opt/AstConstProp.h
++++ b/compiler/opt/AstConstProp.h
+@@ -23,12 +23,20 @@ enum class TrapPolicy : uint8_t {
+     RejectUnconditional,
+ };
+ 
++struct RootSeed {
++    std::string sym;
++    std::optional<Ast::AstValue> value; // std::nullopt => Top (unknown value/shape)
++    bool is_mut = false;
++};
++
+ struct ConstPropOptions {
+     bool enabled = true;
+     size_t max_struct_fields = 32;
+     size_t max_struct_depth = 3;
+     size_t const_pool_reserve_bytes = 16ULL * 1024ULL * 1024ULL;
+     TrapPolicy trap_policy = TrapPolicy::WarnOnGuaranteedTrap;
++    bool open_root = false;            // External caller frame; root layout is untracked (RFC-011).
++    std::vector<RootSeed> root_seeds;  // Pre-bound root frame slots (known constants or Top params).
+ };
+ 
+ namespace Detail {
+diff --git a/lib/std/syntax/ops.lang b/lib/std/syntax/ops.lang
+index 8804130..72eb321 100644
+--- a/lib/std/syntax/ops.lang
++++ b/lib/std/syntax/ops.lang
+@@ -45,7 +45,10 @@ wrap_std_op := ^(
+         p_iops := $#deref(#field(#this, __parent)).op_iops ;
+         arena  := $#deref(#field(#this, __parent)).arena ;
+         p_raw  := $#deref(#field(#this, __parent)).op_raw ;
+-        val := $#deref(#field(#this, __parent)).F ; n_f := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
++        opt_fn := $#deref(#field(#this, __parent)).caps.opt.optimize_proto ;
++        t_val  := $#deref(#field(#this, __parent)).T ;
++        f_val  := $#deref(#field(#this, __parent)).F ;
++        val := $.f_val ; n_f := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
+         sym := iops ; w_i := #evaluate($#deref(#field(#this, __parent)).c_ast.word) ; #drop(.sym) ;
+         val := $.p_iops ; n_i := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
+         kind := allocate_val ; \0 := $.n_i ; \1 := $.n_f ; t_ai := #evaluate($#deref(#field(#this, __parent)).c_ast.builtin) ; #drop(.kind) ; #drop(.\0) ; #drop(.\1) ;
+@@ -54,7 +57,13 @@ wrap_std_op := ^(
+         kind := proto ; \0 := $.n_r ; n_rp := #evaluate($#deref(#field(#this, __parent)).c_ast.builtin) ; #drop(.kind) ; #drop(.\0) ;
+         kind := evaluate ; \0 := $.n_rp ; s3 := #evaluate($#deref(#field(#this, __parent)).c_ast.builtin) ; #drop(.kind) ; #drop(.\0) ; #drop(.n_rp) ;
+         \0 := $.s2 ; \1 := $.s3 ; ast := #evaluate($#deref(#field(#this, __parent)).c_ast.seq) ; #drop(.\0) ; #drop(.\1) ;
+-        #break(#evaluate($#deref(#field(#this, __parent)).c_ast.proto_desc))
++        p_out := #evaluate($#deref(#field(#this, __parent)).c_ast.proto_desc) ;
++        #break(#deref(#block(^(
++            proto := $#deref(#field(#this, __parent)).p_out ;
++            open_root := $#deref(#field(#this, __parent)).t_val ;
++            params := { x := {} ; a := {} ; b := {} } ;
++            #break(#evaluate($#deref(#field(#this, __parent)).opt_fn))
++        ), $.f_val, __parent, #this, $.f_val)))
+     ), $.F, __parent, #this, $.F)
+ ) ;
+ 
+diff --git a/lib/std/syntax/raii.lang b/lib/std/syntax/raii.lang
+index 4581cb1..701224a 100644
+--- a/lib/std/syntax/raii.lang
++++ b/lib/std/syntax/raii.lang
+@@ -44,10 +44,13 @@ raii_ops := {
+ ! Helper: wrap a raw Prototype with `raii_ops` bound as `__ro` !
+ wrap_raii_p := ^(
+     $#block(^(
+-        p_ops := $#deref(#field(#this, __parent)).raii_ops ;
+-        arena := $#deref(#field(#this, __parent)).arena ;
+-        p_raw := $#deref(#field(#this, __parent)).raii_raw ;
+-        val := $#deref(#field(#this, __parent)).F ; n_f := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
++        p_ops  := $#deref(#field(#this, __parent)).raii_ops ;
++        arena  := $#deref(#field(#this, __parent)).arena ;
++        p_raw  := $#deref(#field(#this, __parent)).raii_raw ;
++        opt_fn := $#deref(#field(#this, __parent)).caps.opt.optimize_proto ;
++        t_val  := $#deref(#field(#this, __parent)).T ;
++        f_val  := $#deref(#field(#this, __parent)).F ;
++        val := $.f_val ; n_f := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
+         sym := __ro ; w_o := #evaluate($#deref(#field(#this, __parent)).c_ast.word) ; #drop(.sym) ;
+         val := $.p_ops ; n_o := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
+         kind := allocate_val ; \0 := $.n_o ; \1 := $.n_f ; al_o := #evaluate($#deref(#field(#this, __parent)).c_ast.builtin) ; #drop(.kind) ; #drop(.\0) ; #drop(.\1) ;
+@@ -56,7 +59,26 @@ wrap_raii_p := ^(
+         kind := proto ; \0 := $.n_r ; n_rp := #evaluate($#deref(#field(#this, __parent)).c_ast.builtin) ; #drop(.kind) ; #drop(.\0) ;
+         kind := evaluate ; \0 := $.n_rp ; s2 := #evaluate($#deref(#field(#this, __parent)).c_ast.builtin) ; #drop(.kind) ; #drop(.\0) ; #drop(.n_rp) ;
+         \0 := $.s1 ; \1 := $.s2 ; ast := #evaluate($#deref(#field(#this, __parent)).c_ast.seq) ; #drop(.\0) ; #drop(.\1) ;
+-        #break(#evaluate($#deref(#field(#this, __parent)).c_ast.proto_desc))
++        p_out := #evaluate($#deref(#field(#this, __parent)).c_ast.proto_desc) ;
++        
++        #break(#deref(#block(^(
++            proto := $#deref(#field(#this, __parent)).p_out ;
++            open_root := $#deref(#field(#this, __parent)).t_val ;
++            params := {
++                ptr := {} ;
++                dst := {} ;
++                rhs := {} ;
++                coro := {} ;
++                rv := {} ;
++                __fn_in := {} ;
++                __arg_in := {} ;
++                __ap_cfg := {} ;
++                pod_gate_deref_non_pod := {} ;
++                pod_gate_assign_non_pod := {} ;
++                pod_gate_break_non_pod := {}
++            } ;
++            #break(#evaluate($#deref(#field(#this, __parent)).opt_fn))
++        ), $.f_val, __parent, #this, $.f_val)))
+     ), $.F, __parent, #this, $.F)
+ ) ;
+ 
+-- 
+2.39.5
+
+
+From bae2449a3187a0c443024530a7f468757c653b3a Mon Sep 17 00:00:00 2001
+From: Gemini <gemini@google.com>
+Date: Tue, 22 Dec 2026 13:11:10 +0000
+Subject: [PATCH 3/3] fix(std): use #move on optimize_proto block and hoist
+ p_raii_assign branch binds
+
+---
+ lib/std/syntax/ops.lang  |  2 +-
+ lib/std/syntax/raii.lang | 14 +++++++-------
+ 2 files changed, 8 insertions(+), 8 deletions(-)
+
+diff --git a/lib/std/syntax/ops.lang b/lib/std/syntax/ops.lang
+index 72eb321..ac1adde 100644
+--- a/lib/std/syntax/ops.lang
++++ b/lib/std/syntax/ops.lang
+@@ -58,7 +58,7 @@ wrap_std_op := ^(
+         kind := evaluate ; \0 := $.n_rp ; s3 := #evaluate($#deref(#field(#this, __parent)).c_ast.builtin) ; #drop(.kind) ; #drop(.\0) ; #drop(.n_rp) ;
+         \0 := $.s2 ; \1 := $.s3 ; ast := #evaluate($#deref(#field(#this, __parent)).c_ast.seq) ; #drop(.\0) ; #drop(.\1) ;
+         p_out := #evaluate($#deref(#field(#this, __parent)).c_ast.proto_desc) ;
+-        #break(#deref(#block(^(
++        #break(#move(#block(^(
+             proto := $#deref(#field(#this, __parent)).p_out ;
+             open_root := $#deref(#field(#this, __parent)).t_val ;
+             params := { x := {} ; a := {} ; b := {} } ;
+diff --git a/lib/std/syntax/raii.lang b/lib/std/syntax/raii.lang
+index 701224a..f4068a0 100644
+--- a/lib/std/syntax/raii.lang
++++ b/lib/std/syntax/raii.lang
+@@ -60,8 +60,7 @@ wrap_raii_p := ^(
+         kind := evaluate ; \0 := $.n_rp ; s2 := #evaluate($#deref(#field(#this, __parent)).c_ast.builtin) ; #drop(.kind) ; #drop(.\0) ; #drop(.n_rp) ;
+         \0 := $.s1 ; \1 := $.s2 ; ast := #evaluate($#deref(#field(#this, __parent)).c_ast.seq) ; #drop(.\0) ; #drop(.\1) ;
+         p_out := #evaluate($#deref(#field(#this, __parent)).c_ast.proto_desc) ;
+-        
+-        #break(#deref(#block(^(
++        #break(#move(#block(^(
+             proto := $#deref(#field(#this, __parent)).p_out ;
+             open_root := $#deref(#field(#this, __parent)).t_val ;
+             params := {
+@@ -179,8 +178,10 @@ raii_raw := `(
+     #bind(__F, #allocate_val(#deref(#field(#field(#this, __ro), F)), #deref(#field(#field(#this, __ro), F)))) ;
+     #bind(sh_r, #allocate_val(#shape(#deref(#field(#this, rhs))), #deref(#field(#this, __F)))) ;
+     #bind(is_p, #allocate_val(#deref(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), #deref(#field(#this, __F)), a, #deref(#field(#field(#this, sh_r), addr)), #deref(#field(#this, __F)), b, #deref(#field(#field(#field(#this, __ro), pointer_shape), addr)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __ro), eq8)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
++    #bind(unb, #allocate_val(#deref(#field(#this, __F)), #deref(#field(#field(#this, __ro), T)))) ;
++    #bind(same_t, #allocate_val(#deref(#field(#this, __F)), #deref(#field(#field(#this, __ro), T)))) ;
+     #branch(#deref(#field(#this, is_p)), ^(
+-        #bind(unb, #allocate_val(#deref(#block(^(
++        #write(#field(#this, unb), #deref(#block(^(
+             #bind(__fn_env, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), is_unb), __env)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
+             #bind(__code, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), is_unb), __code)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
+             #bind(__arg, #allocate_val(#deref(#block(^(
+@@ -188,9 +189,9 @@ raii_raw := `(
+                 #bind(\1, #allocate_val(#deref(#field(#deref(#field(#deref(#field(#this, __parent)), __parent)), rhs)), #deref(#field(#deref(#field(#deref(#field(#this, __parent)), __parent)), __F))))
+              ; #drop(#field(#this, __parent))), #deref(#field(#deref(#field(#this, __parent)), __F)), __parent, #this, #deref(#field(#deref(#field(#this, __parent)), __F)))), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
+             #break(#evaluate(#proto(#deref(#field(#this, __code)))))
+-        ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
++        ), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F))))) ;
+         #branch(#deref(#field(#this, unb)), ^(
+-            #bind(same_t, #allocate_val(#deref(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), #deref(#field(#this, __F)), a, #deref(#field(#field(#this, dst), shape_ptr)), #deref(#field(#this, __F)), b, #deref(#field(#field(#this, rhs), shape_ptr)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __ro), eq8)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
++            #write(#field(#this, same_t), #deref(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), #deref(#field(#this, __F)), a, #deref(#field(#field(#this, dst), shape_ptr)), #deref(#field(#this, __F)), b, #deref(#field(#field(#this, rhs), shape_ptr)), #deref(#field(#this, __F)), __f, #deref(#field(#field(#this, __ro), eq8)), #deref(#field(#this, __F))))) ;
+             #branch(#deref(#field(#this, same_t)), ^(
+                 #block(^(
+                     #bind(__fn_env, #allocate_val(#deref(#field(#field(#field(#deref(#field(#this, __parent)), __ro), move_into), __env)), #deref(#field(#deref(#field(#this, __parent)), __F)))) ;
+@@ -211,8 +212,7 @@ raii_raw := `(
+             #break(#deref({}))
+         ))
+     ), ^(
+-        #bind(pod_b, #allocate_val(#deref(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __code))))) ), #deref(#field(#this, __F)), __fn_env, #deref(#field(#field(#field(#this, __ro), is_pod), __env)), #deref(#field(#this, __F)), __code, #deref(#field(#field(#field(#this, __ro), is_pod), __code)), #deref(#field(#this, __F)), __arg, #deref(#field(#this, sh_r)), #deref(#field(#this, __F)))), #deref(#field(#this, __F)))) ;
+-        #branch(#deref(#field(#field(#this, pod_b), __raw)), ^(
++        #branch(#deref(#field(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __code))))) ), #deref(#field(#this, __F)), __fn_env, #deref(#field(#field(#field(#this, __ro), is_pod), __env)), #deref(#field(#this, __F)), __code, #deref(#field(#field(#field(#this, __ro), is_pod), __code)), #deref(#field(#this, __F)), __arg, #deref(#field(#this, sh_r)), #deref(#field(#this, __F))), __raw)), ^(
+             #write(#deref(#field(#this, dst)), #deref(#field(#this, rhs))) ;
+             #break(#deref({}))
+         ), ^(
+-- 
+2.39.5
+
