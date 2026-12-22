@@ -42,26 +42,22 @@ public:
                k == K::Write || k == K::Touch || k == K::Drop;
     }
 
-    bool is_dead_seed(const ExprRecord* r, size_t seed_idx) const noexcept {
-        if (!r || r->may_trap_self || seed_idx >= r->seed_sites.size()) return false;
-        const auto& ss = r->seed_sites[seed_idx];
-        if (ss.target_slots_unknown || ss.target_slots.empty()) return false;
-        for (SlotKey key : ss.target_slots) {
+    bool all_dead(const ExprRecord::SlotTargetSet& ts) const noexcept {
+        if (ts.unknown || ts.slots.empty()) return false;
+        for (SlotKey key : ts.slots) {
             if (!escape.is_slot_dead(key)) return false;
         }
         return true;
     }
 
+    bool is_dead_seed(const ExprRecord* r, size_t seed_idx) const noexcept {
+        return r && !r->may_trap_self && seed_idx < r->seed_sites.size() && all_dead(r->seed_sites[seed_idx]);
+    }
+
     bool is_dead_slot_op(const Ast::Expr* e, Ast::BuiltinKind k) const noexcept {
         if (!is_slot_op_kind(k)) return false;
         const ExprRecord* r = rec_of(e);
-        if (!r || r->may_trap_self || r->slot_access != SlotAccessKind::Op || r->target_slots_unknown || r->target_slots.empty()) {
-            return false;
-        }
-        for (SlotKey key : r->target_slots) {
-            if (!escape.is_slot_dead(key)) return false;
-        }
-        return true;
+        return r && !r->may_trap_self && r->slot_access == SlotAccessKind::Op && all_dead(r->targets);
     }
 
     void bump_dead_stat(Ast::BuiltinKind k) noexcept {
