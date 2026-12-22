@@ -8,7 +8,7 @@
 
 namespace reverSilly::Lang::Ast {
 
-inline constexpr uint32_t kAstFormatVersion = 1;
+inline constexpr uint32_t kAstFormatVersion = 2;
 
 // Serialize a standalone Ast::ExprPtr DAG into a portable binary blob:
 //   [8-byte magic "LANGAST\0"][4-byte little-endian version][cereal PortableBinaryArchive payload]

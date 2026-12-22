@@ -61,15 +61,10 @@ uint64_t ProtoDescArena::intern_ast(Ast::ExprPtr expr, uint64_t origin_id) {
     if (!expr) throw std::runtime_error("ProtoDescArena::intern_ast: null AST expression");
     const Ast::Expr* raw = expr.get();
     if (auto it = ast_intern_.find(raw); it != ast_intern_.end()) {
-        if (origin_id != 0) {
-            auto* obj = reinterpret_cast<ProtoDescObject*>(it->second);
-            if (auto* ap = std::get_if<AstProtoDesc>(&obj->payload); ap && ap->origin_id == 0) {
-                ap->origin_id = origin_id;
-            }
-        }
         return it->second;
     }
-    const uint64_t addr = emplace(AstProtoDesc{std::move(expr), origin_id});
+    const uint64_t stable_id = (origin_id != 0) ? origin_id : Ast::alloc_proto_origin_id();
+    const uint64_t addr = emplace(AstProtoDesc{std::move(expr), stable_id});
     ast_intern_.emplace(raw, addr);
     return addr;
 }

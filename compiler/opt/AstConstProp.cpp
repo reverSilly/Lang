@@ -61,7 +61,7 @@ void Analyzer::run(const Ast::ExprPtr& root) {
         {
             FrameStack fs;
             FrameEnv root_env;
-            if (opts.open_root) root_env.has_untracked_layout = true;
+            if (opts.open_root) { root_env.has_untracked_layout = true; root_env.has_untracked_binds = true; }
             for (const auto& rs : opts.root_seeds) {
                 const SymbolId sid = rt.symbols.intern(rs.sym);
                 if (root_env.dyn.field(sid) != nullptr) continue;

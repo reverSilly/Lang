@@ -93,76 +93,123 @@ private:
         return match_direct_proto_val(b.args[0]);
     }
 
-    // Build static origin_id containment/call graph and find non-trivial SCCs via Tarjan's algorithm (RFC-011).
+    // Build direct-call origin_id graph (#evaluate/#block/#branch targets only)
+    // and find non-trivial SCCs via iterative Tarjan's algorithm (RFC-011).
     void compute_scc_origins(const Expr* root) {
-        std::unordered_map<uint64_t, std::vector<uint64_t>> adj;
+        std::unordered_map<uint64_t, std::unordered_set<uint64_t>> adj;
         std::unordered_set<uint64_t> nodes;
-        std::unordered_map<uint64_t, std::unordered_set<const Expr*>> visited;
+        std::unordered_map<const Expr*, std::unordered_set<uint64_t>> visited_by_expr;
 
-        auto walk_val = [&](auto& self_v, auto& self_e, const AstValue& av, uint64_t owner) -> void {
+        auto add_edge = [&](uint64_t from, uint64_t to) {
+            if (to == 0) return;
+            nodes.insert(to);
+            if (from != 0) {
+                nodes.insert(from);
+                adj[from].insert(to);
+            }
+        };
+
+        std::vector<std::pair<const Expr*, uint64_t>> work;
+        if (root) work.emplace_back(root, 0);
+
+        auto push_val = [&](auto& self_v, const AstValue& av) -> void {
             if (const auto* ap = std::get_if<AstProtoVal>(&av.data); ap && ap->ast) {
-                uint64_t cid = ap->origin_id;
-                if (cid != 0) {
-                    nodes.insert(cid);
-                    if (owner != 0) adj[owner].push_back(cid);
-                }
-                self_e(self_e, ap->ast.get(), cid);
+                if (ap->origin_id != 0) nodes.insert(ap->origin_id);
+                work.emplace_back(ap->ast.get(), ap->origin_id);
             } else if (const auto* sv = std::get_if<StructVal>(&av.data)) {
-                for (const auto& f : sv->fields) self_v(self_v, self_e, f.value, owner);
+                for (const auto& f : sv->fields) self_v(self_v, f.value);
             }
         };
 
-        auto walk_expr = [&](auto& self_e, const Expr* e, uint64_t owner) -> void {
-            if (!e || !visited[owner].insert(e).second) return;
+        while (!work.empty()) {
+            auto [e, owner] = work.back();
+            work.pop_back();
+            if (!e || !visited_by_expr[e].insert(owner).second) continue;
             if (const auto* b = std::get_if<BuiltinExpr>(&e->node)) {
-                for (const auto& arg : b->args) self_e(self_e, arg.get(), owner);
+                if (DirectProto callee = match_direct_proto(*b); callee.ast) {
+                    add_edge(owner, callee.origin_id);
+                } else if (b->kind == BuiltinKind::Branch && b->args.size() == 3) {
+                    for (size_t i = 1; i <= 2; ++i) {
+                        if (DirectProto arm = match_direct_proto_val(b->args[i]); arm.ast) {
+                            add_edge(owner, arm.origin_id);
+                        }
+                    }
+                }
+                for (const auto& arg : b->args) {
+                    if (arg) work.emplace_back(arg.get(), owner);
+                }
             } else if (const auto* s = std::get_if<SequenceExpr>(&e->node)) {
-                for (const auto& item : s->items) self_e(self_e, item.get(), owner);
+                for (const auto& item : s->items) {
+                    if (item) work.emplace_back(item.get(), owner);
+                }
             } else if (const auto* v = std::get_if<ValueExpr>(&e->node)) {
-                walk_val(walk_val, self_e, v->value, owner);
+                push_val(push_val, v->value);
             }
-        };
+        }
 
-        walk_expr(walk_expr, root, 0);
+        // Convert deduplicated sets to vectors for deterministic iteration.
+        std::unordered_map<uint64_t, std::vector<uint64_t>> adj_vec;
+        adj_vec.reserve(adj.size());
+        for (auto& [u, vs] : adj) {
+            adj_vec.emplace(u, std::vector<uint64_t>(vs.begin(), vs.end()));
+        }
 
         std::unordered_map<uint64_t, int> index, low;
         std::unordered_set<uint64_t> on_stack;
-        std::vector<uint64_t> st;
+        std::vector<uint64_t> tarjan_stack;
         int cur_idx = 0;
 
-        auto tarjan = [&](auto& self, uint64_t u) -> void {
-            index[u] = low[u] = ++cur_idx;
-            st.push_back(u);
-            on_stack.insert(u);
-            bool self_loop = false;
-            if (auto it = adj.find(u); it != adj.end()) {
-                for (uint64_t v : it->second) {
-                    if (v == u) self_loop = true;
+        struct Frame {
+            uint64_t u;
+            size_t edge_i;
+            bool self_loop;
+        };
+        std::vector<Frame> call_stack;
+
+        for (uint64_t start : nodes) {
+            if (index.contains(start)) continue;
+            index[start] = low[start] = ++cur_idx;
+            tarjan_stack.push_back(start);
+            on_stack.insert(start);
+            call_stack.push_back({start, 0, false});
+
+            while (!call_stack.empty()) {
+                Frame& fr = call_stack.back();
+                auto it = adj_vec.find(fr.u);
+                const size_t deg = (it != adj_vec.end()) ? it->second.size() : 0;
+                if (fr.edge_i < deg) {
+                    uint64_t v = it->second[fr.edge_i++];
+                    if (v == fr.u) fr.self_loop = true;
                     if (!index.contains(v)) {
-                        self(self, v);
-                        low[u] = std::min(low[u], low[v]);
+                        index[v] = low[v] = ++cur_idx;
+                        tarjan_stack.push_back(v);
+                        on_stack.insert(v);
+                        call_stack.push_back({v, 0, false});
                     } else if (on_stack.contains(v)) {
-                        low[u] = std::min(low[u], index[v]);
+                        low[fr.u] = std::min(low[fr.u], index[v]);
+                    }
+                    continue;
+                }
+                const uint64_t u = fr.u;
+                const bool self_loop = fr.self_loop;
+                call_stack.pop_back();
+                if (!call_stack.empty()) {
+                    low[call_stack.back().u] = std::min(low[call_stack.back().u], low[u]);
+                }
+                if (low[u] == index[u]) {
+                    std::vector<uint64_t> comp;
+                    while (true) {
+                        uint64_t w = tarjan_stack.back();
+                        tarjan_stack.pop_back();
+                        on_stack.erase(w);
+                        comp.push_back(w);
+                        if (w == u) break;
+                    }
+                    if (comp.size() >= 2 || self_loop) {
+                        for (uint64_t w : comp) scc_origins_.insert(w);
                     }
                 }
             }
-            if (low[u] == index[u]) {
-                std::vector<uint64_t> comp;
-                while (true) {
-                    uint64_t w = st.back();
-                    st.pop_back();
-                    on_stack.erase(w);
-                    comp.push_back(w);
-                    if (w == u) break;
-                }
-                if (comp.size() >= 2 || self_loop) {
-                    for (uint64_t w : comp) scc_origins_.insert(w);
-                }
-            }
-        };
-
-        for (uint64_t u : nodes) {
-            if (!index.contains(u)) tarjan(tarjan, u);
         }
     }
 
@@ -227,8 +274,11 @@ private:
     ExprPtr try_clone_body(const ExprPtr& body, uint64_t origin_id, size_t depth, size_t max_nodes, size_t& site_counter) {
         if (max_nodes == 0) return nullptr;
         if (origin_id != 0 && scc_origins_.contains(origin_id)) {
-            ++stats_.skipped_by_depth_or_cycle;
-            return nullptr;
+            // Allow first-layer expansion of SCC members; block only active recursive back-edges.
+            if (std::find(active_origins_.begin(), active_origins_.end(), origin_id) != active_origins_.end()) {
+                ++stats_.skipped_by_depth_or_cycle;
+                return nullptr;
+            }
         }
         if (depth >= opts_.max_inline_depth || active_occurrences(body.get()) > opts_.max_recursive_unroll) {
             ++stats_.skipped_by_depth_or_cycle;
@@ -241,8 +291,10 @@ private:
         ++site_counter;
         stats_.added_expr_nodes += body_sz;
         active_stack_.push_back(body.get());
+        if (origin_id != 0) active_origins_.push_back(origin_id);
         std::unordered_map<const Expr*, ExprPtr> clone_map;
         ExprPtr cloned = instantiate_cloned(body, depth + 1, clone_map);
+        if (origin_id != 0) active_origins_.pop_back();
         active_stack_.pop_back();
         return cloned;
     }
@@ -352,10 +404,6 @@ private:
                 // Shallow layer-by-layer clone: keep nested AstProtoVal bodies untouched so
                 // AstConstProp can prune dead branches/fold targets before the next inline pass.
                 cloned = Ast::make_expr<ValueExpr>(v->value);
-            } else if (std::holds_alternative<StructVal>(v->value.data)) {
-                AstValue copy = v->value;
-                (void)rewrite_value_cow(copy);
-                cloned = Ast::make_expr<ValueExpr>(std::move(copy));
             } else {
                 cloned = Ast::make_expr<ValueExpr>(v->value);
             }
@@ -370,6 +418,7 @@ private:
     std::unordered_map<const Expr*, ExprPtr> cow_cache_;
     std::unordered_set<const Expr*> seen_zero_arg_;
     std::vector<const Expr*> active_stack_;
+    std::vector<uint64_t> active_origins_;
     std::unordered_set<uint64_t> scc_origins_;
 };
 
