@@ -142,7 +142,7 @@ Ast::AstValue reify_ast_value(const RuntimeContext& rt, const Value& val) {
         if (!desc) throw std::runtime_error("ast.value: invalid ProtoDesc handle");
         return std::visit(Utility::Overloaded{
             [&](const AstProtoDesc& p) -> Ast::AstValue {
-                return Ast::AstValue{Ast::AstProtoVal{p.ast}};
+                return Ast::AstValue{Ast::AstProtoVal{p.ast, p.origin_id ? p.origin_id : Ast::alloc_proto_origin_id()}};
             },
             [&](const IntrinsicDesc& p) -> Ast::AstValue {
                 return Ast::AstValue{Ast::IntrinsicVal{reify_intrinsic(rt, p.spec)}};
@@ -225,7 +225,7 @@ Value intern_ast_value(RuntimeContext& rt, const Ast::AstValue& av) {
             return rt.make_pointer(PointerLayout{addr, rt.shapes.shape_meta, 0});
         },
         [&](const Ast::AstProtoVal& pv) -> Value {
-            return rt.make_proto_desc(rt.proto_descs.intern_ast(pv.ast));
+            return rt.make_proto_desc(rt.proto_descs.intern_ast(pv.ast, pv.origin_id));
         },
         [&](const Ast::IntrinsicVal& iv) -> Value {
             return rt.make_proto_desc(rt.proto_descs.intern_intrinsic(intern_intrinsic(rt, iv.spec)));

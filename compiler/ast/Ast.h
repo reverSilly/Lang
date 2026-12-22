@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -142,8 +143,14 @@ struct ShapeVal {
     AstShape shape;
 };
 
+inline uint64_t alloc_proto_origin_id() noexcept {
+    static std::atomic<uint64_t> counter{1};
+    return counter.fetch_add(1, std::memory_order_relaxed);
+}
+
 struct AstProtoVal {
     ExprPtr ast;
+    uint64_t origin_id = alloc_proto_origin_id(); // Stable identity across clones/rewrites (RFC-011)
 };
 
 struct IntrinsicVal {

@@ -1,4 +1,5 @@
 #include "AstConstPropInternal.h"
+#include <unordered_set>
 
 #include "../runtime/AstValueBridge.h"
 
@@ -141,7 +142,7 @@ public:
                 ancestor_protos.insert(ap->ast.get());
                 Ast::ExprPtr nb = rewrite(ap->ast);
                 ancestor_protos.erase(ap->ast.get());
-                if (nb.get() != ap->ast.get()) { vc = true; return Ast::AstValue(Ast::AstProtoVal{std::move(nb)}); }
+                if (nb.get() != ap->ast.get()) { vc = true; return Ast::AstValue(Ast::AstProtoVal{std::move(nb), ap->origin_id}); }
             }
         } else if (const auto* sv = std::get_if<Ast::StructVal>(&av.data)) {
             Ast::StructVal out = *sv;
@@ -174,7 +175,7 @@ public:
                         ancestor_protos.erase(ap->ast.get());
                         changed = true;
                         ++stats.folded_proto_targets;
-                        auto desc_val = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(rw)}));
+                        auto desc_val = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(rw), ap->origin_id ? ap->origin_id : Ast::alloc_proto_origin_id()}));
                         return Ast::make_expr<Ast::BuiltinExpr>(
                             Ast::BuiltinKind::Proto, std::vector<Ast::ExprPtr>{std::move(desc_val)});
                     }
@@ -394,6 +395,91 @@ public:
 
 } // namespace
 
+static bool shapes_eq(const Ast::AstShape& a, const Ast::AstShape& b) {
+    if (a.size != b.size || a.align != b.align || a.fields.size() != b.fields.size()) return false;
+    for (size_t i = 0; i < a.fields.size(); ++i) {
+        const auto &fa = a.fields[i], &fb = b.fields[i];
+        if (fa.name != fb.name || fa.offset != fb.offset || fa.mutability != fb.mutability || !shapes_eq(fa.shape, fb.shape))
+            return false;
+    }
+    return true;
+}
+
+static bool exprs_eq(const Ast::Expr* a, const Ast::Expr* b, std::unordered_set<uint64_t>& eq_memo);
+
+static bool vals_eq(const Ast::AstValue& a, const Ast::AstValue& b, std::unordered_set<uint64_t>& eq_memo) {
+    if (a.data.index() != b.data.index()) return false;
+    return std::visit([&](const auto& va) -> bool {
+        using T = std::decay_t<decltype(va)>;
+        const auto& vb = std::get<T>(b.data);
+        if constexpr (std::is_same_v<T, Ast::RawBytes>) {
+            return va.align == vb.align && va.bytes == vb.bytes;
+        } else if constexpr (std::is_same_v<T, Ast::SymbolVal>) {
+            return va.name == vb.name;
+        } else if constexpr (std::is_same_v<T, Ast::ShapeVal>) {
+            return shapes_eq(va.shape, vb.shape);
+        } else if constexpr (std::is_same_v<T, Ast::AstProtoVal>) {
+            return exprs_eq(va.ast.get(), vb.ast.get(), eq_memo);
+        } else if constexpr (std::is_same_v<T, Ast::IntrinsicVal>) {
+            if (va.spec.index() != vb.spec.index()) return false;
+            return std::visit([&](const auto& sa) -> bool {
+                using S = std::decay_t<decltype(sa)>;
+                const auto& sb = std::get<S>(vb.spec);
+                if constexpr (std::is_same_v<S, Ast::AstIntBinOp>) return sa.op == sb.op && sa.width == sb.width && sa.lhs == sb.lhs && sa.rhs == sb.rhs;
+                else if constexpr (std::is_same_v<S, Ast::AstIntUnaryOp>) return sa.op == sb.op && sa.width == sb.width && sa.src == sb.src;
+                else if constexpr (std::is_same_v<S, Ast::AstFloatBinOp>) return sa.op == sb.op && sa.width == sb.width && sa.lhs == sb.lhs && sa.rhs == sb.rhs;
+                else if constexpr (std::is_same_v<S, Ast::AstCastOp>) return sa.op == sb.op && sa.from_width == sb.from_width && sa.to_width == sb.to_width && sa.src == sb.src;
+                else if constexpr (std::is_same_v<S, Ast::AstCmpOp>) return sa.op == sb.op && sa.width == sb.width && sa.lhs == sb.lhs && sa.rhs == sb.rhs;
+                else return sa.op == sb.op;
+            }, va.spec);
+        } else if constexpr (std::is_same_v<T, Ast::FfiExternVal>) {
+            return va.lib_name == vb.lib_name && va.symbol_name == vb.symbol_name && va.cc == vb.cc &&
+                   shapes_eq(va.args, vb.args) && shapes_eq(va.ret, vb.ret);
+        } else if constexpr (std::is_same_v<T, Ast::FfiBindPtrVal>) {
+            return va.fn_slot == vb.fn_slot && va.cc == vb.cc &&
+                   shapes_eq(va.args, vb.args) && shapes_eq(va.ret, vb.ret);
+        } else {
+            if (va.size != vb.size || va.align != vb.align || va.fields.size() != vb.fields.size()) return false;
+            for (size_t i = 0; i < va.fields.size(); ++i) {
+                const auto &fa = va.fields[i], &fb = vb.fields[i];
+                if (fa.name != fb.name || fa.offset != fb.offset || fa.mutability != fb.mutability || !vals_eq(fa.value, fb.value, eq_memo))
+                    return false;
+            }
+            return true;
+        }
+    }, a.data);
+}
+
+static bool exprs_eq(const Ast::Expr* a, const Ast::Expr* b, std::unordered_set<uint64_t>& eq_memo) {
+    if (a == b) return true;
+    if (!a || !b || a->node.index() != b->node.index()) return false;
+    uint64_t pa = reinterpret_cast<uintptr_t>(a), pb = reinterpret_cast<uintptr_t>(b);
+    uint64_t key = pa ^ (pb * 0x9e3779b97f4a7c15ULL + (pa << 6) + (pa >> 2));
+    if (eq_memo.contains(key)) return true;
+    bool ok = false;
+    if (const auto* ba = std::get_if<Ast::BuiltinExpr>(&a->node)) {
+        const auto& bb = std::get<Ast::BuiltinExpr>(b->node);
+        if (ba->kind == bb.kind && ba->args.size() == bb.args.size()) {
+            ok = true;
+            for (size_t i = 0; i < ba->args.size(); ++i) {
+                if (!exprs_eq(ba->args[i].get(), bb.args[i].get(), eq_memo)) { ok = false; break; }
+            }
+        }
+    } else if (const auto* sa = std::get_if<Ast::SequenceExpr>(&a->node)) {
+        const auto& sb = std::get<Ast::SequenceExpr>(b->node);
+        if (sa->items.size() == sb.items.size()) {
+            ok = true;
+            for (size_t i = 0; i < sa->items.size(); ++i) {
+                if (!exprs_eq(sa->items[i].get(), sb.items[i].get(), eq_memo)) { ok = false; break; }
+            }
+        }
+    } else {
+        ok = vals_eq(std::get<Ast::ValueExpr>(a->node).value, std::get<Ast::ValueExpr>(b->node).value, eq_memo);
+    }
+    if (ok) eq_memo.insert(key);
+    return ok;
+}
+
 RewriteOutcome rewrite_ast(const RuntimeContext& rt,
                            const std::unordered_map<const Ast::Expr*, ExprRecord>& records,
                            const EscapeSink& escape,
@@ -401,7 +487,12 @@ RewriteOutcome rewrite_ast(const RuntimeContext& rt,
                            const Ast::ExprPtr& root) {
     Rewriter rw(rt, records, escape, stats);
     Ast::ExprPtr out = rw.rewrite(root);
-    return RewriteOutcome{std::move(out), rw.changed, std::move(rw.memo)};
+    bool really_changed = rw.changed;
+    if (really_changed) {
+        std::unordered_set<uint64_t> eq_memo;
+        if (exprs_eq(root.get(), out.get(), eq_memo)) { really_changed = false; out = root; }
+    }
+    return RewriteOutcome{std::move(out), really_changed, std::move(rw.memo)};
 }
 
 } // namespace reverSilly::Lang::Opt::Detail

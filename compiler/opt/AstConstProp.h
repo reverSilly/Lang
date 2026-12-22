@@ -23,12 +23,20 @@ enum class TrapPolicy : uint8_t {
     RejectUnconditional,
 };
 
+struct RootSeed {
+    std::string sym;
+    std::optional<Ast::AstValue> value; // std::nullopt => Top (unknown value/shape)
+    bool is_mut = false;
+};
+
 struct ConstPropOptions {
     bool enabled = true;
     size_t max_struct_fields = 32;
     size_t max_struct_depth = 3;
     size_t const_pool_reserve_bytes = 16ULL * 1024ULL * 1024ULL;
     TrapPolicy trap_policy = TrapPolicy::WarnOnGuaranteedTrap;
+    bool open_root = false;            // External caller frame; root layout is untracked (RFC-011).
+    std::vector<RootSeed> root_seeds;  // Pre-bound root frame slots (known constants or Top params).
 };
 
 namespace Detail {

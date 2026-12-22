@@ -60,7 +60,29 @@ void Analyzer::run(const Ast::ExprPtr& root) {
         if (!root) return;
         {
             FrameStack fs;
-            fs.frames.push_back(FrameEnv{});
+            FrameEnv root_env;
+            if (opts.open_root) root_env.has_untracked_layout = true;
+            for (const auto& rs : opts.root_seeds) {
+                const SymbolId sid = rt.symbols.intern(rs.sym);
+                if (root_env.dyn.field(sid) != nullptr) continue;
+                uint32_t aid = 0;
+                if (rs.value.has_value()) {
+                    const Value rv = Runtime::intern_ast_value(rt, *rs.value);
+                    const ShapeLayout* sl = rv.shape();
+                    const uint64_t sa = addr_of(sl);
+                    const uint64_t off = root_env.alloc_slot(sa, SlotState::Live, rs.is_mut, AbstractValue::constant(rv), aid);
+                    (void)root_env.dyn.bind(sid, off, sa);
+                    escape.record_store(make_slot_key(root_env.frame_id, aid), AbstractValue::constant(rv));
+                } else {
+                    const uint64_t off = root_env.alloc_slot(0, SlotState::Live, rs.is_mut, AbstractValue::top(), aid);
+                    (void)root_env.dyn.bind(sid, off, 0);
+                    root_env.has_untracked_layout = true;
+                    escape.mark_slot_live(make_slot_key(root_env.frame_id, aid));
+                }
+                root_env.invalidate_shape_cache();
+            }
+            if (!root_env.is_closed_world()) escape.mark_frame_escaped(root_env.frame_id);
+            fs.frames.push_back(std::move(root_env));
             EvalRes root_res = eval_expr(root.get(), fs, 0);
             escape.mark_value_escaped(root_res.val);
             if (!fs.frames.empty() && !fs.frames[0].is_closed_world()) {
