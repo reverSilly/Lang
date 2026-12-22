@@ -88,8 +88,8 @@ struct AnalysisResult {
 };
 
 bool static_analysis_available() noexcept;
-ExtractedFacts extract_facts(const Ast::ExprPtr& root, const Opt::ConstPropResult& cp);
-AnalysisResult analyze_ast(const Ast::ExprPtr& root, const Opt::ConstPropResult& cp);
+ExtractedFacts extract_facts(const Ast::ExprPtr& root, const Opt::ConstPropAnalysis& cp);
+AnalysisResult analyze_ast(const Ast::ExprPtr& root, const Opt::ConstPropAnalysis& cp);
 AnalysisResult analyze_ast(const Ast::ExprPtr& root);
 
 } // namespace reverSilly::Lang::Analysis

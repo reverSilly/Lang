@@ -7,6 +7,10 @@
 #include <string>
 #include <vector>
 
+namespace reverSilly::Lang::Opt {
+struct ConstPropAnalysis;
+}
+
 namespace reverSilly::Lang::Backend {
 
 enum class LlvmEmitKind : uint8_t {
@@ -40,6 +44,11 @@ std::string llvm_backend_version();
 
 // Lowers a standalone Core AST into LLVM IR text or a relocatable native object file (.o)
 // exporting `extern "C" LangVal* lang_user_main(LangRtCtx*)`.
-LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast, const LlvmEmitOptions& opts = {});
+// When `analysis != nullptr`, `analysis->analyzed_root` must equal `ast.get()` and enables
+// static-frame / constprop-driven specialization; when `analysis == nullptr`, lowers purely
+// dynamically without running any hidden analysis pass (RFC-010 §5.1).
+LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast,
+                         const LlvmEmitOptions& opts = {},
+                         const Opt::ConstPropAnalysis* analysis = nullptr);
 
 } // namespace reverSilly::Lang::Backend

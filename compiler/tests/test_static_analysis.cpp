@@ -18,11 +18,10 @@ namespace {
 using namespace TestHelpers;
 using TestHelpers::make_bind;
 
-Opt::ConstPropResult run_cp(const Ast::ExprPtr& root) {
+Opt::ConstPropAnalysis run_cp(const Ast::ExprPtr& root) {
     Opt::ConstPropOptions opts;
-    opts.analyze_only = true;
     opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
-    return Opt::const_propagation(root, opts);
+    return Opt::analyze_ast(root, opts);
 }
 
 void test_fact_extractor_and_static_frame() {

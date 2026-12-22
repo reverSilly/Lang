@@ -352,4 +352,34 @@ EvalOutcome eval_sync_proto(RuntimeContext& rt, uint64_t proto_addr) {
     return EvalOutcome{rt.commit(m, val), false};
 }
 
+ScalarUbKind check_int_binop_ub(const IntBinOp& op, const uint8_t* a_ptr, const uint8_t* b_ptr) noexcept {
+    if (!a_ptr || !b_ptr) return ScalarUbKind::None;
+    auto check = [&]<typename U>() -> ScalarUbKind {
+        U a = 0, b = 0;
+        std::memcpy(&a, a_ptr, sizeof(U));
+        std::memcpy(&b, b_ptr, sizeof(U));
+        switch (op.op) {
+            case IntBinKind::SDiv:
+                if (!scalar_div_nonzero(b)) return ScalarUbKind::DivByZero;
+                if (!scalar_sdiv_no_overflow(a, b)) return ScalarUbKind::SignedOverflow;
+                return ScalarUbKind::None;
+            case IntBinKind::UDiv:
+            case IntBinKind::SRem:
+            case IntBinKind::URem:
+                return scalar_div_nonzero(b) ? ScalarUbKind::None : ScalarUbKind::DivByZero;
+            case IntBinKind::Shl:
+            case IntBinKind::AShr:
+            case IntBinKind::LShr:
+                return scalar_shift_ok(b) ? ScalarUbKind::None : ScalarUbKind::ShiftOutOfRange;
+            default:
+                return ScalarUbKind::None;
+        }
+    };
+    if (op.width == 1) return check.template operator()<uint8_t>();
+    if (op.width == 2) return check.template operator()<uint16_t>();
+    if (op.width == 4) return check.template operator()<uint32_t>();
+    if (op.width == 8) return check.template operator()<uint64_t>();
+    return ScalarUbKind::None;
+}
+
 } // namespace reverSilly::Lang::Runtime

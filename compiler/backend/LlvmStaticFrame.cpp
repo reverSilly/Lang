@@ -10,39 +10,40 @@
 namespace reverSilly::Lang::Backend::Detail {
 
 const Opt::AbstractValue* HybridLowerer::cp_expr_summary(const Ast::Expr* expr) const {
-    const Opt::ExprInfo* ei = cp_.info(expr);
+    if (!cp_) return nullptr;
+    const Opt::ExprInfo* ei = cp_->info(expr);
     return ei ? &ei->value : nullptr;
 }
 
 int32_t HybridLowerer::intern_cp_shape(const Runtime::ShapeLayout* sl) {
-    if (!sl || !analysis_.index || !cp_.rt) return 0;
+    if (!sl || !analysis_.index || !cp_ || !cp_->rt) return 0;
     if (auto it = cp_shape_id_cache_.find(sl); it != cp_shape_id_cache_.end()) {
         return it->second;
     }
-    const int32_t id = analysis_.index->intern_shape(Runtime::reify_shape(cp_.rt->symbols, sl));
+    const int32_t id = analysis_.index->intern_shape(Runtime::reify_shape(cp_->rt->symbols, sl));
     cp_shape_id_cache_.emplace(sl, id);
     return id;
 }
 
 llvm::Value* HybridLowerer::emit_cp_shape_addr(const Runtime::ShapeLayout* sl) {
-    if (!sl || !cp_.rt) {
+    if (!sl || !cp_ || !cp_->rt) {
         return emit_builtin_shape_addr_const(BuiltinShapeKind::Unit);
     }
-    llvm::GlobalVariable* gv = emit_static_shape_gv(Runtime::reify_shape(cp_.rt->symbols, sl));
+    llvm::GlobalVariable* gv = emit_static_shape_gv(Runtime::reify_shape(cp_->rt->symbols, sl));
     return llvm::ConstantExpr::getPtrToInt(gv, i64_ty_);
 }
 
 std::optional<std::string_view> HybridLowerer::cp_const_symbol(const Ast::Expr* expr) const {
-    if (!cp_.rt) return std::nullopt;
-    auto sid = cp_.const_as<Runtime::SymbolId>(expr, cp_.rt->shapes.symbol_shape);
-    return sid ? std::optional<std::string_view>(cp_.rt->symbols.name(*sid)) : std::nullopt;
+    if (!cp_ || !cp_->rt) return std::nullopt;
+    auto sid = cp_->const_as<Runtime::SymbolId>(expr, cp_->rt->shapes.symbol_shape);
+    return sid ? std::optional<std::string_view>(cp_->rt->symbols.name(*sid)) : std::nullopt;
 }
 
 int32_t HybridLowerer::compute_proto_sret_shape(const Ast::Expr* blk_expr, const Ast::Expr* proto_root) {
-    if (!cp_.rt || !proto_root) return 0;
-    const auto* ptr_sl = reinterpret_cast<const Runtime::ShapeLayout*>(cp_.rt->shapes.pointer_shape);
+    if (!cp_ || !cp_->rt || !proto_root) return 0;
+    const auto* ptr_sl = reinterpret_cast<const Runtime::ShapeLayout*>(cp_->rt->shapes.pointer_shape);
     const Runtime::ShapeLayout* brk_sl = nullptr;
-    if (const Opt::FrameSummary* fsum = cp_.frame(blk_expr)) {
+    if (const Opt::FrameSummary* fsum = cp_->frame(blk_expr)) {
         brk_sl = fsum->break_shape;
     }
     const Opt::AbstractValue* rav = cp_expr_summary(proto_root);
@@ -50,7 +51,7 @@ int32_t HybridLowerer::compute_proto_sret_shape(const Ast::Expr* blk_expr, const
     if (rav->is_bottom()) {
         return (brk_sl && brk_sl != ptr_sl) ? intern_cp_shape(brk_sl) : 0;
     }
-    const Runtime::ShapeLayout* root_sl = rav->shape_layout(cp_.rt->shapes);
+    const Runtime::ShapeLayout* root_sl = rav->shape_layout(cp_->rt->shapes);
     if (!root_sl || root_sl == ptr_sl) return 0;
     if (brk_sl && brk_sl != root_sl) return 0;
     return intern_cp_shape(root_sl);
@@ -93,8 +94,8 @@ void HybridLowerer::emit_store_static_place(const StaticPlace& place, const Lowe
 std::optional<StaticPlace> HybridLowerer::try_step_static_field(
     const StaticPlace& base, std::string_view field_name) {
     if (base.is_frame) {
-        if (!base.frame_shape || !cp_.rt) return std::nullopt;
-        const Runtime::SymbolId sym = cp_.rt->symbols.intern(field_name);
+        if (!base.frame_shape || !cp_ || !cp_->rt) return std::nullopt;
+        const Runtime::SymbolId sym = cp_->rt->symbols.intern(field_name);
         const Runtime::FieldEntry* fe = base.frame_shape->dyn.field(sym);
         if (!fe) return std::nullopt;
         const auto* sub_sl = reinterpret_cast<const Runtime::ShapeLayout*>(fe->sub_shape_addr());
@@ -120,8 +121,8 @@ std::optional<StaticPlace> HybridLowerer::try_step_static_field(
 }
 
 std::optional<StaticPlace> HybridLowerer::find_current_intrinsic_slot(std::string_view slot_name) {
-    if (fn_ctx_.cur_sf_id <= 0 || !fn_ctx_.cur_intr_shape || !cp_.rt) return std::nullopt;
-    const Runtime::SymbolId sym = cp_.rt->symbols.intern(slot_name);
+    if (fn_ctx_.cur_sf_id <= 0 || !fn_ctx_.cur_intr_shape || !cp_ || !cp_->rt) return std::nullopt;
+    const Runtime::SymbolId sym = cp_->rt->symbols.intern(slot_name);
     const Runtime::FieldEntry* fe = fn_ctx_.cur_intr_shape->fields.find(sym);
     if (!fe) return std::nullopt;
     const auto* sub_sl = reinterpret_cast<const Runtime::ShapeLayout*>(fe->sub_shape_addr());
@@ -261,7 +262,7 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
     llvm::Value* dst_ptr,
     ScratchScope* args_sc) {
     const int32_t b_id = *analysis_.index->expr_id(block_expr);
-    const Opt::FrameSummary& fsum = *cp_.frame(block_expr);
+    const Opt::FrameSummary& fsum = *cp_->frame(block_expr);
     const uint64_t body_size = std::max<uint64_t>(1, fsum.body_size);
     const uint64_t body_align = fsum.body_align ? fsum.body_align : 1;
 
@@ -291,7 +292,7 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
             seed_args[seed_idx * 3 + 1]);
     }
 
-    const auto* ptr_sl = reinterpret_cast<const Runtime::ShapeLayout*>(cp_.rt->shapes.pointer_shape);
+    const auto* ptr_sl = reinterpret_cast<const Runtime::ShapeLayout*>(cp_->rt->shapes.pointer_shape);
     const int32_t sret_shape_id = (fsum.break_shape && fsum.break_shape != ptr_sl)
         ? intern_cp_shape(fsum.break_shape)
         : 0;
@@ -341,7 +342,7 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
         throw std::runtime_error("LlvmBackend: static frame missing FrameSummary::closed_shape");
     }
     llvm::GlobalVariable* closed_gv = emit_static_shape_gv(
-        Runtime::reify_shape(cp_.rt->symbols, fsum.closed_shape));
+        Runtime::reify_shape(cp_->rt->symbols, fsum.closed_shape));
     llvm::Value* offs_ptr = emit_u64_array_global(fsum.closed_src_offsets, ".sf.offs");
     llvm::Value* placed_ft = builder_.CreateCall(
         rt_fn("lang_rt_finish_static_frame_close", lang_val_ty_, {ptr_ty_, ptr_ty_, i32_ty_, ptr_ty_, ptr_ty_}),
@@ -374,7 +375,7 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
     if (auto pid = analysis_.monomorphic_block_proto(expr)) {
         if (const Ast::AstValue* av = lookup_proto_val(*pid)) {
             if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data); ap && ap->ast) {
-                if (analysis_.is_static_frame(expr) && cp_.frame(expr)) {
+                if (analysis_.is_static_frame(expr) && cp_ && cp_->frame(expr)) {
                     child_is_static = true;
                     static_body = ap->ast;
                 }
@@ -458,7 +459,7 @@ std::optional<LoweredVal> HybridLowerer::emit_monomorphic_proto_in_static_frame(
     if (!av) return std::nullopt;
     if (const auto* iv = std::get_if<Ast::IntrinsicVal>(&av->data)) {
         const Runtime::ShapeLayout* prev_shape = fn_ctx_.cur_intr_shape;
-        const Opt::ExprInfo* ei = cp_.info(call_expr);
+        const Opt::ExprInfo* ei = cp_ ? cp_->info(call_expr) : nullptr;
         fn_ctx_.cur_intr_shape = ei ? ei->intrinsic_frame : nullptr;
         LoweredVal out = emit_intrinsic_body(*iv);
         fn_ctx_.cur_intr_shape = prev_shape;

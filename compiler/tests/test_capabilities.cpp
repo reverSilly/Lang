@@ -733,6 +733,43 @@ static void test_opt_module_inline_and_const_prop() {
     }
     assert(trap_rejected);
 
+    // 4. RFC-010 Slice 4: split capabilities.opt.analyze / rewrite / release_analysis + root mismatch & released handle checks
+    Value split_eval = ev.run(fe.parse(R"(
+        #drop(#field(#this, options)) ; #drop(#field(#this, src)) ; #drop(#field(#this, ast)) ;
+        #bind(src, #allocate_val(#deref(#field(#this, src_cp)), #deref(#field(#this, F)))) ;
+        #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
+        #bind(an_res, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), analyze))), #deref(#field(#this, F)))) ;
+        #bind(analysis, #allocate_val(#deref(#field(#field(#this, an_res), analysis)), #deref(#field(#this, F)))) ;
+        #bind(rw_res, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), rewrite))), #deref(#field(#this, F)))) ;
+        #deref(#field(#field(#this, rw_res), changed))
+    )"));
+    assert(rt.as<uint8_t>(split_eval) == 1);
+
+    // Root mismatch: rewriting rw_res.ast with old analysis handle must throw
+    bool cap_mismatch = false;
+    try {
+        (void)ev.run(fe.parse(R"(
+            #drop(#field(#this, ast)) ;
+            #bind(ast, #allocate_val(#deref(#field(#field(#this, rw_res), ast)), #deref(#field(#this, F)))) ;
+            #evaluate(#deref(#field(#field(#field(#this, capabilities), opt), rewrite)))
+        )"));
+    } catch (const std::runtime_error& e) {
+        cap_mismatch = std::string(e.what()).find("does not match AST root") != std::string::npos;
+    }
+    assert(cap_mismatch);
+
+    // Release handle, then using it must throw "already released"
+    bool cap_released = false;
+    try {
+        (void)ev.run(fe.parse(R"(
+            #evaluate(#deref(#field(#field(#field(#this, capabilities), opt), release_analysis))) ;
+            #evaluate(#deref(#field(#field(#field(#this, capabilities), opt), rewrite)))
+        )"));
+    } catch (const std::runtime_error& e) {
+        cap_released = std::string(e.what()).find("already released") != std::string::npos;
+    }
+    assert(cap_released);
+
     (void)ev.run(fe.parse(R"(
         #evaluate(#deref(#field(#field(#field(#this, capabilities), ast), destroy_arena))) ;
         #evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), destroy_frontend)))

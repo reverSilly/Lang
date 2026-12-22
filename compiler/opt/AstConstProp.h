@@ -25,12 +25,15 @@ enum class TrapPolicy : uint8_t {
 
 struct ConstPropOptions {
     bool enabled = true;
-    bool analyze_only = false;
     size_t max_struct_fields = 32;
     size_t max_struct_depth = 3;
     size_t const_pool_reserve_bytes = 16ULL * 1024ULL * 1024ULL;
     TrapPolicy trap_policy = TrapPolicy::WarnOnGuaranteedTrap;
 };
+
+namespace Detail {
+struct RewritePlan;
+}
 
 struct AbstractValue;
 struct ShapedField;
@@ -193,14 +196,16 @@ struct ConstPropStats {
     size_t eliminated_dead_writes = 0;
 };
 
-struct ConstPropResult {
-    Ast::ExprPtr root;
-    bool changed = false;
+// Immutable analysis product keyed strictly by pointers within `analyzed_root` (RFC-010 §5.1).
+// Consumed directly by `rewrite_ast`, `Analysis::analyze_ast`, and `Backend::emit_llvm`.
+struct ConstPropAnalysis {
+    const Ast::Expr* analyzed_root = nullptr;
     ConstPropStats stats;
     std::vector<Diagnostic> diagnostics;
     std::shared_ptr<Runtime::RuntimeContext> rt;
     std::shared_ptr<Utility::VirtualStack> const_pool;
     std::unordered_map<const Ast::Expr*, ExprInfo> exprs;
+    std::shared_ptr<const Detail::RewritePlan> rewrite_plan;
 
     const ExprInfo* info(const Ast::Expr* e) const noexcept {
         if (!e) return nullptr;
@@ -230,6 +235,23 @@ struct ConstPropResult {
     }
 };
 
+struct RewriteResult {
+    Ast::ExprPtr root;
+    bool changed = false;
+    ConstPropStats stats;
+};
+
+struct ConstPropResult {
+    Ast::ExprPtr root;
+    bool changed = false;
+    ConstPropStats stats;
+    std::vector<Diagnostic> diagnostics;
+    std::shared_ptr<Runtime::RuntimeContext> rt;
+    std::shared_ptr<Utility::VirtualStack> const_pool;
+};
+
+ConstPropAnalysis analyze_ast(const Ast::ExprPtr& root, const ConstPropOptions& opts = {});
+RewriteResult rewrite_ast(const Ast::ExprPtr& root, const ConstPropAnalysis& analysis);
 ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptions& opts = {});
 
 } // namespace reverSilly::Lang::Opt

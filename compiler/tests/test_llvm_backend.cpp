@@ -1,4 +1,5 @@
 #include "../backend/LlvmBackend.h"
+#include "../opt/AstConstProp.h"
 #include "../analysis/StaticAnalysis.h"
 #include "../caps/Capabilities.h"
 #include "../eval/Evaluator.h"
@@ -19,6 +20,13 @@ using namespace TestHelpers;
 static Ast::ExprPtr wrap_proto(Ast::ExprPtr desc_expr) {
     return Ast::make_expr<Ast::BuiltinExpr>(
         Ast::BuiltinKind::Proto, std::vector<Ast::ExprPtr>{std::move(desc_expr)});
+}
+
+static Backend::LlvmEmitResult emit_llvm_analyzed(const Ast::ExprPtr& ast, const Backend::LlvmEmitOptions& opts = {}) {
+    Opt::ConstPropOptions cp_opts;
+    cp_opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
+    Opt::ConstPropAnalysis an = Opt::analyze_ast(ast, cp_opts);
+    return Backend::emit_llvm(ast, opts, &an);
 }
 
 static Ast::ExprPtr make_proto(Ast::ExprPtr body) {
@@ -50,7 +58,7 @@ static void test_cpp_api() {
     Backend::LlvmEmitOptions ir_opts;
     ir_opts.kind = Backend::LlvmEmitKind::Ir;
     ir_opts.opt_level = 0;
-    Backend::LlvmEmitResult pure_res = Backend::emit_llvm(pure_seq_ast, ir_opts);
+    Backend::LlvmEmitResult pure_res = emit_llvm_analyzed(pure_seq_ast, ir_opts);
     assert(pure_res.kind == Backend::LlvmEmitKind::Ir);
     assert(pure_res.format == "llvm_ir");
     std::string pure_ir(reinterpret_cast<const char*>(pure_res.bytes.data()), pure_res.bytes.size());
@@ -61,7 +69,7 @@ static void test_cpp_api() {
         Backend::LlvmEmitOptions custom_opts = ir_opts;
         custom_opts.frame_bytes = 2ULL * 1024 * 1024;
         custom_opts.scratch_bytes = 4ULL * 1024 * 1024;
-        Backend::LlvmEmitResult custom_res = Backend::emit_llvm(pure_seq_ast, custom_opts);
+        Backend::LlvmEmitResult custom_res = emit_llvm_analyzed(pure_seq_ast, custom_opts);
         std::string custom_ir(reinterpret_cast<const char*>(custom_res.bytes.data()), custom_res.bytes.size());
         assert(custom_ir.find("@lang_root_frame_bytes = constant i64 2097152") != std::string::npos);
         assert(custom_ir.find("@lang_root_scratch_bytes = constant i64 4194304") != std::string::npos);
@@ -78,7 +86,7 @@ static void test_cpp_api() {
         }),
         make_raw8(42),
     });
-    Backend::LlvmEmitResult ir_res = Backend::emit_llvm(seq_ast, ir_opts);
+    Backend::LlvmEmitResult ir_res = emit_llvm_analyzed(seq_ast, ir_opts);
     std::string ir_str(reinterpret_cast<const char*>(ir_res.bytes.data()), ir_res.bytes.size());
     assert(ir_str.find("@lang_rt_scratch_mark") != std::string::npos);
     assert(ir_str.find("@lang_rt_scratch_reset") != std::string::npos);
@@ -124,7 +132,7 @@ static void test_cpp_api() {
         Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::Deref, std::vector<Ast::ExprPtr>{block_expr}),
     });
 
-    Backend::LlvmEmitResult hybrid_ir = Backend::emit_llvm(full_ast, ir_opts);
+    Backend::LlvmEmitResult hybrid_ir = emit_llvm_analyzed(full_ast, ir_opts);
     std::string hybrid_str(reinterpret_cast<const char*>(hybrid_ir.bytes.data()), hybrid_ir.bytes.size());
     assert(hybrid_str.find("add i64") != std::string::npos);
     assert(hybrid_str.find("icmp slt i64") != std::string::npos);
@@ -143,7 +151,7 @@ static void test_cpp_api() {
         Backend::LlvmEmitOptions obj_opts;
         obj_opts.kind = Backend::LlvmEmitKind::Object;
         obj_opts.opt_level = lvl;
-        Backend::LlvmEmitResult obj_res = Backend::emit_llvm(full_ast, obj_opts);
+        Backend::LlvmEmitResult obj_res = emit_llvm_analyzed(full_ast, obj_opts);
         assert(obj_res.kind == Backend::LlvmEmitKind::Object);
         assert(!obj_res.bytes.empty());
         if (obj_res.format == "elf") {
@@ -183,7 +191,7 @@ static void test_cpp_api() {
         keep_val(make_dup_struct()),
         make_dup_struct(),
     });
-    Backend::LlvmEmitResult dup_ir = Backend::emit_llvm(dup_ast, ir_opts);
+    Backend::LlvmEmitResult dup_ir = emit_llvm_analyzed(dup_ast, ir_opts);
     std::string dup_str(reinterpret_cast<const char*>(dup_ir.bytes.data()), dup_ir.bytes.size());
     // shared_body (referenced 4x via shared_ptr) deduplicates to 1 fn; explicit clone_body (distinct Expr*) gets its own canonical AstIndex ValueId.
     assert(count_substr(dup_str, "define internal %LangVal @lang_proto_") == 2);
@@ -314,7 +322,7 @@ static void test_monomorphic_direct_calls_ir() {
     Backend::LlvmEmitOptions opts;
     opts.kind = Backend::LlvmEmitKind::Ir;
     opts.opt_level = 2;
-    Backend::LlvmEmitResult res = Backend::emit_llvm(root, opts);
+    Backend::LlvmEmitResult res = emit_llvm_analyzed(root, opts);
     assert(res.format == "llvm_ir");
     std::string ir(reinterpret_cast<const char*>(res.bytes.data()), res.bytes.size());
     assert(ir.find("call %LangVal @lang_rt_eval_proto") == std::string::npos);
@@ -334,7 +342,7 @@ static void test_monomorphic_direct_calls_ir() {
                 Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{make_this_field("rec")}),
             }),
     });
-    Backend::LlvmEmitResult rec_res = Backend::emit_llvm(rec_root, opts);
+    Backend::LlvmEmitResult rec_res = emit_llvm_analyzed(rec_root, opts);
     assert(rec_res.format == "llvm_ir");
     std::string rec_ir(reinterpret_cast<const char*>(rec_res.bytes.data()), rec_res.bytes.size());
     assert(rec_ir.find("call %LangVal @lang_rt_eval_proto") == std::string::npos);
@@ -369,7 +377,7 @@ static void test_static_frame_elimination_ir() {
     Backend::LlvmEmitOptions opts;
     opts.kind = Backend::LlvmEmitKind::Ir;
     opts.opt_level = 2;
-    Backend::LlvmEmitResult res = Backend::emit_llvm(deref_blk, opts);
+    Backend::LlvmEmitResult res = emit_llvm_analyzed(deref_blk, opts);
     std::string ir(reinterpret_cast<const char*>(res.bytes.data()), res.bytes.size());
     assert_no_slow_path_block_or_bind(ir);
     assert(ir.find("call %LangVal @lang_rt_field") == std::string::npos);
@@ -389,7 +397,7 @@ static void test_static_frame_elimination_ir() {
                     make_raw1(0),
                 }),
         });
-    Backend::LlvmEmitResult ft_res = Backend::emit_llvm(ft_deref_blk, opts);
+    Backend::LlvmEmitResult ft_res = emit_llvm_analyzed(ft_deref_blk, opts);
     std::string ft_ir(reinterpret_cast<const char*>(ft_res.bytes.data()), ft_res.bytes.size());
     assert_no_slow_path_block_or_bind(ft_ir);
 
@@ -428,7 +436,7 @@ static void test_static_frame_elimination_ir() {
     Backend::LlvmEmitOptions o0_opts;
     o0_opts.kind = Backend::LlvmEmitKind::Ir;
     o0_opts.opt_level = 0;
-    Backend::LlvmEmitResult rec_o0 = Backend::emit_llvm(rec_deref_blk, o0_opts);
+    Backend::LlvmEmitResult rec_o0 = emit_llvm_analyzed(rec_deref_blk, o0_opts);
     std::string rec_o0_ir(reinterpret_cast<const char*>(rec_o0.bytes.data()), rec_o0.bytes.size());
     assert(rec_o0_ir.find("define internal void @lang_sf_proto_") != std::string::npos);
     assert(rec_o0_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
@@ -444,7 +452,7 @@ static void test_static_frame_elimination_ir() {
     assert(sf_proto_ir.find("@lang_rt_scratch_reset") == std::string::npos);
     assert(sf_proto_ir.find("@lang_rt_scratch_alloc") == std::string::npos);
 
-    Backend::LlvmEmitResult rec_o2 = Backend::emit_llvm(rec_deref_blk, opts);
+    Backend::LlvmEmitResult rec_o2 = emit_llvm_analyzed(rec_deref_blk, opts);
     std::string rec_o2_ir(reinterpret_cast<const char*>(rec_o2.bytes.data()), rec_o2.bytes.size());
     std::string main_o2_ir = extract_fn_ir(rec_o2_ir, "@lang_user_main(");
     assert(main_o2_ir.find("@lang_rt_block") == std::string::npos);
@@ -478,7 +486,7 @@ static void test_lowered_val_boundary_and_zst_ir() {
             make_raw1(0),
         }),
     });
-    Backend::LlvmEmitResult zst_res = Backend::emit_llvm(zst_blk, o0_opts);
+    Backend::LlvmEmitResult zst_res = emit_llvm_analyzed(zst_blk, o0_opts);
     std::string zst_ir(reinterpret_cast<const char*>(zst_res.bytes.data()), zst_res.bytes.size());
     assert(zst_ir.find("__custom_zst_tag") != std::string::npos);
     assert(zst_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
@@ -501,7 +509,7 @@ static void test_lowered_val_boundary_and_zst_ir() {
             Ast::make_symbol_expr("c"), Ast::make_expr<Ast::BuiltinExpr>(K::Destroy, std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::BuiltinExpr>(K::Caller, std::vector<Ast::ExprPtr>{})}), make_raw1(0),
         }),
     });
-    Backend::LlvmEmitResult hom_res = Backend::emit_llvm(hom_blk, o0_opts);
+    Backend::LlvmEmitResult hom_res = emit_llvm_analyzed(hom_blk, o0_opts);
     std::string hom_ir(reinterpret_cast<const char*>(hom_res.bytes.data()), hom_res.bytes.size());
     assert(hom_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
     auto sf_pos = hom_ir.find("define internal void @lang_sf_proto_");
@@ -533,7 +541,7 @@ static void test_lowered_val_boundary_and_zst_ir() {
             make_raw1(0),
         }),
     });
-    Backend::LlvmEmitResult het_res = Backend::emit_llvm(het_blk, o0_opts);
+    Backend::LlvmEmitResult het_res = emit_llvm_analyzed(het_blk, o0_opts);
     std::string het_ir(reinterpret_cast<const char*>(het_res.bytes.data()), het_res.bytes.size());
     assert(het_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(het_ir.find("call %LangVal @lang_rt_bind") == std::string::npos);
@@ -569,7 +577,7 @@ static void test_nested_static_block_sret_ir() {
     Backend::LlvmEmitOptions o0_opts;
     o0_opts.kind = Backend::LlvmEmitKind::Ir;
     o0_opts.opt_level = 0;
-    Backend::LlvmEmitResult res_o0 = Backend::emit_llvm(root, o0_opts);
+    Backend::LlvmEmitResult res_o0 = emit_llvm_analyzed(root, o0_opts);
     std::string ir_o0(reinterpret_cast<const char*>(res_o0.bytes.data()), res_o0.bytes.size());
     assert(ir_o0.find("define internal void @lang_sf_proto_") != std::string::npos);
     assert(ir_o0.find("call %LangVal @lang_rt_block") == std::string::npos);
@@ -592,7 +600,7 @@ static void test_nested_static_block_sret_ir() {
     Backend::LlvmEmitOptions o2_opts;
     o2_opts.kind = Backend::LlvmEmitKind::Ir;
     o2_opts.opt_level = 2;
-    Backend::LlvmEmitResult res_o2 = Backend::emit_llvm(root, o2_opts);
+    Backend::LlvmEmitResult res_o2 = emit_llvm_analyzed(root, o2_opts);
     std::string ir_o2(reinterpret_cast<const char*>(res_o2.bytes.data()), res_o2.bytes.size());
     assert(ir_o2.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(ir_o2.find("call %LangVal @lang_rt_bind") == std::string::npos);
@@ -637,7 +645,7 @@ static void test_unified_static_frame_abi() {
     Backend::LlvmEmitOptions ir_opts;
     ir_opts.kind = Backend::LlvmEmitKind::Ir;
     ir_opts.opt_level = 0;
-    Backend::LlvmEmitResult res = Backend::emit_llvm(outer_blk, ir_opts);
+    Backend::LlvmEmitResult res = emit_llvm_analyzed(outer_blk, ir_opts);
     std::string ir(reinterpret_cast<const char*>(res.bytes.data()), res.bytes.size());
     assert(ir.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(ir.find("@lang_sf_proto_") != std::string::npos);
@@ -654,7 +662,7 @@ static void test_unified_static_frame_abi() {
             make_raw1(0),
         }),
     });
-    Backend::LlvmEmitResult ft_res = Backend::emit_llvm(ft_blk, ir_opts);
+    Backend::LlvmEmitResult ft_res = emit_llvm_analyzed(ft_blk, ir_opts);
     std::string ft_ir(reinterpret_cast<const char*>(ft_res.bytes.data()), ft_res.bytes.size());
     assert(ft_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(ft_ir.find("@lang_sf_proto_") != std::string::npos);
@@ -704,7 +712,7 @@ static void test_embedded_pure_ops_and_runtime_op_lowering_ir() {
     Backend::LlvmEmitOptions o0_opts;
     o0_opts.kind = Backend::LlvmEmitKind::Ir;
     o0_opts.opt_level = 0;
-    Backend::LlvmEmitResult r0 = Backend::emit_llvm(ast, o0_opts);
+    Backend::LlvmEmitResult r0 = emit_llvm_analyzed(ast, o0_opts);
     std::string ir0(reinterpret_cast<const char*>(r0.bytes.data()), r0.bytes.size());
     assert(ir0.find("define internal ") != std::string::npos);
     assert(ir0.find("@lang_bc_add_i64") != std::string::npos);
@@ -720,7 +728,7 @@ static void test_embedded_pure_ops_and_runtime_op_lowering_ir() {
     Backend::LlvmEmitOptions o2_opts;
     o2_opts.kind = Backend::LlvmEmitKind::Ir;
     o2_opts.opt_level = 2;
-    Backend::LlvmEmitResult r2 = Backend::emit_llvm(ast, o2_opts);
+    Backend::LlvmEmitResult r2 = emit_llvm_analyzed(ast, o2_opts);
     std::string ir2(reinterpret_cast<const char*>(r2.bytes.data()), r2.bytes.size());
     assert(ir2.find("@lang_bc_add_i64") == std::string::npos);
     assert(ir2.find("@lang_bc_eq_bytes") == std::string::npos);
@@ -742,13 +750,13 @@ static void test_embedded_pure_ops_and_runtime_op_lowering_ir() {
         keep_val(shape_expr),
         make_raw8(0),
     });
-    Backend::LlvmEmitResult fs_r0 = Backend::emit_llvm(fs_ast, o0_opts);
+    Backend::LlvmEmitResult fs_r0 = emit_llvm_analyzed(fs_ast, o0_opts);
     std::string fs_ir0(reinterpret_cast<const char*>(fs_r0.bytes.data()), fs_r0.bytes.size());
     assert(fs_ir0.find("@lang_bc_field") != std::string::npos);
     assert(fs_ir0.find("@lang_bc_make_shape_ptr") != std::string::npos);
     assert(fs_ir0.find("@lang_rt_field(") == std::string::npos);
 
-    Backend::LlvmEmitResult fs_r2 = Backend::emit_llvm(fs_ast, o2_opts);
+    Backend::LlvmEmitResult fs_r2 = emit_llvm_analyzed(fs_ast, o2_opts);
     std::string fs_ir2(reinterpret_cast<const char*>(fs_r2.bytes.data()), fs_r2.bytes.size());
     assert(fs_ir2.find("@lang_bc_field") != std::string::npos);
     assert(fs_ir2.find("@lang_bc_make_shape_ptr") == std::string::npos);
@@ -796,7 +804,7 @@ static void test_unified_frame_stack_and_orthogonality() {
     Backend::LlvmEmitOptions o0_opts;
     o0_opts.kind = Backend::LlvmEmitKind::Ir;
     o0_opts.opt_level = 0;
-    Backend::LlvmEmitResult r0 = Backend::emit_llvm(root, o0_opts);
+    Backend::LlvmEmitResult r0 = emit_llvm_analyzed(root, o0_opts);
     std::string ir0(reinterpret_cast<const char*>(r0.bytes.data()), r0.bytes.size());
     // Static parent MUST be emitted as @lang_sf_proto_ and use @lang_rt_push_static_frame!
     assert(ir0.find("define internal void @lang_sf_proto_") != std::string::npos);
@@ -810,6 +818,37 @@ static void test_unified_frame_stack_and_orthogonality() {
     assert(sf_ir.find("@lang_rt_alloc_val") == std::string::npos);
 }
 
+
+static void test_explicit_analysis_contract() {
+    if (!Backend::llvm_backend_available()) return;
+
+    auto blk = Ast::make_expr<Ast::BuiltinExpr>(
+        Ast::BuiltinKind::Block,
+        std::vector<Ast::ExprPtr>{make_proto(make_raw8(42)), make_raw1(0)});
+    auto root = Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::Deref, std::vector<Ast::ExprPtr>{blk});
+
+    Backend::LlvmEmitOptions ir_opts;
+    ir_opts.kind = Backend::LlvmEmitKind::Ir;
+    ir_opts.opt_level = 0;
+
+    // 1. analysis == nullptr -> pure dynamic lowering (no hidden analyze_ast, no static frame)
+    Backend::LlvmEmitResult dyn_res = Backend::emit_llvm(root, ir_opts, nullptr);
+    std::string dyn_ir(reinterpret_cast<const char*>(dyn_res.bytes.data()), dyn_res.bytes.size());
+    assert(dyn_ir.find("@lang_sf_proto_") == std::string::npos);
+    assert(dyn_ir.find("@lang_rt_block") != std::string::npos);
+
+    // 2. Mismatched analysis root -> throws runtime_error
+    auto other_root = make_raw8(99);
+    Opt::ConstPropAnalysis other_an = Opt::analyze_ast(other_root);
+    bool threw_mismatch = false;
+    try {
+        (void)Backend::emit_llvm(root, ir_opts, &other_an);
+    } catch (const std::runtime_error& e) {
+        threw_mismatch = std::string(e.what()).find("does not match AST root") != std::string::npos;
+    }
+    assert(threw_mismatch);
+}
+
 int main() {
     test_unified_frame_stack_and_orthogonality();
     test_monomorphic_direct_calls_ir();
@@ -819,6 +858,7 @@ int main() {
     test_unified_static_frame_abi();
     test_embedded_pure_ops_and_runtime_op_lowering_ir();
     test_cpp_api();
+    test_explicit_analysis_contract();
     test_capabilities_llvm_emit();
     if (!Backend::llvm_backend_available()) {
         std::cout << "All LLVM backend tests passed (LLVM disabled build)." << std::endl;
