@@ -193,64 +193,47 @@ struct ExprRecord {
     BlockFoldDec block_fold_dec = BlockFoldDec::Unvisited;
     AbstractValue block_fold_val = AbstractValue::bottom();
     uint8_t block_fold_mut = 0;
-    struct SeedSiteInfo {
-        std::vector<SlotKey> target_slots;
-        bool target_slots_unknown = false;
+    struct SlotTargetSet {
+        std::vector<SlotKey> slots;
+        bool unknown = false;
 
         void record_slot(SlotKey k, EscapeSink& escape) {
-            if (target_slots_unknown) {
+            if (unknown) {
                 escape.mark_slot_live(k);
                 return;
             }
-            for (SlotKey existing : target_slots) {
+            for (SlotKey existing : slots) {
                 if (existing == k) return;
             }
-            if (target_slots.size() >= 8) {
-                target_slots_unknown = true;
-                for (SlotKey existing : target_slots) escape.mark_slot_live(existing);
+            if (slots.size() >= 8) {
+                unknown = true;
+                for (SlotKey existing : slots) escape.mark_slot_live(existing);
                 escape.mark_slot_live(k);
-                target_slots.clear();
+                slots.clear();
                 return;
             }
-            target_slots.push_back(k);
+            slots.push_back(k);
         }
 
         void record_unknown(EscapeSink& escape) {
-            target_slots_unknown = true;
-            for (SlotKey existing : target_slots) escape.mark_slot_live(existing);
-            target_slots.clear();
+            unknown = true;
+            for (SlotKey existing : slots) escape.mark_slot_live(existing);
+            slots.clear();
         }
     };
 
     SlotAccessKind slot_access = SlotAccessKind::None;
-    std::vector<SlotKey> target_slots;
-    bool target_slots_unknown = false;
-    std::vector<SeedSiteInfo> seed_sites;
+    SlotTargetSet targets;
+    std::vector<SlotTargetSet> seed_sites;
 
     void record_slot_op(SlotKey k, EscapeSink& escape) {
         slot_access = SlotAccessKind::Op;
-        if (target_slots_unknown) {
-            escape.mark_slot_live(k);
-            return;
-        }
-        for (SlotKey existing : target_slots) {
-            if (existing == k) return;
-        }
-        if (target_slots.size() >= 8) {
-            target_slots_unknown = true;
-            for (SlotKey existing : target_slots) escape.mark_slot_live(existing);
-            target_slots.clear();
-            escape.mark_slot_live(k);
-            return;
-        }
-        target_slots.push_back(k);
+        targets.record_slot(k, escape);
     }
 
     void record_slot_op_unknown(EscapeSink& escape) {
         slot_access = SlotAccessKind::Op;
-        target_slots_unknown = true;
-        for (SlotKey existing : target_slots) escape.mark_slot_live(existing);
-        target_slots.clear();
+        targets.record_unknown(escape);
     }
 };
 

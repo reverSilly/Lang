@@ -51,7 +51,19 @@ public:
     const ConstPropOptions& opts;
     ConstPropStats& stats;
     std::vector<Diagnostic>& diagnostics;
-    std::unordered_map<uint64_t, size_t> diag_index_;
+    struct DiagKey {
+        const Ast::Expr* expr = nullptr;
+        Diagnostic::Kind kind{};
+        bool operator==(const DiagKey&) const noexcept = default;
+    };
+    struct DiagKeyHash {
+        size_t operator()(const DiagKey& k) const noexcept {
+            const size_t h1 = std::hash<const Ast::Expr*>{}(k.expr);
+            const size_t h2 = std::hash<uint8_t>{}(static_cast<uint8_t>(k.kind));
+            return h1 ^ (h2 + 0x9e3779b97f4a7c15ULL + (h1 << 6) + (h1 >> 2));
+        }
+    };
+    std::unordered_map<DiagKey, size_t, DiagKeyHash> diag_index_;
     std::unordered_map<const Ast::Expr*, ExprRecord> records;
     std::unordered_map<const Ast::Expr*, FrameSummary> frame_summaries;
     std::unordered_map<const Ast::Expr*, const Runtime::ShapeLayout*> intrinsic_frame_shapes;

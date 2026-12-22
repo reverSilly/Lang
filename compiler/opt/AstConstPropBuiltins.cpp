@@ -125,8 +125,7 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
                             return trap(expr, Diagnostic::Kind::DerefUninitOrDropped, "#touch on live slot", fs, depth);
                         r.frame->dyn.mark_slot_live(ss->offset);
                         r.frame->invalidate_shape_cache();
-                        if (ss->alloc_id != 0) records[expr].record_slot_op(make_slot_key(ss->frame_id, ss->alloc_id), escape);
-                        else { records[expr].record_slot_op_unknown(escape); escape.mark_frame_escaped(ss->frame_id); }
+                        records[expr].record_slot_op(make_slot_key(ss->frame_id, ss->alloc_id), escape);
                     } else {
                         mark_unknown_slot_op(expr, fs, &args[0].val);
                     }
@@ -163,8 +162,7 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
                     }
                     if (!fe || fe->is_bound() || cur.dyn.field(*sym)) {
                         records[expr].record_slot_op_unknown(escape);
-                        if (ss->alloc_id != 0) escape.mark_slot_live(make_slot_key(ss->frame_id, ss->alloc_id));
-                        else escape.mark_frame_escaped(ss->frame_id);
+                        escape.mark_slot_live(make_slot_key(ss->frame_id, ss->alloc_id));
                         const bool def_false = cur.is_closed_world() || cur.dyn.field(*sym) || (fe && fe->is_bound()) || ss->frame_id != cur.frame_id;
                         return {def_false ? push_const<uint8_t>(pool, rt.shapes.raw1_shape, 0) : AbstractValue::shaped(raw1_sl), false};
                     }
@@ -175,7 +173,7 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
                     }
                     const bool ok = cur.dyn.bind(*sym, ss->offset, addr_of(ss->target_shape));
                     if (ok) cur.invalidate_shape_cache();
-                    if (ok && ss->alloc_id != 0) records[expr].record_slot_op(make_slot_key(ss->frame_id, ss->alloc_id), escape);
+                    if (ok) records[expr].record_slot_op(make_slot_key(ss->frame_id, ss->alloc_id), escape);
                     else records[expr].record_slot_op_unknown(escape);
                     return {push_const<uint8_t>(pool, rt.shapes.raw1_shape, ok ? 1 : 0), false};
                 }
@@ -222,8 +220,7 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
                     if (r.fe) {
                         fs.mark_outer_mutation(ss->frame_id);
                         r.frame->drop_slot(ss->offset, addr_of(ss->target_shape));
-                        if (ss->alloc_id != 0) records[expr].record_slot_op(make_slot_key(ss->frame_id, ss->alloc_id), escape);
-                        else { records[expr].record_slot_op_unknown(escape); escape.mark_frame_escaped(ss->frame_id); }
+                        records[expr].record_slot_op(make_slot_key(ss->frame_id, ss->alloc_id), escape);
                     } else {
                         mark_unknown_slot_op(expr, fs, &args[0].val);
                         if (r.frame) {
@@ -246,8 +243,7 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
                     auto r = resolve_slot(expr, *ss, fs, depth, false, true);
                     if (r.trapped) return {AbstractValue::bottom(), false};
                     AbstractValue out = ss->target_shape ? AbstractValue::shaped(ss->target_shape) : AbstractValue::top();
-                    if (ss->alloc_id != 0) escape.mark_slot_live(make_slot_key(ss->frame_id, ss->alloc_id));
-                    else escape.mark_frame_escaped(ss->frame_id);
+                    escape.mark_slot_live(make_slot_key(ss->frame_id, ss->alloc_id));
                     if (r.fe && r.slot) {
                         if (r.fe->slot_state() != SlotState::Live) {
                             return trap(expr, Diagnostic::Kind::DerefUninitOrDropped, "#move uninit slot", fs, depth);
@@ -397,8 +393,7 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
                 }
                 if (const auto* ss = std::get_if<SymbolicSlot>(&args[0].val.data)) {
                     // Keep slot live this round; if #deref folds to a constant, the next round reclaims it.
-                    if (ss->alloc_id != 0) escape.mark_slot_live(make_slot_key(ss->frame_id, ss->alloc_id));
-                    else escape.mark_frame_escaped(ss->frame_id);
+                    escape.mark_slot_live(make_slot_key(ss->frame_id, ss->alloc_id));
                     auto r = resolve_slot(expr, *ss, fs, depth, false, false);
                     if (r.trapped) return {AbstractValue::bottom(), false};
                     if (!r.fe || !r.slot) {
@@ -465,11 +460,10 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
                     }
                     fs.mark_outer_mutation(ss->frame_id);
                     const SlotKey k = make_slot_key(ss->frame_id, ss->alloc_id);
-                    if (ss->alloc_id != 0) records[expr].record_slot_op(k, escape);
-                    else records[expr].record_slot_op_unknown(escape);
+                    records[expr].record_slot_op(k, escape);
                     if (escape.is_slot_escaped(k)) {
                         escape.mark_value_escaped(args[1].val);
-                    } else if (ss->alloc_id != 0) {
+                    } else {
                         escape.record_store(k, args[1].val);
                     }
                     const bool hits_head = (subfield_byte_offset(sl_of(r.fe->sub_shape_addr()), ss->field_path) == 0);

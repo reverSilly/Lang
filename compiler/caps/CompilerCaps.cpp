@@ -563,7 +563,8 @@ Runtime::Value build_opt_module(Runtime::RuntimeContext& rt) {
             auto args = frame_view(r, "capabilities.opt.release_analysis");
             uint64_t h = args.u64("analysis");
             if (h != 0) {
-                auto* slot = reinterpret_cast<std::shared_ptr<const Opt::ConstPropAnalysis>*>(h);
+                auto* slot = load_handle_ptr<std::shared_ptr<const Opt::ConstPropAnalysis>>(
+                    h, "capabilities.opt.release_analysis: null analysis handle");
                 slot->reset();
             }
             return r.make_unit();

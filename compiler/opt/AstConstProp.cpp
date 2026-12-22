@@ -79,21 +79,18 @@ void Analyzer::run(const Ast::ExprPtr& root) {
 
         // Only re-analyze escaped protos if reachable execution from root hit an unknown call;
         // dead/unvisited protos are skipped in analyze_only mode to avoid tainting reachable summaries.
-        std::unordered_set<const Ast::Expr*> dyn_done;
-        auto run_dyn = [&](const Ast::Expr* body) {
-            dyn_done.insert(body);
-            FrameStack fs;
-            FrameEnv env;
-            env.frame_id = next_block_frame_id_++;
-            env.has_untracked_layout = true;
-            env.has_untracked_binds = true;
-            escape.mark_frame_escaped(env.frame_id);
-            fs.frames.push_back(std::move(env));
-            eval_expr(body, fs, 1);
-        };
         if (has_unknown_call_) {
-            for (const Ast::Expr* body : protos)
-                if (!dyn_done.contains(body) && escaped_protos_.contains(body)) run_dyn(body);
+            for (const Ast::Expr* body : protos) {
+                if (!escaped_protos_.contains(body)) continue;
+                FrameStack fs;
+                FrameEnv env;
+                env.frame_id = next_block_frame_id_++;
+                env.has_untracked_layout = true;
+                env.has_untracked_binds = true;
+                escape.mark_frame_escaped(env.frame_id);
+                fs.frames.push_back(std::move(env));
+                eval_expr(body, fs, 1);
+            }
         }
     }
 
@@ -109,15 +106,13 @@ EvalRes Analyzer::trap(const Ast::Expr* e, Diagnostic::Kind kind, std::string ms
             if (depth == 0 || hi) {
                 auto sev = (depth == 0 && opts.trap_policy == TrapPolicy::RejectUnconditional)
                                ? Diagnostic::Severity::Error : Diagnostic::Severity::Warning;
-                const uint64_t dk = (reinterpret_cast<uint64_t>(e) * 11400714819323198485ULL) ^
-                                    (static_cast<uint64_t>(kind) + 1);
-                if (auto dit = diag_index_.find(dk); dit != diag_index_.end() &&
-                    diagnostics[dit->second].expr == e && diagnostics[dit->second].kind == kind) {
+                const DiagKey dk{e, kind};
+                if (auto dit = diag_index_.find(dk); dit != diag_index_.end()) {
                     if (sev == Diagnostic::Severity::Error) {
                         diagnostics[dit->second].severity = Diagnostic::Severity::Error;
                     }
                 } else {
-                    diag_index_[dk] = diagnostics.size();
+                    diag_index_.emplace(dk, diagnostics.size());
                     diagnostics.push_back({sev, kind, e, std::move(msg)});
                     ++stats.diagnostics_emitted;
                 }
@@ -477,16 +472,18 @@ const Ast::Expr* Analyzer::resolve_ast_proto_expr(const AbstractValue& pval) con
 
 
 void Analyzer::widen_frame_slots_for_recursion(FrameEnv& dst, const FrameEnv* rec_frame) {
-        if (!rec_frame) {
-            for (auto& [_, slot] : dst.slot_vals) {
-                if (const ShapeLayout* sl = slot.value.shape_layout(rt.shapes); sl && sl->size > 0) {
-                    escape.mark_value_escaped(slot.value);
-                    slot.value = AbstractValue::shaped(sl);
-                } else if (!slot.value.shape_layout(rt.shapes)) {
-                    escape.mark_value_escaped(slot.value);
-                    slot.value = AbstractValue::top();
-                }
+        auto widen_slot = [&](AbstractValue& val) {
+            const ShapeLayout* sl = val.shape_layout(rt.shapes);
+            if (sl && sl->size > 0) {
+                escape.mark_value_escaped(val);
+                val = AbstractValue::shaped(sl);
+            } else if (!sl) {
+                escape.mark_value_escaped(val);
+                val = AbstractValue::top();
             }
+        };
+        if (!rec_frame) {
+            for (auto& [_, slot] : dst.slot_vals) widen_slot(slot.value);
             return;
         }
         std::unordered_map<uint64_t, SymbolId> off_to_sym;
@@ -502,25 +499,14 @@ void Analyzer::widen_frame_slots_for_recursion(FrameEnv& dst, const FrameEnv* re
                         if (!abstract_values_equal(rt.shapes, slot.value, joined)) {
                             escape.mark_value_escaped(slot.value);
                             escape.mark_value_escaped(rit->second.value);
-                            if (const ShapeLayout* sl = joined.shape_layout(rt.shapes); sl && sl->size > 0) {
-                                slot.value = AbstractValue::shaped(sl);
-                            } else {
-                                slot.value = joined;
-                            }
+                            const ShapeLayout* sl = joined.shape_layout(rt.shapes);
+                            slot.value = (sl && sl->size > 0) ? AbstractValue::shaped(sl) : joined;
                         }
                         matched = true;
                     }
                 }
             }
-            if (!matched) {
-                if (const ShapeLayout* sl = slot.value.shape_layout(rt.shapes); sl && sl->size > 0) {
-                    escape.mark_value_escaped(slot.value);
-                    slot.value = AbstractValue::shaped(sl);
-                } else if (!slot.value.shape_layout(rt.shapes)) {
-                    escape.mark_value_escaped(slot.value);
-                    slot.value = AbstractValue::top();
-                }
-            }
+            if (!matched) widen_slot(slot.value);
         }
     }
 
@@ -825,43 +811,28 @@ ConstPropAnalysis analyze_ast(const Ast::ExprPtr& root, const ConstPropOptions& 
     // kept alive too.
     {
         bool progress = true;
+        auto propagate = [&](const ExprRecord::SlotTargetSet& ts, bool may_trap) {
+            if (ts.slots.empty()) return;
+            bool keep = ts.unknown || may_trap;
+            if (!keep) {
+                for (SlotKey k : ts.slots) {
+                    if (!analyzer.escape.is_slot_dead(k)) { keep = true; break; }
+                }
+            }
+            if (!keep) return;
+            for (SlotKey k : ts.slots) {
+                if (analyzer.escape.is_slot_dead(k)) {
+                    analyzer.escape.mark_slot_live(k);
+                    progress = true;
+                }
+            }
+        };
         while (progress) {
             progress = false;
             for (const auto& [e, rec] : analyzer.records) {
                 if (!rec.visited) continue;
-                if (!rec.target_slots.empty()) {
-                    bool keep_node = rec.target_slots_unknown || rec.may_trap_self;
-                    if (!keep_node) {
-                        for (SlotKey k : rec.target_slots) {
-                            if (!analyzer.escape.is_slot_dead(k)) { keep_node = true; break; }
-                        }
-                    }
-                    if (keep_node) {
-                        for (SlotKey k : rec.target_slots) {
-                            if (analyzer.escape.is_slot_dead(k)) {
-                                analyzer.escape.mark_slot_live(k);
-                                progress = true;
-                            }
-                        }
-                    }
-                }
-                for (const auto& ss : rec.seed_sites) {
-                    if (ss.target_slots.empty()) continue;
-                    bool keep_seed = ss.target_slots_unknown || rec.may_trap_self;
-                    if (!keep_seed) {
-                        for (SlotKey k : ss.target_slots) {
-                            if (!analyzer.escape.is_slot_dead(k)) { keep_seed = true; break; }
-                        }
-                    }
-                    if (keep_seed) {
-                        for (SlotKey k : ss.target_slots) {
-                            if (analyzer.escape.is_slot_dead(k)) {
-                                analyzer.escape.mark_slot_live(k);
-                                progress = true;
-                            }
-                        }
-                    }
-                }
+                propagate(rec.targets, rec.may_trap_self);
+                for (const auto& ss : rec.seed_sites) propagate(ss, rec.may_trap_self);
             }
         }
     }
