@@ -48,8 +48,10 @@ wrap_raii_p := ^(
         arena  := $#deref(#field(#this, __parent)).arena ;
         p_raw  := $#deref(#field(#this, __parent)).raii_raw ;
         opt_fn := $#deref(#field(#this, __parent)).caps.opt.optimize_proto ;
-        t_val  := $#deref(#field(#this, __parent)).T ;
         f_val  := $#deref(#field(#this, __parent)).F ;
+        r_open := $#deref(#field(#this, __parent)).raii_open ;
+        r_par  := $#deref(#field(#this, __parent)).raii_with_parent ;
+        r_set  := $#deref(#field(#this, __parent)).raii_params ;
         val := $.f_val ; n_f := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
         sym := __ro ; w_o := #evaluate($#deref(#field(#this, __parent)).c_ast.word) ; #drop(.sym) ;
         val := $.p_ops ; n_o := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
@@ -62,20 +64,9 @@ wrap_raii_p := ^(
         p_out := #evaluate($#deref(#field(#this, __parent)).c_ast.proto_desc) ;
         #break(#move(#block(^(
             proto := $#deref(#field(#this, __parent)).p_out ;
-            open_root := $#deref(#field(#this, __parent)).t_val ;
-            params := {
-                ptr := {} ;
-                dst := {} ;
-                rhs := {} ;
-                coro := {} ;
-                rv := {} ;
-                __fn_in := {} ;
-                __arg_in := {} ;
-                __ap_cfg := {} ;
-                pod_gate_deref_non_pod := {} ;
-                pod_gate_assign_non_pod := {} ;
-                pod_gate_break_non_pod := {}
-            } ;
+            open_root := $#deref(#field(#this, __parent)).r_open ;
+            with_parent := $#deref(#field(#this, __parent)).r_par ;
+            params := $#deref(#field(#this, __parent)).r_set ;
             #break(#evaluate($#deref(#field(#this, __parent)).opt_fn))
         ), $.f_val, __parent, #this, $.f_val)))
     ), $.F, __parent, #this, $.F)
@@ -171,7 +162,8 @@ raii_raw := `(
         #deref(#field(#this, pod_gate_deref_non_pod))
     ))
 ) ;
-p_raii_deref := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ;
+raii_open := $.F ; raii_with_parent := $.F ; raii_params := { ptr := {} } ;
+p_raii_deref := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ; #drop(.raii_open) ; #drop(.raii_with_parent) ; #drop(.raii_params) ;
 
 ! 2. Assign runner (direct-seeded `dst`, `rhs`, zero __cfg / caller temps) !
 raii_raw := `(
@@ -220,7 +212,8 @@ raii_raw := `(
         ))
     ))
 ) ;
-p_raii_assign := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ;
+raii_open := $.F ; raii_with_parent := $.T ; raii_params := { dst := {} ; rhs := {} } ;
+p_raii_assign := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ; #drop(.raii_open) ; #drop(.raii_with_parent) ; #drop(.raii_params) ;
 
 ! 3. Coro resume runner (direct-seeded `coro`, `rhs`, zero __cfg / caller temps) !
 raii_raw := `(
@@ -251,7 +244,8 @@ raii_raw := `(
         ))
     ))
 ) ;
-p_raii_resume := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ;
+raii_open := $.F ; raii_with_parent := $.F ; raii_params := { coro := {} ; rhs := {} } ;
+p_raii_resume := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ; #drop(.raii_open) ; #drop(.raii_with_parent) ; #drop(.raii_params) ;
 
 ! 4. Block-close anonymous temp cleanup (hot-path: pure Core #bind/#field) !
 raii_raw := `(
@@ -259,7 +253,8 @@ raii_raw := `(
     #drop(#field(#this, __cu_r)) ;
     #drop(#field(#this, __ro))
 ) ;
-p_raii_cleanup_unbound := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ;
+raii_open := $.T ; raii_with_parent := $.F ; raii_params := {} ;
+p_raii_cleanup_unbound := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ; #drop(.raii_open) ; #drop(.raii_with_parent) ; #drop(.raii_params) ;
 
 ! 5. Unified break-prep runner (direct-seeded `rv`, zero __cfg / caller temp) !
 raii_raw := `(
@@ -287,7 +282,8 @@ raii_raw := `(
         ))
     ))
 ) ;
-p_raii_break_prep := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ;
+raii_open := $.F ; raii_with_parent := $.F ; raii_params := { rv := {} } ;
+p_raii_break_prep := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ; #drop(.raii_open) ; #drop(.raii_with_parent) ; #drop(.raii_params) ;
 
 ! 5b. RAII-aware function call body (hot-path: pure Core #bind/#field) !
 raii_raw := `(
@@ -330,7 +326,8 @@ raii_raw := `(
     #drop(#field(#this, __fn)) ;
     #break(#deref(#block(#proto(#deref(#field(#field(#this, __ap_cfg), p_brk))), #deref(#field(#this, __F)), rv, #evaluate(#proto(#deref(#field(#this, __code)))), #deref(#field(#this, __F)), __parent, #this, #deref(#field(#this, __F)))))
 ) ;
-p_raii_apply_body := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ;
+raii_open := $.F ; raii_with_parent := $.F ; raii_params := { __fn_in := {} ; __arg_in := {} ; __ap_cfg := {} } ;
+p_raii_apply_body := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ; #drop(.raii_open) ; #drop(.raii_with_parent) ; #drop(.raii_params) ;
 
 ! ============================================================================ !
 ! Thin AST Builders & Rule Registrations                                       !

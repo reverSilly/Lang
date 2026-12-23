@@ -46,8 +46,8 @@ wrap_std_op := ^(
         arena  := $#deref(#field(#this, __parent)).arena ;
         p_raw  := $#deref(#field(#this, __parent)).op_raw ;
         opt_fn := $#deref(#field(#this, __parent)).caps.opt.optimize_proto ;
-        t_val  := $#deref(#field(#this, __parent)).T ;
         f_val  := $#deref(#field(#this, __parent)).F ;
+        p_set  := $#deref(#field(#this, __parent)).op_params ;
         val := $.f_val ; n_f := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
         sym := iops ; w_i := #evaluate($#deref(#field(#this, __parent)).c_ast.word) ; #drop(.sym) ;
         val := $.p_iops ; n_i := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
@@ -60,14 +60,15 @@ wrap_std_op := ^(
         p_out := #evaluate($#deref(#field(#this, __parent)).c_ast.proto_desc) ;
         #break(#move(#block(^(
             proto := $#deref(#field(#this, __parent)).p_out ;
-            open_root := $#deref(#field(#this, __parent)).t_val ;
-            params := { x := {} ; a := {} ; b := {} } ;
+            open_root := $#deref(#field(#this, __parent)).f_val ;
+            params := $#deref(#field(#this, __parent)).p_set ;
             #break(#evaluate($#deref(#field(#this, __parent)).opt_fn))
         ), $.f_val, __parent, #this, $.f_val)))
     ), $.F, __parent, #this, $.F)
 ) ;
 
 ! --- Runtime Shape-dispatched Unary Operators (P7: +, -, ~) --- !
+op_params := { x := {} ; __op := {} } ;
 op_raw := `(
     is_i64 := #block(^( a := #shape($#deref(#field(#this, __parent)).x) ; b := $#deref(#field(#this, __parent)).iops.types.i64 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
     $.x if $.is_i64 else #break(type_error_pos)
@@ -142,6 +143,7 @@ op_raw := `(
 op_not := #evaluate($.wrap_std_op) ; #drop(.op_raw) ;
 
 ! --- Runtime Shape-dispatched Binary Operators (*, +, -, <, ==) --- !
+#drop(.op_params) ; op_params := { a := {} ; b := {} ; __op := {} } ;
 op_raw := `(
     same := #block(^( a := #shape($#deref(#field(#this, __parent)).a) ; b := #shape($#deref(#field(#this, __parent)).b) ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
     (
@@ -250,7 +252,7 @@ op_raw := `(
         )
     ) if $.same else #break(type_error_eq)
 ) ;
-op_eq := #evaluate($.wrap_std_op) ; #drop(.op_raw) ;
+op_eq := #evaluate($.wrap_std_op) ; #drop(.op_raw) ; #drop(.op_params) ;
 
 ! --- Direct-Seeded Runtime Op Runner (zero __parent, zero caller-frame temps) --- !
 p_eval_op := `( #break(#evaluate(#proto(#deref(#field(#this, __op))))) ) ;

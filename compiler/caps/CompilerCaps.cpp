@@ -608,6 +608,9 @@ Runtime::Value build_opt_module(Runtime::RuntimeContext& rt) {
                     }
                 }
             }
+            if (args.try_field_ptr("with_parent") && args.flag("with_parent")) {
+                cp_opts.root_seeds.push_back(Opt::RootSeed{"__parent", std::nullopt, false});
+            }
             const size_t max_rounds = args.try_field_ptr("rounds") ? static_cast<size_t>(args.u64("rounds")) : 3;
             Opt::InlineOptions inl_opts;
             inl_opts.max_body_nodes = 128;
