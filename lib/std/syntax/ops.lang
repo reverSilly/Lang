@@ -41,7 +41,7 @@ op_iops := {
 
 ! Helper: wrap runtime op prototype with `op_iops` bound as `iops` !
 wrap_std_op := ^(
-    $#block(^(
+    #move(#block(^(
         p_iops := $#deref(#field(#this, __parent)).op_iops ;
         arena  := $#deref(#field(#this, __parent)).arena ;
         p_raw  := $#deref(#field(#this, __parent)).op_raw ;
@@ -64,7 +64,7 @@ wrap_std_op := ^(
             params := $#deref(#field(#this, __parent)).p_set ;
             #break(#evaluate($#deref(#field(#this, __parent)).opt_fn))
         ), $.f_val, __parent, #this, $.f_val)))
-    ), $.F, __parent, #this, $.F)
+    ), $.F, __parent, #this, $.F))
 ) ;
 
 ! --- Runtime Shape-dispatched Unary Operators (P7: +, -, ~) --- !
@@ -260,7 +260,7 @@ p_eval_op := `( #break(#evaluate(#proto(#deref(#field(#this, __op))))) ) ;
 
 ! --- Thin AST Glue for Unary & Binary Operators (direct #block 2+3N seeding) --- !
 build_unop_ast := `(
-    $#block(^(
+    #move(#block(^(
         caps   := $#deref(#field(#this, __parent)).caps ;
         arena  := $#deref(#field(#this, __parent)).arena ;
         u_arg  := $#deref(#field(#this, __parent)).u_arg ;
@@ -276,11 +276,11 @@ build_unop_ast := `(
         v_op   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).u_op ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
         blk_p  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).pr_ex ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_x ; \3 := $#deref(#field(#this, __parent)).u_arg ; \4 := $#deref(#field(#this, __parent)).n_F ; \5 := $#deref(#field(#this, __parent)).w_op ; \6 := $#deref(#field(#this, __parent)).v_op ; \7 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
         #break($#block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := move ; \0 := $#deref(#field(#this, __parent)).blk_p ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false))
-    ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)
+    ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false))
 ) ;
 
 build_binop_ast := `(
-    $#block(^(
+    #move(#block(^(
         caps   := $#deref(#field(#this, __parent)).caps ;
         arena  := $#deref(#field(#this, __parent)).arena ;
         b_lhs  := $#deref(#field(#this, __parent)).b_lhs ;
@@ -298,7 +298,7 @@ build_binop_ast := `(
         v_op   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).b_op ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
         blk_p  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).pr_ex ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_a ; \3 := $#deref(#field(#this, __parent)).b_lhs ; \4 := $#deref(#field(#this, __parent)).n_F ; \5 := $#deref(#field(#this, __parent)).w_b ; \6 := $#deref(#field(#this, __parent)).b_rhs ; \7 := $#deref(#field(#this, __parent)).n_F ; \8 := $#deref(#field(#this, __parent)).w_op ; \9 := $#deref(#field(#this, __parent)).v_op ; \10 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
         #break($#block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := move ; \0 := $#deref(#field(#this, __parent)).blk_p ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false))
-    ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)
+    ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false))
 ) ;
 
 ops_env2 := {
@@ -352,7 +352,7 @@ raw_h := `(
     Z   := $.caps.constants.u64_zero ;
     ONE := $.caps.constants.u64_one ;
     cnt := #evaluate($.caps.syntax.cst_child_count) ;
-    acc := #allocate_val($#block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false), $.T) ;
+    acc := #allocate_val(#move(#block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)), $.T) ;
     i   := #allocate_val($.ONE, $.T) ;
     (
         b_lhs := $.acc ;
@@ -360,8 +360,8 @@ raw_h := `(
         b_op  := $.env.mul ;
         .acc  = #evaluate(#proto($.env.build_binop)) ;
         #drop(.b_lhs) ; #drop(.b_rhs) ; #drop(.b_op) ;
-        .i    = $#block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.add_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)
-    ) while $#block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).cnt ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.lt_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+        .i    = #move(#block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.add_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false))
+    ) while #move(#block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).cnt ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.lt_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)) ;
     $.acc
 ) ;
 h_mul := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
@@ -387,7 +387,7 @@ raw_h := `(
     Z   := $.caps.constants.u64_zero ;
     ONE := $.caps.constants.u64_one ;
     cnt := #evaluate($.caps.syntax.cst_child_count) ;
-    acc := #allocate_val($#block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false), $.T) ;
+    acc := #allocate_val(#move(#block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)), $.T) ;
     i   := #allocate_val($.ONE, $.T) ;
     (
         op_sym := #block(^( node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).i ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_child_view_sym)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
@@ -397,9 +397,9 @@ raw_h := `(
         is_plus := #block(^( a := $#deref(#field(#this, __parent)).op_sym ; b := \+ ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.eq_sym))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
         b_op := $.env.add if $.is_plus else $.env.sub ;
         .acc = #evaluate(#proto($.env.build_binop)) ;
-        .i   = $#block(^( a := $#deref(#field(#this, __parent)).j ; b := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.add_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+        .i   = #move(#block(^( a := $#deref(#field(#this, __parent)).j ; b := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.add_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)) ;
         #drop(.op_sym) ; #drop(.j) ; #drop(.b_lhs) ; #drop(.b_rhs) ; #drop(.is_plus) ; #drop(.b_op)
-    ) while $#block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).cnt ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.lt_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+    ) while #move(#block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).cnt ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.lt_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)) ;
     $.acc
 ) ;
 h_add := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
@@ -426,7 +426,7 @@ raw_h := `(
     Z   := $.caps.constants.u64_zero ;
     ONE := $.caps.constants.u64_one ;
     cnt := #evaluate($.caps.syntax.cst_child_count) ;
-    acc := #allocate_val($#block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false), $.T) ;
+    acc := #allocate_val(#move(#block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)), $.T) ;
     i   := #allocate_val($.ONE, $.T) ;
     (
         op_sym := #block(^( node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).i ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_child_view_sym)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
@@ -436,9 +436,9 @@ raw_h := `(
         is_eq := #block(^( a := $#deref(#field(#this, __parent)).op_sym ; b := \=\= ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.eq_sym))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
         b_op := $.env.eq if $.is_eq else $.env.lt ;
         .acc = #evaluate(#proto($.env.build_binop)) ;
-        .i   = $#block(^( a := $#deref(#field(#this, __parent)).j ; b := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.add_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+        .i   = #move(#block(^( a := $#deref(#field(#this, __parent)).j ; b := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.add_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)) ;
         #drop(.op_sym) ; #drop(.j) ; #drop(.b_lhs) ; #drop(.b_rhs) ; #drop(.is_eq) ; #drop(.b_op)
-    ) while $#block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).cnt ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.lt_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+    ) while #move(#block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).cnt ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.lt_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)) ;
     $.acc
 ) ;
 h_cmp := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
@@ -459,7 +459,7 @@ ref_cmp := #block(^( fe := $#deref(#field(#this, __parent)).fe ; name := CmpExpr
 ! Transparent Boolean IfExpr & WhileExpr (direct Core `#branch`, zero #block)  !
 ! ============================================================================ !
 build_if_bool_ast := `(
-    $#block(^(
+    #move(#block(^(
         caps   := $#deref(#field(#this, __parent)).caps ;
         arena  := $#deref(#field(#this, __parent)).arena ;
         e_cond := $#deref(#field(#this, __parent)).if_cond ;
@@ -497,7 +497,7 @@ build_if_bool_ast := `(
         br     := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := branch ; \0 := $#deref(#field(#this, __parent)).d_raw ; \1 := $#deref(#field(#this, __parent)).pr_t ; \2 := $#deref(#field(#this, __parent)).pr_e ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 
         #break($#block(^( arena := $#deref(#field(#this, __parent)).arena ; \0 := $#deref(#field(#this, __parent)).s_c ; \1 := $#deref(#field(#this, __parent)).br ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.seq)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false))
-    ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)
+    ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false))
 ) ;
 
 #drop(.h_env) ;
