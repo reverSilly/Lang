@@ -274,11 +274,8 @@ private:
     ExprPtr try_clone_body(const ExprPtr& body, uint64_t origin_id, size_t depth, size_t max_nodes, size_t& site_counter) {
         if (max_nodes == 0) return nullptr;
         if (origin_id != 0 && scc_origins_.contains(origin_id)) {
-            // Allow first-layer expansion of SCC members; block only active recursive back-edges.
-            if (std::find(active_origins_.begin(), active_origins_.end(), origin_id) != active_origins_.end()) {
-                ++stats_.skipped_by_depth_or_cycle;
-                return nullptr;
-            }
+            ++stats_.skipped_by_depth_or_cycle;
+            return nullptr;
         }
         if (depth >= opts_.max_inline_depth || active_occurrences(body.get()) > opts_.max_recursive_unroll) {
             ++stats_.skipped_by_depth_or_cycle;
@@ -291,10 +288,8 @@ private:
         ++site_counter;
         stats_.added_expr_nodes += body_sz;
         active_stack_.push_back(body.get());
-        if (origin_id != 0) active_origins_.push_back(origin_id);
         std::unordered_map<const Expr*, ExprPtr> clone_map;
         ExprPtr cloned = instantiate_cloned(body, depth + 1, clone_map);
-        if (origin_id != 0) active_origins_.pop_back();
         active_stack_.pop_back();
         return cloned;
     }
@@ -418,7 +413,6 @@ private:
     std::unordered_map<const Expr*, ExprPtr> cow_cache_;
     std::unordered_set<const Expr*> seen_zero_arg_;
     std::vector<const Expr*> active_stack_;
-    std::vector<uint64_t> active_origins_;
     std::unordered_set<uint64_t> scc_origins_;
 };
 
