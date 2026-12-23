@@ -13,6 +13,7 @@ namespace reverSilly::Lang::Runtime {
 
 struct AstProtoDesc {
     Ast::ExprPtr ast;
+    uint64_t origin_id = 0;
 };
 
 struct IntrinsicDesc {
@@ -61,7 +62,7 @@ private:
     }
 
 public:
-    uint64_t intern_ast(Ast::ExprPtr expr);
+    uint64_t intern_ast(Ast::ExprPtr expr, uint64_t origin_id = 0);
     uint64_t intern_intrinsic(IntrinsicSpec spec);
     uint64_t intern_ffi_extern(FfiBinding binding);
     uint64_t intern_ffi_bind_ptr(FfiBindPtrSpec spec);

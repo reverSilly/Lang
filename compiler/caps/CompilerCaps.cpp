@@ -586,6 +586,49 @@ Runtime::Value build_opt_module(Runtime::RuntimeContext& rt) {
                 {"changed", r.push<uint8_t>(r.shapes.raw1_shape, res.changed ? 1 : 0)},
             });
         })},
+        {"optimize_proto", native_proto(rt, "capabilities.opt.optimize_proto", [](Runtime::RuntimeContext& r) {
+            auto args = frame_view(r, "capabilities.opt.optimize_proto");
+            const uint64_t desc_addr = args.u64("proto");
+            const Runtime::ProtoDescObject* desc = r.proto_descs.get(desc_addr);
+            if (!desc) throw std::runtime_error("capabilities.opt.optimize_proto: invalid ProtoDesc handle");
+            const auto* ap = std::get_if<Runtime::AstProtoDesc>(&desc->payload);
+            if (!ap || !ap->ast) {
+                return r.make_proto_desc(desc_addr);
+            }
+            Opt::ConstPropOptions cp_opts;
+            cp_opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
+            cp_opts.open_root = args.try_field_ptr("open_root") ? args.flag("open_root") : true;
+            if (auto pview = args.try_struct("params")) {
+                if (const auto* sl = reinterpret_cast<const Runtime::ShapeLayout*>(pview->ptr.shape_ptr)) {
+                    const Runtime::FieldEntry* arr = sl->fields.entries_begin();
+                    for (uint32_t i = 0; i < sl->fields.count; ++i) {
+                        if (arr[i].sym == 0) continue;
+                        std::string name(r.symbols.name(arr[i].sym));
+                        cp_opts.root_seeds.push_back(Opt::RootSeed{std::move(name), std::nullopt, true});
+                    }
+                }
+            }
+            if (args.try_field_ptr("with_parent") && args.flag("with_parent")) {
+                cp_opts.root_seeds.push_back(Opt::RootSeed{"__parent", std::nullopt, false});
+            }
+            const size_t max_rounds = args.try_field_ptr("rounds") ? static_cast<size_t>(args.u64("rounds")) : 3;
+            Opt::InlineOptions inl_opts;
+            inl_opts.max_body_nodes = 128;
+            inl_opts.max_block_clone_nodes = 128;
+            inl_opts.max_inline_depth = 1;
+            inl_opts.max_added_nodes = 4096;
+
+            Ast::ExprPtr cur = ap->ast;
+            for (size_t i = 0; i < max_rounds; ++i) {
+                Opt::InlineResult ir = Opt::inline_small_protos(cur, inl_opts);
+                const bool inl_changed = (ir.stats.inlined_eval_sites > 0 || ir.stats.cloned_block_sites > 0);
+                Opt::ConstPropResult cr = Opt::const_propagation(ir.root, cp_opts);
+                cur = std::move(cr.root);
+                if (!inl_changed && !cr.changed) break;
+            }
+            const uint64_t origin = ap->origin_id ? ap->origin_id : Ast::alloc_proto_origin_id();
+            return r.make_proto_desc(r.proto_descs.intern_ast(std::move(cur), origin));
+        })},
     });
 }
 

@@ -1,4 +1,5 @@
 #include "AstConstPropInternal.h"
+#include <unordered_set>
 
 #include "../runtime/AstValueBridge.h"
 
@@ -88,8 +89,18 @@ public:
         if (const auto* seq = std::get_if<Ast::SequenceExpr>(&expr->node)) {
             std::vector<Ast::ExprPtr> kept;
             kept.reserve(seq->items.size());
+            bool same = true;
             for (const auto& item : seq->items) {
-                if (Ast::ExprPtr eff = rewrite_for_effect(item)) kept.push_back(std::move(eff));
+                Ast::ExprPtr eff = rewrite_for_effect(item);
+                if (!eff) {
+                    same = false;
+                } else {
+                    if (eff.get() != item.get()) same = false;
+                    kept.push_back(std::move(eff));
+                }
+            }
+            if (same && kept.size() == seq->items.size()) {
+                return effect_memo.emplace(expr.get(), expr).first->second;
             }
             return effect_memo.emplace(expr.get(), combine_effects(std::move(kept))).first->second;
         }
@@ -141,7 +152,7 @@ public:
                 ancestor_protos.insert(ap->ast.get());
                 Ast::ExprPtr nb = rewrite(ap->ast);
                 ancestor_protos.erase(ap->ast.get());
-                if (nb.get() != ap->ast.get()) { vc = true; return Ast::AstValue(Ast::AstProtoVal{std::move(nb)}); }
+                if (nb.get() != ap->ast.get()) { vc = true; return Ast::AstValue(Ast::AstProtoVal{std::move(nb), ap->origin_id}); }
             }
         } else if (const auto* sv = std::get_if<Ast::StructVal>(&av.data)) {
             Ast::StructVal out = *sv;
@@ -174,7 +185,7 @@ public:
                         ancestor_protos.erase(ap->ast.get());
                         changed = true;
                         ++stats.folded_proto_targets;
-                        auto desc_val = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(rw)}));
+                        auto desc_val = Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(rw), ap->origin_id ? ap->origin_id : Ast::alloc_proto_origin_id()}));
                         return Ast::make_expr<Ast::BuiltinExpr>(
                             Ast::BuiltinKind::Proto, std::vector<Ast::ExprPtr>{std::move(desc_val)});
                     }

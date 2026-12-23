@@ -41,11 +41,14 @@ op_iops := {
 
 ! Helper: wrap runtime op prototype with `op_iops` bound as `iops` !
 wrap_std_op := ^(
-    $#block(^(
+    #move(#block(^(
         p_iops := $#deref(#field(#this, __parent)).op_iops ;
         arena  := $#deref(#field(#this, __parent)).arena ;
         p_raw  := $#deref(#field(#this, __parent)).op_raw ;
-        val := $#deref(#field(#this, __parent)).F ; n_f := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
+        opt_fn := $#deref(#field(#this, __parent)).caps.opt.optimize_proto ;
+        f_val  := $#deref(#field(#this, __parent)).F ;
+        p_set  := $#deref(#field(#this, __parent)).op_params ;
+        val := $.f_val ; n_f := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
         sym := iops ; w_i := #evaluate($#deref(#field(#this, __parent)).c_ast.word) ; #drop(.sym) ;
         val := $.p_iops ; n_i := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
         kind := allocate_val ; \0 := $.n_i ; \1 := $.n_f ; t_ai := #evaluate($#deref(#field(#this, __parent)).c_ast.builtin) ; #drop(.kind) ; #drop(.\0) ; #drop(.\1) ;
@@ -54,21 +57,28 @@ wrap_std_op := ^(
         kind := proto ; \0 := $.n_r ; n_rp := #evaluate($#deref(#field(#this, __parent)).c_ast.builtin) ; #drop(.kind) ; #drop(.\0) ;
         kind := evaluate ; \0 := $.n_rp ; s3 := #evaluate($#deref(#field(#this, __parent)).c_ast.builtin) ; #drop(.kind) ; #drop(.\0) ; #drop(.n_rp) ;
         \0 := $.s2 ; \1 := $.s3 ; ast := #evaluate($#deref(#field(#this, __parent)).c_ast.seq) ; #drop(.\0) ; #drop(.\1) ;
-        #break(#evaluate($#deref(#field(#this, __parent)).c_ast.proto_desc))
-    ), $.F, __parent, #this, $.F)
+        p_out := #evaluate($#deref(#field(#this, __parent)).c_ast.proto_desc) ;
+        #break(#move(#block(^(
+            proto := $#deref(#field(#this, __parent)).p_out ;
+            open_root := $#deref(#field(#this, __parent)).f_val ;
+            params := $#deref(#field(#this, __parent)).p_set ;
+            #break(#evaluate($#deref(#field(#this, __parent)).opt_fn))
+        ), $.f_val, __parent, #this, $.f_val)))
+    ), $.F, __parent, #this, $.F))
 ) ;
 
 ! --- Runtime Shape-dispatched Unary Operators (P7: +, -, ~) --- !
+op_params := { x := {} ; __op := {} } ;
 op_raw := `(
-    is_i64 := #block(^( a := #shape($#deref(#field(#this, __parent)).x) ; b := $#deref(#field(#this, __parent)).iops.types.i64 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+    is_i64 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, #shape($.x), $.iops.zero_raw1, b, $.iops.types.i64, $.iops.zero_raw1)) ;
     $.x if $.is_i64 else #break(type_error_pos)
 ) ;
 op_pos := #evaluate($.wrap_std_op) ; #drop(.op_raw) ;
 
 op_raw := `(
-    is_i64 := #block(^( a := #shape($#deref(#field(#this, __parent)).x) ; b := $#deref(#field(#this, __parent)).iops.types.i64 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+    is_i64 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, #shape($.x), $.iops.zero_raw1, b, $.iops.types.i64, $.iops.zero_raw1)) ;
     (
-        r := #block(^( a := $#deref(#field(#this, __parent)).iops.zero_raw8 ; b := $#deref(#field(#this, __parent)).x.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.sub_i64))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+        r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.sub_i64, $.iops.zero_raw1, a, $.iops.zero_raw8, $.iops.zero_raw1, b, $.x.__raw, $.iops.zero_raw1)) ;
         $({ __raw := $#deref(#field(#this, __parent)).r ; __i64_tag := {} })
     ) if $.is_i64 else #break(type_error_neg)
 ) ;
@@ -76,49 +86,49 @@ op_neg := #evaluate($.wrap_std_op) ; #drop(.op_raw) ;
 
 op_raw := `(
     sx := #shape($.x) ;
-    is_bool := #block(^( a := $#deref(#field(#this, __parent)).sx ; b := $#deref(#field(#this, __parent)).iops.types.Boolean ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+    is_bool := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sx, $.iops.zero_raw1, b, $.iops.types.Boolean, $.iops.zero_raw1)) ;
     (
-        r := #block(^( a := $#deref(#field(#this, __parent)).x.__raw ; b := $#deref(#field(#this, __parent)).iops.zero_raw1 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_raw1))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+        r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_raw1, $.iops.zero_raw1, a, $.x.__raw, $.iops.zero_raw1, b, $.iops.zero_raw1, $.iops.zero_raw1)) ;
         $({ __raw := $#deref(#field(#this, __parent)).r ; __boolean_tag := {} })
     ) if $.is_bool else (
-        is_i64 := #block(^( a := $#deref(#field(#this, __parent)).sx ; b := $#deref(#field(#this, __parent)).iops.types.i64 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+        is_i64 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sx, $.iops.zero_raw1, b, $.iops.types.i64, $.iops.zero_raw1)) ;
         (
-            r := #block(^( x := $#deref(#field(#this, __parent)).x.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.not_8))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+            r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.not_8, $.iops.zero_raw1, x, $.x.__raw, $.iops.zero_raw1)) ;
             $({ __raw := $#deref(#field(#this, __parent)).r ; __i64_tag := {} })
         ) if $.is_i64 else (
-            is_u64 := #block(^( a := $#deref(#field(#this, __parent)).sx ; b := $#deref(#field(#this, __parent)).iops.types.u64 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+            is_u64 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sx, $.iops.zero_raw1, b, $.iops.types.u64, $.iops.zero_raw1)) ;
             (
-                r := #block(^( x := $#deref(#field(#this, __parent)).x.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.not_8))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.not_8, $.iops.zero_raw1, x, $.x.__raw, $.iops.zero_raw1)) ;
                 $({ __raw := $#deref(#field(#this, __parent)).r ; __u64_tag := {} })
             ) if $.is_u64 else (
-                is_i32 := #block(^( a := $#deref(#field(#this, __parent)).sx ; b := $#deref(#field(#this, __parent)).iops.types.i32 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                is_i32 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sx, $.iops.zero_raw1, b, $.iops.types.i32, $.iops.zero_raw1)) ;
                 (
-                    r := #block(^( x := $#deref(#field(#this, __parent)).x.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.not_4))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                    r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.not_4, $.iops.zero_raw1, x, $.x.__raw, $.iops.zero_raw1)) ;
                     $({ __raw := $#deref(#field(#this, __parent)).r ; __i32_tag := {} })
                 ) if $.is_i32 else (
-                    is_u32 := #block(^( a := $#deref(#field(#this, __parent)).sx ; b := $#deref(#field(#this, __parent)).iops.types.u32 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                    is_u32 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sx, $.iops.zero_raw1, b, $.iops.types.u32, $.iops.zero_raw1)) ;
                     (
-                        r := #block(^( x := $#deref(#field(#this, __parent)).x.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.not_4))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                        r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.not_4, $.iops.zero_raw1, x, $.x.__raw, $.iops.zero_raw1)) ;
                         $({ __raw := $#deref(#field(#this, __parent)).r ; __u32_tag := {} })
                     ) if $.is_u32 else (
-                        is_i16 := #block(^( a := $#deref(#field(#this, __parent)).sx ; b := $#deref(#field(#this, __parent)).iops.types.i16 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                        is_i16 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sx, $.iops.zero_raw1, b, $.iops.types.i16, $.iops.zero_raw1)) ;
                         (
-                            r := #block(^( x := $#deref(#field(#this, __parent)).x.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.not_2))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                            r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.not_2, $.iops.zero_raw1, x, $.x.__raw, $.iops.zero_raw1)) ;
                             $({ __raw := $#deref(#field(#this, __parent)).r ; __i16_tag := {} })
                         ) if $.is_i16 else (
-                            is_u16 := #block(^( a := $#deref(#field(#this, __parent)).sx ; b := $#deref(#field(#this, __parent)).iops.types.u16 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                            is_u16 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sx, $.iops.zero_raw1, b, $.iops.types.u16, $.iops.zero_raw1)) ;
                             (
-                                r := #block(^( x := $#deref(#field(#this, __parent)).x.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.not_2))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                                r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.not_2, $.iops.zero_raw1, x, $.x.__raw, $.iops.zero_raw1)) ;
                                 $({ __raw := $#deref(#field(#this, __parent)).r ; __u16_tag := {} })
                             ) if $.is_u16 else (
-                                is_i8 := #block(^( a := $#deref(#field(#this, __parent)).sx ; b := $#deref(#field(#this, __parent)).iops.types.i8 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                                is_i8 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sx, $.iops.zero_raw1, b, $.iops.types.i8, $.iops.zero_raw1)) ;
                                 (
-                                    r := #block(^( x := $#deref(#field(#this, __parent)).x.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.not_1))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                                    r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.not_1, $.iops.zero_raw1, x, $.x.__raw, $.iops.zero_raw1)) ;
                                     $({ __raw := $#deref(#field(#this, __parent)).r ; __i8_tag := {} })
                                 ) if $.is_i8 else (
-                                    is_u8 := #block(^( a := $#deref(#field(#this, __parent)).sx ; b := $#deref(#field(#this, __parent)).iops.types.u8 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                                    is_u8 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sx, $.iops.zero_raw1, b, $.iops.types.u8, $.iops.zero_raw1)) ;
                                     (
-                                        r := #block(^( x := $#deref(#field(#this, __parent)).x.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.not_1))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                                        r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.not_1, $.iops.zero_raw1, x, $.x.__raw, $.iops.zero_raw1)) ;
                                         $({ __raw := $#deref(#field(#this, __parent)).r ; __u8_tag := {} })
                                     ) if $.is_u8 else #break(type_error_not)
                                 )
@@ -133,12 +143,13 @@ op_raw := `(
 op_not := #evaluate($.wrap_std_op) ; #drop(.op_raw) ;
 
 ! --- Runtime Shape-dispatched Binary Operators (*, +, -, <, ==) --- !
+#drop(.op_params) ; op_params := { a := {} ; b := {} ; __op := {} } ;
 op_raw := `(
-    same := #block(^( a := #shape($#deref(#field(#this, __parent)).a) ; b := #shape($#deref(#field(#this, __parent)).b) ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+    same := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, #shape($.a), $.iops.zero_raw1, b, #shape($.b), $.iops.zero_raw1)) ;
     (
-        is_i64 := #block(^( a := #shape($#deref(#field(#this, __parent)).a) ; b := $#deref(#field(#this, __parent)).iops.types.i64 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+        is_i64 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, #shape($.a), $.iops.zero_raw1, b, $.iops.types.i64, $.iops.zero_raw1)) ;
         (
-            r := #block(^( a := $#deref(#field(#this, __parent)).a.__raw ; b := $#deref(#field(#this, __parent)).b.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.add_i64))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+            r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.add_i64, $.iops.zero_raw1, a, $.a.__raw, $.iops.zero_raw1, b, $.b.__raw, $.iops.zero_raw1)) ;
             $({ __raw := $#deref(#field(#this, __parent)).r ; __i64_tag := {} })
         ) if $.is_i64 else #break(type_error_add)
     ) if $.same else #break(type_error_add)
@@ -146,11 +157,11 @@ op_raw := `(
 op_add := #evaluate($.wrap_std_op) ; #drop(.op_raw) ;
 
 op_raw := `(
-    same := #block(^( a := #shape($#deref(#field(#this, __parent)).a) ; b := #shape($#deref(#field(#this, __parent)).b) ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+    same := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, #shape($.a), $.iops.zero_raw1, b, #shape($.b), $.iops.zero_raw1)) ;
     (
-        is_i64 := #block(^( a := #shape($#deref(#field(#this, __parent)).a) ; b := $#deref(#field(#this, __parent)).iops.types.i64 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+        is_i64 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, #shape($.a), $.iops.zero_raw1, b, $.iops.types.i64, $.iops.zero_raw1)) ;
         (
-            r := #block(^( a := $#deref(#field(#this, __parent)).a.__raw ; b := $#deref(#field(#this, __parent)).b.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.sub_i64))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+            r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.sub_i64, $.iops.zero_raw1, a, $.a.__raw, $.iops.zero_raw1, b, $.b.__raw, $.iops.zero_raw1)) ;
             $({ __raw := $#deref(#field(#this, __parent)).r ; __i64_tag := {} })
         ) if $.is_i64 else #break(type_error_sub)
     ) if $.same else #break(type_error_sub)
@@ -158,11 +169,11 @@ op_raw := `(
 op_sub := #evaluate($.wrap_std_op) ; #drop(.op_raw) ;
 
 op_raw := `(
-    same := #block(^( a := #shape($#deref(#field(#this, __parent)).a) ; b := #shape($#deref(#field(#this, __parent)).b) ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+    same := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, #shape($.a), $.iops.zero_raw1, b, #shape($.b), $.iops.zero_raw1)) ;
     (
-        is_i64 := #block(^( a := #shape($#deref(#field(#this, __parent)).a) ; b := $#deref(#field(#this, __parent)).iops.types.i64 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+        is_i64 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, #shape($.a), $.iops.zero_raw1, b, $.iops.types.i64, $.iops.zero_raw1)) ;
         (
-            r := #block(^( a := $#deref(#field(#this, __parent)).a.__raw ; b := $#deref(#field(#this, __parent)).b.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.mul_i64))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+            r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.mul_i64, $.iops.zero_raw1, a, $.a.__raw, $.iops.zero_raw1, b, $.b.__raw, $.iops.zero_raw1)) ;
             $({ __raw := $#deref(#field(#this, __parent)).r ; __i64_tag := {} })
         ) if $.is_i64 else #break(type_error_mul)
     ) if $.same else #break(type_error_mul)
@@ -170,17 +181,17 @@ op_raw := `(
 op_mul := #evaluate($.wrap_std_op) ; #drop(.op_raw) ;
 
 op_raw := `(
-    same := #block(^( a := #shape($#deref(#field(#this, __parent)).a) ; b := #shape($#deref(#field(#this, __parent)).b) ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+    same := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, #shape($.a), $.iops.zero_raw1, b, #shape($.b), $.iops.zero_raw1)) ;
     (
         sa := #shape($.a) ;
-        is_i64 := #block(^( a := $#deref(#field(#this, __parent)).sa ; b := $#deref(#field(#this, __parent)).iops.types.i64 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+        is_i64 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sa, $.iops.zero_raw1, b, $.iops.types.i64, $.iops.zero_raw1)) ;
         (
-            r := #block(^( a := $#deref(#field(#this, __parent)).a.__raw ; b := $#deref(#field(#this, __parent)).b.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.lt_i64))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+            r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.lt_i64, $.iops.zero_raw1, a, $.a.__raw, $.iops.zero_raw1, b, $.b.__raw, $.iops.zero_raw1)) ;
             $({ __raw := $#deref(#field(#this, __parent)).r ; __boolean_tag := {} })
         ) if $.is_i64 else (
-            is_r8 := #block(^( a := $#deref(#field(#this, __parent)).sa ; b := $#deref(#field(#this, __parent)).iops.types.raw8_shape ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+            is_r8 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sa, $.iops.zero_raw1, b, $.iops.types.raw8_shape, $.iops.zero_raw1)) ;
             (
-                r := #block(^( a := $#deref(#field(#this, __parent)).a ; b := $#deref(#field(#this, __parent)).b ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.lt_i64))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.lt_i64, $.iops.zero_raw1, a, $.a, $.iops.zero_raw1, b, $.b, $.iops.zero_raw1)) ;
                 $({ __raw := $#deref(#field(#this, __parent)).r ; __boolean_tag := {} })
             ) if $.is_r8 else #break(type_error_lt)
         )
@@ -189,47 +200,47 @@ op_raw := `(
 op_lt := #evaluate($.wrap_std_op) ; #drop(.op_raw) ;
 
 op_raw := `(
-    same := #block(^( a := #shape($#deref(#field(#this, __parent)).a) ; b := #shape($#deref(#field(#this, __parent)).b) ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+    same := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, #shape($.a), $.iops.zero_raw1, b, #shape($.b), $.iops.zero_raw1)) ;
     (
         sa := #shape($.a) ;
-        is_i64 := #block(^( a := $#deref(#field(#this, __parent)).sa ; b := $#deref(#field(#this, __parent)).iops.types.i64 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+        is_i64 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sa, $.iops.zero_raw1, b, $.iops.types.i64, $.iops.zero_raw1)) ;
         (
-            r := #block(^( a := $#deref(#field(#this, __parent)).a.__raw ; b := $#deref(#field(#this, __parent)).b.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_i64))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+            r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_i64, $.iops.zero_raw1, a, $.a.__raw, $.iops.zero_raw1, b, $.b.__raw, $.iops.zero_raw1)) ;
             $({ __raw := $#deref(#field(#this, __parent)).r ; __boolean_tag := {} })
         ) if $.is_i64 else (
-            is_bool := #block(^( a := $#deref(#field(#this, __parent)).sa ; b := $#deref(#field(#this, __parent)).iops.types.Boolean ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+            is_bool := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sa, $.iops.zero_raw1, b, $.iops.types.Boolean, $.iops.zero_raw1)) ;
             (
-                r := #block(^( a := $#deref(#field(#this, __parent)).a.__raw ; b := $#deref(#field(#this, __parent)).b.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_raw1))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_raw1, $.iops.zero_raw1, a, $.a.__raw, $.iops.zero_raw1, b, $.b.__raw, $.iops.zero_raw1)) ;
                 $({ __raw := $#deref(#field(#this, __parent)).r ; __boolean_tag := {} })
             ) if $.is_bool else (
-                is_sym := #block(^( a := $#deref(#field(#this, __parent)).sa ; b := $#deref(#field(#this, __parent)).iops.symbol_shape ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                is_sym := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sa, $.iops.zero_raw1, b, $.iops.symbol_shape, $.iops.zero_raw1)) ;
                 (
-                    r := #block(^( a := $#deref(#field(#this, __parent)).a ; b := $#deref(#field(#this, __parent)).b ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_sym))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                    r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_sym, $.iops.zero_raw1, a, $.a, $.iops.zero_raw1, b, $.b, $.iops.zero_raw1)) ;
                     $({ __raw := $#deref(#field(#this, __parent)).r ; __boolean_tag := {} })
                 ) if $.is_sym else (
-                    is_ptr := #block(^( a := $#deref(#field(#this, __parent)).sa ; b := $#deref(#field(#this, __parent)).iops.pointer_shape ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                    is_ptr := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sa, $.iops.zero_raw1, b, $.iops.pointer_shape, $.iops.zero_raw1)) ;
                     (
-                        r := #block(^( a := $#deref(#field(#this, __parent)).a.addr ; b := $#deref(#field(#this, __parent)).b.addr ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_i64))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                        r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_i64, $.iops.zero_raw1, a, $.a.addr, $.iops.zero_raw1, b, $.b.addr, $.iops.zero_raw1)) ;
                         $({ __raw := $#deref(#field(#this, __parent)).r ; __boolean_tag := {} })
                     ) if $.is_ptr else (
-                        is_r8 := #block(^( a := $#deref(#field(#this, __parent)).sa ; b := $#deref(#field(#this, __parent)).iops.types.raw8_shape ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                        is_r8 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sa, $.iops.zero_raw1, b, $.iops.types.raw8_shape, $.iops.zero_raw1)) ;
                         (
-                            r := #block(^( a := $#deref(#field(#this, __parent)).a ; b := $#deref(#field(#this, __parent)).b ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_i64))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                            r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_i64, $.iops.zero_raw1, a, $.a, $.iops.zero_raw1, b, $.b, $.iops.zero_raw1)) ;
                             $({ __raw := $#deref(#field(#this, __parent)).r ; __boolean_tag := {} })
                         ) if $.is_r8 else (
-                            is_r1 := #block(^( a := $#deref(#field(#this, __parent)).sa ; b := $#deref(#field(#this, __parent)).iops.types.raw1_shape ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                            is_r1 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sa, $.iops.zero_raw1, b, $.iops.types.raw1_shape, $.iops.zero_raw1)) ;
                             (
-                                r := #block(^( a := $#deref(#field(#this, __parent)).a ; b := $#deref(#field(#this, __parent)).b ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_raw1))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                                r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_raw1, $.iops.zero_raw1, a, $.a, $.iops.zero_raw1, b, $.b, $.iops.zero_raw1)) ;
                                 $({ __raw := $#deref(#field(#this, __parent)).r ; __boolean_tag := {} })
                             ) if $.is_r1 else (
-                                is_u8 := #block(^( a := $#deref(#field(#this, __parent)).sa ; b := $#deref(#field(#this, __parent)).iops.types.u8 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                                is_u8 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sa, $.iops.zero_raw1, b, $.iops.types.u8, $.iops.zero_raw1)) ;
                                 (
-                                    r := #block(^( a := $#deref(#field(#this, __parent)).a.__raw ; b := $#deref(#field(#this, __parent)).b.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_raw1))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                                    r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_raw1, $.iops.zero_raw1, a, $.a.__raw, $.iops.zero_raw1, b, $.b.__raw, $.iops.zero_raw1)) ;
                                     $({ __raw := $#deref(#field(#this, __parent)).r ; __boolean_tag := {} })
                                 ) if $.is_u8 else (
-                                    is_u64 := #block(^( a := $#deref(#field(#this, __parent)).sa ; b := $#deref(#field(#this, __parent)).iops.types.u64 ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_shape))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                                    is_u64 := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_shape, $.iops.zero_raw1, a, $.sa, $.iops.zero_raw1, b, $.iops.types.u64, $.iops.zero_raw1)) ;
                                     (
-                                        r := #block(^( a := $#deref(#field(#this, __parent)).a.__raw ; b := $#deref(#field(#this, __parent)).b.__raw ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).iops.eq_i64))) ), $.iops.zero_raw1, __parent, #this, $.iops.zero_raw1) ;
+                                        r := #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.iops.zero_raw1, __f, $.iops.eq_i64, $.iops.zero_raw1, a, $.a.__raw, $.iops.zero_raw1, b, $.b.__raw, $.iops.zero_raw1)) ;
                                         $({ __raw := $#deref(#field(#this, __parent)).r ; __boolean_tag := {} })
                                     ) if $.is_u64 else #break(type_error_eq)
                                 )
@@ -241,7 +252,7 @@ op_raw := `(
         )
     ) if $.same else #break(type_error_eq)
 ) ;
-op_eq := #evaluate($.wrap_std_op) ; #drop(.op_raw) ;
+op_eq := #evaluate($.wrap_std_op) ; #drop(.op_raw) ; #drop(.op_params) ;
 
 ! --- Direct-Seeded Runtime Op Runner (zero __parent, zero caller-frame temps) --- !
 p_eval_op := `( #break(#evaluate(#proto(#deref(#field(#this, __op))))) ) ;
@@ -249,7 +260,7 @@ p_eval_op := `( #break(#evaluate(#proto(#deref(#field(#this, __op))))) ) ;
 
 ! --- Thin AST Glue for Unary & Binary Operators (direct #block 2+3N seeding) --- !
 build_unop_ast := `(
-    $#block(^(
+    #move(#block(^(
         caps   := $#deref(#field(#this, __parent)).caps ;
         arena  := $#deref(#field(#this, __parent)).arena ;
         u_arg  := $#deref(#field(#this, __parent)).u_arg ;
@@ -265,11 +276,11 @@ build_unop_ast := `(
         v_op   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).u_op ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
         blk_p  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).pr_ex ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_x ; \3 := $#deref(#field(#this, __parent)).u_arg ; \4 := $#deref(#field(#this, __parent)).n_F ; \5 := $#deref(#field(#this, __parent)).w_op ; \6 := $#deref(#field(#this, __parent)).v_op ; \7 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
         #break($#block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := move ; \0 := $#deref(#field(#this, __parent)).blk_p ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false))
-    ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)
+    ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false))
 ) ;
 
 build_binop_ast := `(
-    $#block(^(
+    #move(#block(^(
         caps   := $#deref(#field(#this, __parent)).caps ;
         arena  := $#deref(#field(#this, __parent)).arena ;
         b_lhs  := $#deref(#field(#this, __parent)).b_lhs ;
@@ -287,7 +298,7 @@ build_binop_ast := `(
         v_op   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; val := $#deref(#field(#this, __parent)).b_op ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.value)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
         blk_p  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).pr_ex ; \1 := $#deref(#field(#this, __parent)).n_F ; \2 := $#deref(#field(#this, __parent)).w_a ; \3 := $#deref(#field(#this, __parent)).b_lhs ; \4 := $#deref(#field(#this, __parent)).n_F ; \5 := $#deref(#field(#this, __parent)).w_b ; \6 := $#deref(#field(#this, __parent)).b_rhs ; \7 := $#deref(#field(#this, __parent)).n_F ; \8 := $#deref(#field(#this, __parent)).w_op ; \9 := $#deref(#field(#this, __parent)).v_op ; \10 := $#deref(#field(#this, __parent)).n_F ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
         #break($#block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := move ; \0 := $#deref(#field(#this, __parent)).blk_p ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false))
-    ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)
+    ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false))
 ) ;
 
 ops_env2 := {
@@ -319,8 +330,8 @@ raw_h := `(
     ONE    := $.caps.constants.u64_one ;
     op_sym := #block(^( node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_child_view_sym)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
     u_arg  := #block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-    is_plus := #block(^( a := $#deref(#field(#this, __parent)).op_sym ; b := \+ ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.eq_sym))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-    is_minus := #block(^( a := $#deref(#field(#this, __parent)).op_sym ; b := \- ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.eq_sym))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+    is_plus := #block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.caps.constants.\false, __f, $.env.iops.eq_sym, $.caps.constants.\false, a, $.op_sym, $.caps.constants.\false, b, \+, $.caps.constants.\false) ;
+    is_minus := #block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.caps.constants.\false, __f, $.env.iops.eq_sym, $.caps.constants.\false, a, $.op_sym, $.caps.constants.\false, b, \-, $.caps.constants.\false) ;
     u_op := $.env.pos if $.is_plus else ($.env.neg if $.is_minus else $.env.not) ;
     #evaluate(#proto($.env.build_unop))
 ) ;
@@ -341,7 +352,7 @@ raw_h := `(
     Z   := $.caps.constants.u64_zero ;
     ONE := $.caps.constants.u64_one ;
     cnt := #evaluate($.caps.syntax.cst_child_count) ;
-    acc := #allocate_val($#block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false), $.T) ;
+    acc := #allocate_val(#move(#block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)), $.T) ;
     i   := #allocate_val($.ONE, $.T) ;
     (
         b_lhs := $.acc ;
@@ -349,8 +360,8 @@ raw_h := `(
         b_op  := $.env.mul ;
         .acc  = #evaluate(#proto($.env.build_binop)) ;
         #drop(.b_lhs) ; #drop(.b_rhs) ; #drop(.b_op) ;
-        .i    = $#block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.add_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)
-    ) while $#block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).cnt ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.lt_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+        .i    = #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.caps.constants.\false, __f, $.env.iops.add_i64, $.caps.constants.\false, a, $.i, $.caps.constants.\false, b, $.ONE, $.caps.constants.\false))
+    ) while #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.caps.constants.\false, __f, $.env.iops.lt_i64, $.caps.constants.\false, a, $.i, $.caps.constants.\false, b, $.cnt, $.caps.constants.\false)) ;
     $.acc
 ) ;
 h_mul := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
@@ -376,19 +387,19 @@ raw_h := `(
     Z   := $.caps.constants.u64_zero ;
     ONE := $.caps.constants.u64_one ;
     cnt := #evaluate($.caps.syntax.cst_child_count) ;
-    acc := #allocate_val($#block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false), $.T) ;
+    acc := #allocate_val(#move(#block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)), $.T) ;
     i   := #allocate_val($.ONE, $.T) ;
     (
         op_sym := #block(^( node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).i ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_child_view_sym)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-        j := #block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.add_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+        j := #block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.caps.constants.\false, __f, $.env.iops.add_i64, $.caps.constants.\false, a, $.i, $.caps.constants.\false, b, $.ONE, $.caps.constants.\false) ;
         b_lhs := $.acc ;
         b_rhs := #block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).j ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-        is_plus := #block(^( a := $#deref(#field(#this, __parent)).op_sym ; b := \+ ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.eq_sym))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+        is_plus := #block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.caps.constants.\false, __f, $.env.iops.eq_sym, $.caps.constants.\false, a, $.op_sym, $.caps.constants.\false, b, \+, $.caps.constants.\false) ;
         b_op := $.env.add if $.is_plus else $.env.sub ;
         .acc = #evaluate(#proto($.env.build_binop)) ;
-        .i   = $#block(^( a := $#deref(#field(#this, __parent)).j ; b := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.add_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+        .i   = #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.caps.constants.\false, __f, $.env.iops.add_i64, $.caps.constants.\false, a, $.j, $.caps.constants.\false, b, $.ONE, $.caps.constants.\false)) ;
         #drop(.op_sym) ; #drop(.j) ; #drop(.b_lhs) ; #drop(.b_rhs) ; #drop(.is_plus) ; #drop(.b_op)
-    ) while $#block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).cnt ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.lt_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+    ) while #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.caps.constants.\false, __f, $.env.iops.lt_i64, $.caps.constants.\false, a, $.i, $.caps.constants.\false, b, $.cnt, $.caps.constants.\false)) ;
     $.acc
 ) ;
 h_add := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
@@ -415,19 +426,19 @@ raw_h := `(
     Z   := $.caps.constants.u64_zero ;
     ONE := $.caps.constants.u64_one ;
     cnt := #evaluate($.caps.syntax.cst_child_count) ;
-    acc := #allocate_val($#block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false), $.T) ;
+    acc := #allocate_val(#move(#block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).Z ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)), $.T) ;
     i   := #allocate_val($.ONE, $.T) ;
     (
         op_sym := #block(^( node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).i ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_child_view_sym)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-        j := #block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.add_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+        j := #block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.caps.constants.\false, __f, $.env.iops.add_i64, $.caps.constants.\false, a, $.i, $.caps.constants.\false, b, $.ONE, $.caps.constants.\false) ;
         b_lhs := $.acc ;
         b_rhs := #block(^( arena := $#deref(#field(#this, __parent)).arena ; node := $#deref(#field(#this, __parent)).node ; index := $#deref(#field(#this, __parent)).j ; #break(#evaluate($#deref(#field(#this, __parent)).caps.syntax.cst_eval_child)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
-        is_eq := #block(^( a := $#deref(#field(#this, __parent)).op_sym ; b := \=\= ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.eq_sym))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+        is_eq := #block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.caps.constants.\false, __f, $.env.iops.eq_sym, $.caps.constants.\false, a, $.op_sym, $.caps.constants.\false, b, \=\=, $.caps.constants.\false) ;
         b_op := $.env.eq if $.is_eq else $.env.lt ;
         .acc = #evaluate(#proto($.env.build_binop)) ;
-        .i   = $#block(^( a := $#deref(#field(#this, __parent)).j ; b := $#deref(#field(#this, __parent)).ONE ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.add_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+        .i   = #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.caps.constants.\false, __f, $.env.iops.add_i64, $.caps.constants.\false, a, $.j, $.caps.constants.\false, b, $.ONE, $.caps.constants.\false)) ;
         #drop(.op_sym) ; #drop(.j) ; #drop(.b_lhs) ; #drop(.b_rhs) ; #drop(.is_eq) ; #drop(.b_op)
-    ) while $#block(^( a := $#deref(#field(#this, __parent)).i ; b := $#deref(#field(#this, __parent)).cnt ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).env.iops.lt_i64))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
+    ) while #move(#block(^( #break(#evaluate(#proto(#deref(#field(#this, __f))))) ), $.caps.constants.\false, __f, $.env.iops.lt_i64, $.caps.constants.\false, a, $.i, $.caps.constants.\false, b, $.cnt, $.caps.constants.\false)) ;
     $.acc
 ) ;
 h_cmp := #evaluate($.wrap_h_with) ; #drop(.raw_h) ;
@@ -448,7 +459,7 @@ ref_cmp := #block(^( fe := $#deref(#field(#this, __parent)).fe ; name := CmpExpr
 ! Transparent Boolean IfExpr & WhileExpr (direct Core `#branch`, zero #block)  !
 ! ============================================================================ !
 build_if_bool_ast := `(
-    $#block(^(
+    #move(#block(^(
         caps   := $#deref(#field(#this, __parent)).caps ;
         arena  := $#deref(#field(#this, __parent)).arena ;
         e_cond := $#deref(#field(#this, __parent)).if_cond ;
@@ -486,7 +497,7 @@ build_if_bool_ast := `(
         br     := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := branch ; \0 := $#deref(#field(#this, __parent)).d_raw ; \1 := $#deref(#field(#this, __parent)).pr_t ; \2 := $#deref(#field(#this, __parent)).pr_e ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 
         #break($#block(^( arena := $#deref(#field(#this, __parent)).arena ; \0 := $#deref(#field(#this, __parent)).s_c ; \1 := $#deref(#field(#this, __parent)).br ; #break(#evaluate($#deref(#field(#this, __parent)).caps.ast.seq)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false))
-    ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false)
+    ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false))
 ) ;
 
 #drop(.h_env) ;

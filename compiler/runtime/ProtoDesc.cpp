@@ -57,11 +57,14 @@ std::string ffi_bind_ptr_key(const FfiBindPtrSpec& s) {
 
 } // namespace
 
-uint64_t ProtoDescArena::intern_ast(Ast::ExprPtr expr) {
+uint64_t ProtoDescArena::intern_ast(Ast::ExprPtr expr, uint64_t origin_id) {
     if (!expr) throw std::runtime_error("ProtoDescArena::intern_ast: null AST expression");
     const Ast::Expr* raw = expr.get();
-    if (auto it = ast_intern_.find(raw); it != ast_intern_.end()) return it->second;
-    const uint64_t addr = emplace(AstProtoDesc{std::move(expr)});
+    if (auto it = ast_intern_.find(raw); it != ast_intern_.end()) {
+        return it->second;
+    }
+    const uint64_t stable_id = (origin_id != 0) ? origin_id : Ast::alloc_proto_origin_id();
+    const uint64_t addr = emplace(AstProtoDesc{std::move(expr), stable_id});
     ast_intern_.emplace(raw, addr);
     return addr;
 }
