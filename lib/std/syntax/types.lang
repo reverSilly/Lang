@@ -13,62 +13,50 @@
 ! Construct zero-initialized raw leaf values of width 1, 2, 4, 8 bytes !
 t_raw1 := $.F ;
 t_raw8 := $.Z ;
-t_raw4 := #block(^(
-    from := $#deref(#field(#this, __parent)).W8 ;
-    to   := $#deref(#field(#this, __parent)).W4 ;
-    src  := x ;
-    p    := #evaluate($#deref(#field(#this, __parent)).caps.intrinsics.trunc_int) ;
-    x    := $#deref(#field(#this, __parent)).Z ;
-    #break(#evaluate(#proto($.p)))
-), $.F, __parent, #this, $.F) ;
-t_raw2 := #block(^(
-    from := $#deref(#field(#this, __parent)).W8 ;
-    to   := $#deref(#field(#this, __parent)).W2 ;
-    src  := x ;
-    p    := #evaluate($#deref(#field(#this, __parent)).caps.intrinsics.trunc_int) ;
-    x    := $#deref(#field(#this, __parent)).Z ;
-    #break(#evaluate(#proto($.p)))
-), $.F, __parent, #this, $.F) ;
+t_trunc_4 := #move(#block($.rt_call, $.F, __op, $.caps.intrinsics.trunc_int, $.F, from, $.W8, $.F, to, $.W4, $.F, src, x, $.F)) ;
+t_raw4    := #move(#block($.rt_eval, $.F, __op, $.t_trunc_4, $.F, x, $.Z, $.F)) ;
+t_trunc_2 := #move(#block($.rt_call, $.F, __op, $.caps.intrinsics.trunc_int, $.F, from, $.W8, $.F, to, $.W2, $.F, src, x, $.F)) ;
+t_raw2    := #move(#block($.rt_eval, $.F, __op, $.t_trunc_2, $.F, x, $.Z, $.F)) ;
 
 ! Boolean values & Shape !
-t_bool_false := { __raw := $#deref(#field(#this, __parent)).F ; __boolean_tag := {} } ;
-t_bool_true  := { __raw := $#deref(#field(#this, __parent)).T ; __boolean_tag := {} } ;
+t_bool_false := #move(#block($.rt_struct, $.F, __raw, $.F, $.F, __boolean_tag, #move({}), $.F)) ;
+t_bool_true  := #move(#block($.rt_struct, $.F, __raw, $.T, $.F, __boolean_tag, #move({}), $.F)) ;
 t_Boolean    := #shape($.t_bool_false) ;
 
 ! Signed integer Shapes !
-t_i8  := #shape($({ __raw := $#deref(#field(#this, __parent)).t_raw1 ; __i8_tag  := {} })) ;
-t_i16 := #shape($({ __raw := $#deref(#field(#this, __parent)).t_raw2 ; __i16_tag := {} })) ;
-t_i32 := #shape($({ __raw := $#deref(#field(#this, __parent)).t_raw4 ; __i32_tag := {} })) ;
-t_i64 := #shape($({ __raw := $#deref(#field(#this, __parent)).t_raw8 ; __i64_tag := {} })) ;
+t_i8  := #shape(#move(#block($.rt_struct, $.F, __raw, $.t_raw1, $.F, __i8_tag,  #move({}), $.F))) ;
+t_i16 := #shape(#move(#block($.rt_struct, $.F, __raw, $.t_raw2, $.F, __i16_tag, #move({}), $.F))) ;
+t_i32 := #shape(#move(#block($.rt_struct, $.F, __raw, $.t_raw4, $.F, __i32_tag, #move({}), $.F))) ;
+t_i64 := #shape(#move(#block($.rt_struct, $.F, __raw, $.t_raw8, $.F, __i64_tag, #move({}), $.F))) ;
 
 ! Unsigned integer Shapes !
-t_u8  := #shape($({ __raw := $#deref(#field(#this, __parent)).t_raw1 ; __u8_tag  := {} })) ;
-t_u16 := #shape($({ __raw := $#deref(#field(#this, __parent)).t_raw2 ; __u16_tag := {} })) ;
-t_u32 := #shape($({ __raw := $#deref(#field(#this, __parent)).t_raw4 ; __u32_tag := {} })) ;
-t_u64 := #shape($({ __raw := $#deref(#field(#this, __parent)).t_raw8 ; __u64_tag := {} })) ;
+t_u8  := #shape(#move(#block($.rt_struct, $.F, __raw, $.t_raw1, $.F, __u8_tag,  #move({}), $.F))) ;
+t_u16 := #shape(#move(#block($.rt_struct, $.F, __raw, $.t_raw2, $.F, __u16_tag, #move({}), $.F))) ;
+t_u32 := #shape(#move(#block($.rt_struct, $.F, __raw, $.t_raw4, $.F, __u32_tag, #move({}), $.F))) ;
+t_u64 := #shape(#move(#block($.rt_struct, $.F, __raw, $.t_raw8, $.F, __u64_tag, #move({}), $.F))) ;
 
 ! Floating-point Shapes !
-t_f32 := #shape($({ __raw := $#deref(#field(#this, __parent)).t_raw4 ; __f32_tag := {} })) ;
-t_f64 := #shape($({ __raw := $#deref(#field(#this, __parent)).t_raw8 ; __f64_tag := {} })) ;
+t_f32 := #shape(#move(#block($.rt_struct, $.F, __raw, $.t_raw4, $.F, __f32_tag, #move({}), $.F))) ;
+t_f64 := #shape(#move(#block($.rt_struct, $.F, __raw, $.t_raw8, $.F, __f64_tag, #move({}), $.F))) ;
 
-types := {
-    Boolean    := $#deref(#field(#this, __parent)).t_Boolean ;
-    true_val   := $#deref(#field(#this, __parent)).t_bool_true ;
-    false_val  := $#deref(#field(#this, __parent)).t_bool_false ;
-    i8         := $#deref(#field(#this, __parent)).t_i8 ;
-    i16        := $#deref(#field(#this, __parent)).t_i16 ;
-    i32        := $#deref(#field(#this, __parent)).t_i32 ;
-    i64        := $#deref(#field(#this, __parent)).t_i64 ;
-    u8         := $#deref(#field(#this, __parent)).t_u8 ;
-    u16        := $#deref(#field(#this, __parent)).t_u16 ;
-    u32        := $#deref(#field(#this, __parent)).t_u32 ;
-    u64        := $#deref(#field(#this, __parent)).t_u64 ;
-    f32        := $#deref(#field(#this, __parent)).t_f32 ;
-    f64        := $#deref(#field(#this, __parent)).t_f64 ;
-    raw1_shape := $#deref(#field(#this, __parent)).c_con.raw1_shape ;
-    raw2_shape := $#deref(#field(#this, __parent)).c_con.raw2_shape ;
-    raw4_shape := $#deref(#field(#this, __parent)).c_con.raw4_shape ;
-    raw8_shape := $#deref(#field(#this, __parent)).c_con.raw8_shape
-} ;
+types := #move(#block($.rt_struct, $.F,
+    Boolean,    $.t_Boolean,    $.F,
+    true_val,   $.t_bool_true,  $.F,
+    false_val,  $.t_bool_false, $.F,
+    i8,         $.t_i8,         $.F,
+    i16,        $.t_i16,        $.F,
+    i32,        $.t_i32,        $.F,
+    i64,        $.t_i64,        $.F,
+    u8,         $.t_u8,         $.F,
+    u16,        $.t_u16,        $.F,
+    u32,        $.t_u32,        $.F,
+    u64,        $.t_u64,        $.F,
+    f32,        $.t_f32,        $.F,
+    f64,        $.t_f64,        $.F,
+    raw1_shape, $.c_con.raw1_shape, $.F,
+    raw2_shape, $.c_con.raw2_shape, $.F,
+    raw4_shape, $.c_con.raw4_shape, $.F,
+    raw8_shape, $.c_con.raw8_shape, $.F
+)) ;
 
 $.types

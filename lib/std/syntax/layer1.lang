@@ -9,6 +9,42 @@
 !   6. lib/std/syntax/raii.lang      — POD Gate & block/break RAII cleanup     !
 ! ============================================================================ !
 
+! Shared Layer 1 direct-seeded helpers (zero __parent, zero runtime overhead)  !
+p_eval_op    := `( #break(#evaluate(#proto($#this.__op))) ) ;
+p_call_proto := `( #break(#evaluate($#this.__op)) ) ;
+p_struct     := `( #this ) ;
+rt_eval      := #proto($.p_eval_op) ;
+rt_call      := #proto($.p_call_proto) ;
+rt_struct    := #proto($.p_struct) ;
+
+wrap_env_op := ^(
+    #move(#block(^(
+        n_f   := #move(#block($.rt_call, $.F, __op, $.c_ast.value,      $.F, arena, $.arena, $.F, val, $.F, $.F)) ;
+        w_e   := #move(#block($.rt_call, $.F, __op, $.c_ast.word,       $.F, arena, $.arena, $.F, sym, $.env_sym, $.F)) ;
+        n_e   := #move(#block($.rt_call, $.F, __op, $.c_ast.value,      $.F, arena, $.arena, $.F, val, $.env_val, $.F)) ;
+        al_e  := #move(#block($.rt_call, $.F, __op, $.c_ast.builtin,    $.F, arena, $.arena, $.F, kind, allocate_val, $.F, 0, $.n_e, $.F, 1, $.n_f, $.F)) ;
+        s1    := #move(#block($.rt_call, $.F, __op, $.c_ast.builtin,    $.F, arena, $.arena, $.F, kind, bind, $.F, 0, $.w_e, $.F, 1, $.al_e, $.F)) ;
+        n_r   := #move(#block($.rt_call, $.F, __op, $.c_ast.value,      $.F, arena, $.arena, $.F, val, $.op_raw, $.F)) ;
+        pr_r  := #move(#block($.rt_call, $.F, __op, $.c_ast.builtin,    $.F, arena, $.arena, $.F, kind, proto, $.F, 0, $.n_r, $.F)) ;
+        s2    := #move(#block($.rt_call, $.F, __op, $.c_ast.builtin,    $.F, arena, $.arena, $.F, kind, evaluate, $.F, 0, $.pr_r, $.F)) ;
+        ast   := #move(#block($.rt_call, $.F, __op, $.c_ast.seq,        $.F, arena, $.arena, $.F, 0, $.s1, $.F, 1, $.s2, $.F)) ;
+        p_out := #move(#block($.rt_call, $.F, __op, $.c_ast.proto_desc, $.F, ast, $.ast, $.F)) ;
+        #break(#move(#block($.rt_call, $.F, __op, $.opt_fn, $.F, proto, $.p_out, $.F, open_root, $.op_open, $.F, with_parent, $.op_with_parent, $.F, params, $.op_params, $.F)))
+    ), $.F,
+        rt_call, $.rt_call, $.F,
+        c_ast, $.c_ast, $.F,
+        arena, $.arena, $.F,
+        opt_fn, $.caps.opt.optimize_proto, $.F,
+        F, $.F, $.F,
+        env_sym, $.env_sym, $.F,
+        env_val, $.env_val, $.F,
+        op_raw, $.op_raw, $.F,
+        op_open, $.op_open, $.F,
+        op_with_parent, $.op_with_parent, $.F,
+        op_params, $.op_params, $.F
+    ))
+) ;
+
 ! 1. Load lib/std/syntax/types.lang -> binds `types` in root #this !
 path := "lib/std/syntax/types.lang" ;
 src := #evaluate($.c_io.read_file) ; #drop(.path) ;
