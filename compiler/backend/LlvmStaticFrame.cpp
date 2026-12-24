@@ -370,9 +370,17 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
     // 0. Resolve static/direct monomorphic target before lowering arg 0 so pure `#proto(desc)`
     //    doesn't emit a dead `@lang_rt_proto_from_desc_addr` or unused `@lang_proto_N` wrapper.
     bool child_is_static = false;
+    bool has_direct_proto = false;
     Ast::ExprPtr static_body;
-    llvm::Function* direct_fn = nullptr;
+    int32_t resolved_pid = 0;
+    auto can_resolve_direct = [&](int32_t pid) {
+        const Ast::AstValue* av = lookup_proto_val(pid);
+        if (!av) return false;
+        if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data)) return ap->ast != nullptr;
+        return std::holds_alternative<Ast::IntrinsicVal>(av->data);
+    };
     if (auto pid = analysis_.monomorphic_block_proto(expr)) {
+        resolved_pid = *pid;
         if (const Ast::AstValue* av = lookup_proto_val(*pid)) {
             if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av->data); ap && ap->ast) {
                 if (analysis_.is_static_frame(expr) && cp_ && cp_->frame(expr)) {
@@ -382,14 +390,17 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
             }
         }
         if (!child_is_static) {
-            direct_fn = resolve_direct_proto_fn(*pid);
+            has_direct_proto = can_resolve_direct(*pid);
         }
+    } else if (auto pid = try_syntactic_proto_id(b.args[0].get())) {
+        resolved_pid = *pid;
+        has_direct_proto = can_resolve_direct(*pid);
     }
 
     // 1. Evaluate all #block arguments strictly left-to-right in parent context.
     ScratchScope args_sc(*this);
     std::optional<LoweredVal> proto_lv;
-    if (child_is_static || direct_fn) {
+    if (child_is_static || has_direct_proto) {
         if (!emit_proto_expr_side_effects(b.args[0])) return std::nullopt;
     } else {
         proto_lv = lower_expr(b.args[0]);
@@ -417,7 +428,33 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
             throw std::runtime_error("LlvmBackend: missing SymbolicSlot for #block in static frame");
         }
         dst_ptr = emit_sf_offset_ptr(fn_ctx_.cur_sf_ptr, parent_ss->offset, "sf.blk.dst");
-    } else {
+    }
+
+    // 2b. Fast path: pure scalar intrinsic (direct or 1-line p_eval_op trampoline) bypasses
+    //     frame push/pop, seed packing, lang_rt_this, lang_bc_field, and lang_rt_deref.
+    if (resolved_pid > 0 && (fn_ctx_.cur_sf_id <= 0 || (parent_ss && parent_ss->target_shape))) {
+        if (auto intr_res = try_emit_direct_intrinsic_block(b, resolved_pid, seed_args)) {
+            if (fn_ctx_.cur_sf_id > 0) {
+                const int32_t dst_sh = intern_cp_shape(parent_ss->target_shape);
+                emit_store_lowered_to_ptr(dst_ptr, dst_sh, *intr_res);
+                args_sc.reset_now();
+                return StaticPlace{
+                    fn_ctx_.cur_sf_id, parent_ss->offset, dst_sh,
+                    parent_ss->mutability, /*is_frame=*/false, /*is_subfield=*/false, fn_ctx_.cur_sf_ptr, nullptr,
+                };
+            }
+            llvm::Value* dyn_is_mut = emit_read_i8(*mut_lv);
+            llvm::Value* placed = materialize_dyn(*intr_res);
+            // Copy off the scratch stack onto the current frame before args_sc resets.
+            llvm::Value* slot_ptr = builder_.CreateCall(
+                rt_fn("lang_rt_alloc_val", lang_val_ty_, {ptr_ty_, lang_val_ty_, i8_ty_}),
+                {rt_ctx_arg(), placed, dyn_is_mut});
+            args_sc.reset_now();
+            return DynVal{slot_ptr};
+        }
+    }
+
+    if (fn_ctx_.cur_sf_id <= 0) {
         dst_ptr = builder_.CreateCall(
             rt_fn("lang_rt_frame_stack_mark", ptr_ty_, {ptr_ty_}),
             {rt_ctx_arg()});
@@ -429,6 +466,7 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
     if (child_is_static) {
         placed_val = emit_static_block_placed(b, expr, static_body, seed_args, dst_ptr, &args_sc);
     } else {
+        llvm::Function* direct_fn = has_direct_proto ? resolve_direct_proto_fn(resolved_pid) : nullptr;
         llvm::Value* target = direct_fn ? static_cast<llvm::Value*>(direct_fn) : materialize_dyn(*proto_lv);
         PackedBlockSeeds packed = emit_pack_block_seeds(seed_args);
         ++fn_ctx_.scratch_ops_counter;

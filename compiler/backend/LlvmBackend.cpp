@@ -746,6 +746,19 @@ bool HybridLowerer::emit_proto_expr_side_effects(const Ast::ExprPtr& proto_expr)
     return true;
 }
 
+std::optional<int32_t> HybridLowerer::try_syntactic_proto_id(const Ast::Expr* proto_expr) const {
+    if (!analysis_.index || !proto_expr) return std::nullopt;
+    const auto* b = std::get_if<Ast::BuiltinExpr>(&proto_expr->node);
+    if (!b || b->kind != Ast::BuiltinKind::Proto || b->args.size() != 1) return std::nullopt;
+    const auto* v = std::get_if<Ast::ValueExpr>(&b->args[0]->node);
+    if (!v) return std::nullopt;
+    if (!std::holds_alternative<Ast::AstProtoVal>(v->value.data) &&
+        !std::holds_alternative<Ast::IntrinsicVal>(v->value.data)) {
+        return std::nullopt;
+    }
+    return analysis_.index->value_id(v->value);
+}
+
 std::optional<LoweredVal> HybridLowerer::emit_eval_proto_expr(
     const Ast::ExprPtr& proto_expr, const Ast::Expr* call_expr, int branch_idx) {
     if (fn_ctx_.cur_sf_id > 0) {
@@ -757,7 +770,13 @@ std::optional<LoweredVal> HybridLowerer::emit_eval_proto_expr(
             return emit_monomorphic_proto_in_static_frame(*pid, call_expr);
         }
     }
-    if (llvm::Function* direct_fn = try_monomorphic_target(call_expr, branch_idx)) {
+    llvm::Function* direct_fn = try_monomorphic_target(call_expr, branch_idx);
+    if (!direct_fn && branch_idx == 0) {
+        if (auto pid = try_syntactic_proto_id(proto_expr.get())) {
+            direct_fn = resolve_direct_proto_fn(*pid);
+        }
+    }
+    if (direct_fn) {
         if (!emit_proto_expr_side_effects(proto_expr)) return std::nullopt;
         return emit_direct_proto_and_check_break(direct_fn);
     }

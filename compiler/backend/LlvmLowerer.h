@@ -241,8 +241,14 @@ private:
     void finalize_const_table_and_emit_init();
 
     // Native LLVM intrinsic lowering (LlvmIntrinsics.cpp)
+    static bool is_pure_scalar_intrinsic(const Ast::IntrinsicVal& iv) noexcept;
     LoweredVal emit_intrinsic_body(const Ast::IntrinsicVal& iv);
+    std::optional<LoweredVal> try_emit_direct_intrinsic_block(
+        const Ast::BuiltinExpr& b,
+        int32_t proto_pid,
+        llvm::ArrayRef<LoweredVal> seed_args);
     llvm::Function* get_or_emit_intrinsic_fn(const Ast::IntrinsicVal& iv);
+    std::optional<int32_t> try_syntactic_proto_id(const Ast::Expr* proto_expr) const;
 
     // Unified static-frame proto lowering, StaticPlace & sret (LlvmStaticFrame.cpp)
     const Opt::AbstractValue* cp_expr_summary(const Ast::Expr* expr) const;

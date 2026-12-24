@@ -858,8 +858,12 @@ static void test_shared_intrinsic_body_across_static_frame_layouts() {
         Ast::BuiltinKind::Evaluate,
         std::vector<Ast::ExprPtr>{wrap_proto(Ast::make_expr<Ast::ValueExpr>(
             Ast::AstValue(Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::EqBytes, 8, "a", "b"}})))});
-    auto shared_body = Ast::make_expr<Ast::BuiltinExpr>(
-        Ast::BuiltinKind::Break, std::vector<Ast::ExprPtr>{eq_eval});
+    // Keep a leading statement so the body is not a pure 1-line intrinsic trampoline
+    // and still exercises per-frame intrinsic_frame lookup inside emit_static_block_placed.
+    auto shared_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_raw8(0),
+        Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::Break, std::vector<Ast::ExprPtr>{eq_eval}),
+    });
     auto shared_proto = make_proto(shared_body);
 
     auto blk_ab = Ast::make_expr<Ast::BuiltinExpr>(
@@ -900,6 +904,128 @@ static void test_shared_intrinsic_body_across_static_frame_layouts() {
     assert(ir.find("@lang_rt_this") == std::string::npos);
 }
 
+static void test_direct_intrinsic_block_and_syntactic_fallback_ir() {
+    if (!Backend::llvm_backend_available()) return;
+    using K = Ast::BuiltinKind;
+
+    auto add_iv = Ast::AstValue(Ast::IntrinsicVal{Ast::AstIntBinOp{Ast::IntBinKind::Add, 8, "a", "b"}});
+    auto make_add_seed_args = [&](Ast::ExprPtr target, Ast::ExprPtr a_expr, Ast::ExprPtr b_expr, bool with_f) {
+        std::vector<Ast::ExprPtr> args;
+        args.push_back(std::move(target));
+        args.push_back(make_raw1(0));
+        if (with_f) {
+            args.push_back(Ast::make_symbol_expr("__f"));
+            args.push_back(Ast::make_expr<Ast::ValueExpr>(add_iv));
+            args.push_back(make_raw1(0));
+        }
+        args.push_back(Ast::make_symbol_expr("a"));
+        args.push_back(std::move(a_expr));
+        args.push_back(make_raw1(0));
+        args.push_back(Ast::make_symbol_expr("b"));
+        args.push_back(std::move(b_expr));
+        args.push_back(make_raw1(0));
+        return args;
+    };
+
+    Backend::LlvmEmitOptions ir_opts;
+    ir_opts.kind = Backend::LlvmEmitKind::Ir;
+    ir_opts.opt_level = 0;
+
+    auto count_calls = [](const std::string& ir, const std::string& callee) {
+        size_t count = 0;
+        size_t pos = 0;
+        std::string needle = callee + "(";
+        while ((pos = ir.find(needle, pos)) != std::string::npos) {
+            size_t line_start = ir.rfind('\n', pos);
+            std::string_view prefix(
+                ir.data() + (line_start == std::string::npos ? 0 : line_start + 1),
+                pos - (line_start == std::string::npos ? 0 : line_start + 1));
+            if (prefix.find("call ") != std::string_view::npos) {
+                ++count;
+            }
+            pos += needle.size();
+        }
+        return count;
+    };
+
+    auto assert_direct_zero_frame = [&](const Ast::ExprPtr& root, bool expect_dyn_guard) {
+        Backend::LlvmEmitResult res = emit_llvm_analyzed(root, ir_opts);
+        std::string ir(reinterpret_cast<const char*>(res.bytes.data()), res.bytes.size());
+        assert(count_calls(ir, "@lang_bc_add_i64") == 1);
+        assert(count_calls(ir, "@lang_rt_block") == 0);
+        assert(count_calls(ir, "@lang_rt_block_fn") == 0);
+        assert(count_calls(ir, "@lang_rt_push_static_frame") == 0);
+        assert(count_calls(ir, "@lang_rt_register_live_slot") == 0);
+        if (expect_dyn_guard) {
+            // Only the caller's dyn_a argument expression should call @lang_bc_field;
+            // the lowered intrinsic itself must not fetch seed fields via @lang_bc_field.
+            assert(count_calls(ir, "@lang_bc_field") == 1);
+            assert(ir.find("intr.sh.ok") != std::string::npos);
+            assert(count_calls(ir, "@lang_rt_trap") >= 1);
+            assert(count_calls(ir, "@lang_rt_alloc_val") == 1);
+        } else {
+            assert(count_calls(ir, "@lang_bc_field") == 0);
+            assert(count_calls(ir, "@lang_rt_this") == 0);
+            assert(count_calls(ir, "@lang_rt_deref") == 0);
+        }
+    };
+
+    // 1. Direct #proto(IntrinsicVal)
+    assert_direct_zero_frame(
+        Ast::make_expr<Ast::BuiltinExpr>(K::Block, make_add_seed_args(
+            wrap_proto(Ast::make_expr<Ast::ValueExpr>(add_iv)), make_raw8(3), make_raw8(4), false)),
+        false);
+
+    // 2. Folded #break(#evaluate(#proto(IntrinsicVal)))
+    auto folded_tramp = make_proto(Ast::make_expr<Ast::BuiltinExpr>(
+        K::Break, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::Evaluate, std::vector<Ast::ExprPtr>{
+                wrap_proto(Ast::make_expr<Ast::ValueExpr>(add_iv))})}));
+    assert_direct_zero_frame(
+        Ast::make_expr<Ast::BuiltinExpr>(K::Block, make_add_seed_args(
+            folded_tramp, make_raw8(5), make_raw8(6), false)),
+        false);
+
+    // 3. Un-folded #break(#evaluate(#proto(#deref(#field(#this, __f))))) with DynVal seed
+    auto unfolded_tramp = make_proto(Ast::make_expr<Ast::BuiltinExpr>(
+        K::Break, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::Evaluate, std::vector<Ast::ExprPtr>{
+                wrap_proto(make_deref_field("__f"))})}));
+    auto dyn_a = Ast::make_expr<Ast::BuiltinExpr>(
+        K::Deref, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::Field, std::vector<Ast::ExprPtr>{
+                Ast::make_expr<Ast::BuiltinExpr>(K::Caller, std::vector<Ast::ExprPtr>{}),
+                Ast::make_symbol_expr("a")})});
+    assert_direct_zero_frame(
+        Ast::make_expr<Ast::BuiltinExpr>(K::Block, make_add_seed_args(
+            unfolded_tramp, dyn_a, make_raw8(7), true)),
+        true);
+
+    // 4. Syntactic fallback inside a proto stored on #this (outside proto_runs_in)
+    auto inner_proto = make_proto(Ast::make_expr<Ast::BuiltinExpr>(
+        K::Bind, std::vector<Ast::ExprPtr>{
+            Ast::make_symbol_expr("x"),
+            Ast::make_expr<Ast::BuiltinExpr>(K::AllocateVal, std::vector<Ast::ExprPtr>{make_raw8(1), make_raw1(0)})}));
+    auto escaped_proto_body = Ast::make_expr<Ast::BuiltinExpr>(
+        K::Block, std::vector<Ast::ExprPtr>{inner_proto, make_raw1(0)});
+    auto root_fallback = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::BuiltinExpr>(K::Bind, std::vector<Ast::ExprPtr>{
+            Ast::make_symbol_expr("p"),
+            Ast::make_expr<Ast::BuiltinExpr>(K::AllocateVal, std::vector<Ast::ExprPtr>{
+                make_proto(escaped_proto_body), make_raw1(1)})}),
+        // Evaluate through unknown dynamic #caller field so escaped_proto_body is outside proto_runs_in
+        Ast::make_expr<Ast::BuiltinExpr>(K::Evaluate, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{
+                Ast::make_expr<Ast::BuiltinExpr>(K::Field, std::vector<Ast::ExprPtr>{
+                    Ast::make_expr<Ast::BuiltinExpr>(K::Caller, std::vector<Ast::ExprPtr>{}),
+                    Ast::make_symbol_expr("p")})})}),
+    });
+    Backend::LlvmEmitResult fb_res = emit_llvm_analyzed(root_fallback, ir_opts);
+    std::string fb_ir(reinterpret_cast<const char*>(fb_res.bytes.data()), fb_res.bytes.size());
+    assert(fb_ir.find("@lang_rt_block(") == std::string::npos);
+    assert(fb_ir.find("@lang_rt_block_fn(") != std::string::npos);
+}
+
 int main() {
     test_unified_frame_stack_and_orthogonality();
     test_monomorphic_direct_calls_ir();
@@ -911,6 +1037,7 @@ int main() {
     test_cpp_api();
     test_explicit_analysis_contract();
     test_shared_intrinsic_body_across_static_frame_layouts();
+    test_direct_intrinsic_block_and_syntactic_fallback_ir();
     test_capabilities_llvm_emit();
     if (!Backend::llvm_backend_available()) {
         std::cout << "All LLVM backend tests passed (LLVM disabled build)." << std::endl;
