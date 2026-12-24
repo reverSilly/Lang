@@ -22,10 +22,11 @@ struct ExtractedFacts {
     std::vector<std::pair<int32_t, int32_t>> proto_root;
     std::vector<std::pair<int32_t, int32_t>> expr_builtin;
     std::vector<std::tuple<int32_t, int32_t, int32_t>> expr_arg;
-    std::vector<std::tuple<int32_t, int32_t, int32_t>> expr_seq_item;
-    std::vector<std::pair<int32_t, int32_t>> expr_seq_len;
-    std::vector<std::pair<int32_t, int32_t>> expr_arg_count;
-    std::vector<int32_t> expr_is_value;
+    std::vector<std::tuple<int32_t, int32_t, int32_t>> proto_call_site;
+    std::vector<int32_t> expr_always_ft;
+    std::vector<std::pair<int32_t, int32_t>> expr_cf_1;
+    std::vector<std::pair<int32_t, int32_t>> expr_cf_len;
+    std::vector<std::tuple<int32_t, int32_t, int32_t>> expr_cf_child;
 
     std::vector<int32_t> is_ast_proto;
     std::vector<int32_t> is_non_ast_proto;
@@ -40,6 +41,7 @@ struct ExtractedFacts {
     std::vector<std::pair<int32_t, int32_t>> cp_branch_unknown;
     std::vector<std::pair<int32_t, int32_t>> cp_branch_dead;
     std::vector<int32_t> cp_frame_layout_ok;
+    std::vector<int32_t> cp_frame_has_closed_shape;
     std::vector<std::pair<int32_t, int32_t>> cp_expr_ptr_frame;
     std::vector<std::pair<int32_t, int32_t>> cp_expr_ptr_slot;
     std::vector<int32_t> cp_expr_ptr_unknown;

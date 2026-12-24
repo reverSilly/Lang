@@ -242,10 +242,11 @@ void dump_facts(const fs::path& dir,
     write_facts_2(dir, "proto_root", facts.proto_root);
     write_facts_2(dir, "expr_builtin", facts.expr_builtin);
     write_facts_3(dir, "expr_arg", facts.expr_arg);
-    write_facts_3(dir, "expr_seq_item", facts.expr_seq_item);
-    write_facts_2(dir, "expr_seq_len", facts.expr_seq_len);
-    write_facts_2(dir, "expr_arg_count", facts.expr_arg_count);
-    write_facts_1(dir, "expr_is_value", facts.expr_is_value);
+    write_facts_3(dir, "proto_call_site", facts.proto_call_site);
+    write_facts_1(dir, "expr_always_ft", facts.expr_always_ft);
+    write_facts_2(dir, "expr_cf_1", facts.expr_cf_1);
+    write_facts_2(dir, "expr_cf_len", facts.expr_cf_len);
+    write_facts_3(dir, "expr_cf_child", facts.expr_cf_child);
     write_facts_1(dir, "is_ast_proto", facts.is_ast_proto);
     write_facts_1(dir, "is_non_ast_proto", facts.is_non_ast_proto);
     write_facts_1(dir, "proto_may_escape_this", facts.proto_may_escape_this);
@@ -257,6 +258,7 @@ void dump_facts(const fs::path& dir,
     write_facts_2(dir, "cp_branch_unknown", facts.cp_branch_unknown);
     write_facts_2(dir, "cp_branch_dead", facts.cp_branch_dead);
     write_facts_1(dir, "cp_frame_layout_ok", facts.cp_frame_layout_ok);
+    write_facts_1(dir, "cp_frame_has_closed_shape", facts.cp_frame_has_closed_shape);
     write_facts_2(dir, "cp_expr_ptr_frame", facts.cp_expr_ptr_frame);
     write_facts_2(dir, "cp_expr_ptr_slot", facts.cp_expr_ptr_slot);
     write_facts_1(dir, "cp_expr_ptr_unknown", facts.cp_expr_ptr_unknown);

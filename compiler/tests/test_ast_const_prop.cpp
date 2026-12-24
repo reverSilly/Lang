@@ -1172,6 +1172,35 @@ void test_repeated_identical_block_summary_stays_static() {
     assert(!fs->seed_shapes.empty());
 }
 
+void test_summary_preserves_symbolic_slot_across_alloc_id() {
+    // Same shared #block evaluated across two #branch arms at the exact same physical
+    // (frame_id, offset, field_path, target_shape, mutability) but different alloc_id
+    // (arm 0 first allocates & drops a temporary slot, bumping next_alloc_id).
+    // Read-only ExprInfo::value must keep SymbolicSlot (alloc_id != 0) instead of pointer_shape.
+    auto shared_blk = B(BuiltinKind::Block, {
+        P(make_break(make_raw8(7))),
+        make_raw1(0),
+    });
+    auto prog = RunBlk({
+        B(BuiltinKind::Branch, {
+            DynCond(),
+            P(S({
+                make_bind("t", make_raw1(0)),
+                B(BuiltinKind::Drop, {make_this_field("t")}),
+                shared_blk,
+            })),
+            P(shared_blk),
+        }),
+        make_break(make_raw8(0)),
+    });
+    auto an = Opt::analyze_ast(prog);
+    const auto* ei = an.info(shared_blk.get());
+    assert(ei && ei->frame && ei->frame->is_static_layout);
+    const auto* ss = std::get_if<Opt::SymbolicSlot>(&ei->value.data);
+    assert(ss != nullptr);
+    assert(ss->alloc_id != 0);
+}
+
 } // namespace
 
 int main() {
@@ -1192,6 +1221,7 @@ int main() {
     test_rfc012_slice1_drop_isolation_and_escape();
     test_rfc012_slice3_closed_root_top_params();
     test_repeated_identical_block_summary_stays_static();
+    test_summary_preserves_symbolic_slot_across_alloc_id();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;
 }

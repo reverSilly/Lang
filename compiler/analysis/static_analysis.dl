@@ -42,14 +42,16 @@
 .input expr_builtin
 .decl expr_arg(e: number, idx: number, arg_e: number)
 .input expr_arg
-.decl expr_seq_item(seq_e: number, idx: number, item_e: number)
-.input expr_seq_item
-.decl expr_seq_len(seq_e: number, len: number)
-.input expr_seq_len
-.decl expr_arg_count(e: number, cnt: number)
-.input expr_arg_count
-.decl expr_is_value(e: number)
-.input expr_is_value
+.decl proto_call_site(p: number, e: number, kind: number)
+.input proto_call_site
+.decl expr_always_ft(e: number)
+.input expr_always_ft
+.decl expr_cf_1(e: number, c0: number)
+.input expr_cf_1
+.decl expr_cf_len(e: number, len: number)
+.input expr_cf_len
+.decl expr_cf_child(e: number, idx: number, child_e: number)
+.input expr_cf_child
 
 .decl is_ast_proto(p: number)
 .input is_ast_proto
@@ -75,6 +77,8 @@
 .input cp_branch_dead
 .decl cp_frame_layout_ok(f: number)
 .input cp_frame_layout_ok
+.decl cp_frame_has_closed_shape(f: number)
+.input cp_frame_has_closed_shape
 .decl cp_expr_ptr_frame(e: number, target_f: number)
 .input cp_expr_ptr_frame
 .decl cp_expr_ptr_slot(e: number, target_f: number)
@@ -90,7 +94,6 @@
 .decl frame_parent(child_f: number, parent_f: number)
 .decl frame_ancestor(f: number, anc: number)
 .decl is_block_frame(f: number)
-.decl active_expr(f: number, e: number)
 .decl active_builtin(f: number, e: number, k: number)
 
 .decl eval_target(ev_e: number, p: number)
@@ -99,72 +102,60 @@
 
 proto_runs_in(0, 0).
 
-active_expr(f, e) :- in_proto(e, p), proto_runs_in(p, f).
-active_builtin(f, e, k) :- active_expr(f, e), expr_builtin(e, k).
-
+// Call-graph closure joins only proto_call_site (K_BLOCK/K_EVALUATE/K_BRANCH), keeping
+// full active_builtin derivation out of the recursive SCC.
 is_block_frame(b),
 frame_parent(b, caller_f) :-
-    active_builtin(caller_f, b, K_BLOCK).
+    proto_runs_in(p, caller_f), proto_call_site(p, b, K_BLOCK).
+
+block_target(b, callee_p),
+proto_runs_in(callee_p, b) :-
+    proto_runs_in(p, _), proto_call_site(p, b, K_BLOCK), cp_block_target(b, callee_p).
+
+eval_target(ev, callee_p),
+proto_runs_in(callee_p, f) :-
+    proto_runs_in(p, f), proto_call_site(p, ev, K_EVALUATE), cp_eval_target(ev, callee_p).
+
+branch_target(br, idx, callee_p),
+proto_runs_in(callee_p, f) :-
+    proto_runs_in(p, f), proto_call_site(p, br, K_BRANCH), (idx = 1 ; idx = 2),
+    !cp_branch_dead(br, idx), cp_branch_target(br, idx, callee_p).
 
 frame_ancestor(f, p) :- frame_parent(f, p).
 frame_ancestor(f, anc) :- frame_parent(f, p), frame_ancestor(p, anc).
 
-block_target(b, callee_p),
-proto_runs_in(callee_p, b) :-
-    active_builtin(_, b, K_BLOCK), cp_block_target(b, callee_p).
+active_builtin(f, e, k) :- proto_runs_in(p, f), in_proto(e, p), expr_builtin(e, k).
 
-eval_target(ev, callee_p),
-proto_runs_in(callee_p, f) :-
-    active_builtin(f, ev, K_EVALUATE), cp_eval_target(ev, callee_p).
-
-branch_target(br, idx, callee_p),
-proto_runs_in(callee_p, f) :-
-    active_builtin(f, br, K_BRANCH), (idx = 1 ; idx = 2),
-    !cp_branch_dead(br, idx), cp_branch_target(br, idx, callee_p).
-
-// Control-flow fallthrough least fixpoint (!expr_may_fallthrough == always_breaks greatest fixpoint)
+// Control-flow fallthrough least fixpoint over compacted can-break children only
+// (!proto_may_fallthrough == always_breaks greatest fixpoint).
 .decl expr_may_fallthrough(f: number, e: number)
-.decl seq_falls_through_after(f: number, seq_e: number, idx: number)
-.decl builtin_args_fallthrough_after(f: number, e: number, idx: number)
+.decl cf_after(f: number, e: number, idx: number)
+.decl ev_arg0_ft(f: number, ev: number)
+.decl br_arg0_ft(f: number, br: number)
 .decl proto_may_fallthrough(p: number, f: number)
 
-expr_may_fallthrough(f, e) :- active_expr(f, e), expr_is_value(e).
-expr_may_fallthrough(f, seq) :- active_expr(f, seq), expr_seq_len(seq, 0).
+expr_may_fallthrough(f, e) :- expr_cf_1(e, c0), expr_may_fallthrough(f, c0).
+cf_after(f, e, 0) :- expr_cf_child(e, 0, c0), expr_may_fallthrough(f, c0).
+cf_after(f, e, idx) :- cf_after(f, e, idx - 1), expr_cf_child(e, idx, ci), expr_may_fallthrough(f, ci).
+expr_may_fallthrough(f, e) :- expr_cf_len(e, n), cf_after(f, e, n - 1).
 
-seq_falls_through_after(f, seq, 0) :-
-    active_expr(f, seq), expr_seq_item(seq, 0, item), expr_may_fallthrough(f, item).
-seq_falls_through_after(f, seq, idx) :-
-    seq_falls_through_after(f, seq, idx - 1),
-    expr_seq_item(seq, idx, item), expr_may_fallthrough(f, item).
-expr_may_fallthrough(f, seq) :-
-    expr_seq_len(seq, n), n > 0, seq_falls_through_after(f, seq, n - 1).
+ev_arg0_ft(f, ev) :- active_builtin(f, ev, K_EVALUATE), expr_arg(ev, 0, a0), expr_always_ft(a0).
+ev_arg0_ft(f, ev) :- active_builtin(f, ev, K_EVALUATE), expr_arg(ev, 0, a0), expr_may_fallthrough(f, a0).
+expr_may_fallthrough(f, ev) :- ev_arg0_ft(f, ev), cp_eval_unknown(ev).
+expr_may_fallthrough(f, ev) :- ev_arg0_ft(f, ev), eval_target(ev, callee_p), proto_may_fallthrough(callee_p, f).
 
-builtin_args_fallthrough_after(f, e, 0) :-
-    active_builtin(f, e, k), k != K_BREAK, expr_arg(e, 0, a0), expr_may_fallthrough(f, a0).
-builtin_args_fallthrough_after(f, e, idx) :-
-    builtin_args_fallthrough_after(f, e, idx - 1),
-    expr_arg(e, idx, ai), expr_may_fallthrough(f, ai).
-
-expr_may_fallthrough(f, e) :-
-    active_builtin(f, e, k), k != K_BREAK, k != K_EVALUATE, k != K_BRANCH, expr_arg_count(e, 0).
-expr_may_fallthrough(f, e) :-
-    active_builtin(f, e, k), k != K_BREAK, k != K_EVALUATE, k != K_BRANCH,
-    expr_arg_count(e, n), n > 0, builtin_args_fallthrough_after(f, e, n - 1).
-
-expr_may_fallthrough(f, ev) :-
-    active_builtin(f, ev, K_EVALUATE), builtin_args_fallthrough_after(f, ev, 0), cp_eval_unknown(ev).
-expr_may_fallthrough(f, ev) :-
-    active_builtin(f, ev, K_EVALUATE), builtin_args_fallthrough_after(f, ev, 0),
-    eval_target(ev, callee_p), proto_may_fallthrough(callee_p, f).
-
+br_arg0_ft(f, br) :- active_builtin(f, br, K_BRANCH), expr_arg(br, 0, a0), expr_always_ft(a0).
+br_arg0_ft(f, br) :- active_builtin(f, br, K_BRANCH), expr_arg(br, 0, a0), expr_may_fallthrough(f, a0).
 expr_may_fallthrough(f, br) :-
-    active_builtin(f, br, K_BRANCH), builtin_args_fallthrough_after(f, br, 0),
-    (idx = 1 ; idx = 2), !cp_branch_dead(br, idx), cp_branch_unknown(br, idx).
+    br_arg0_ft(f, br), (idx = 1 ; idx = 2), !cp_branch_dead(br, idx), cp_branch_unknown(br, idx).
 expr_may_fallthrough(f, br) :-
-    active_builtin(f, br, K_BRANCH), builtin_args_fallthrough_after(f, br, 0),
-    branch_target(br, idx, callee_p), expr_arg(br, idx, arm_e),
+    br_arg0_ft(f, br), branch_target(br, idx, callee_p), expr_arg(br, idx, arm_e),
+    expr_always_ft(arm_e), proto_may_fallthrough(callee_p, f).
+expr_may_fallthrough(f, br) :-
+    br_arg0_ft(f, br), branch_target(br, idx, callee_p), expr_arg(br, idx, arm_e),
     expr_may_fallthrough(f, arm_e), proto_may_fallthrough(callee_p, f).
 
+proto_may_fallthrough(p, f) :- proto_runs_in(p, f), is_ast_proto(p), proto_root(p, r), expr_always_ft(r).
 proto_may_fallthrough(p, f) :- proto_runs_in(p, f), is_ast_proto(p), proto_root(p, r), expr_may_fallthrough(f, r).
 proto_may_fallthrough(p, f) :- proto_runs_in(p, f), is_non_ast_proto(p).
 
@@ -217,6 +208,7 @@ frame_has_non_mono_call(f) :-
 
 .decl frame_disqualified(f: number)
 frame_disqualified(f) :- is_block_frame(f), !cp_frame_layout_ok(f).
+frame_disqualified(f) :- is_block_frame(f), !frame_always_breaks(f), !cp_frame_has_closed_shape(f).
 frame_disqualified(f) :- active_builtin(f, t, K_THIS), cp_expr_ptr_unknown(t).
 frame_disqualified(f) :- active_builtin(f, t, K_THIS), cp_expr_ptr_frame(t, tf), tf != f.
 frame_disqualified(f) :- (active_builtin(f, a, K_BLOCK) ; active_builtin(f, a, K_ALLOCATE) ; active_builtin(f, a, K_ALLOCATE_VAL)), !cp_expr_ptr_slot(a, f).

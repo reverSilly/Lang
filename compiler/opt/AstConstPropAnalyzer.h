@@ -116,6 +116,7 @@ private:
     uint32_t next_block_frame_id_ = 1;
     uint32_t dynamic_branch_depth_ = 0;
     bool has_unknown_call_ = false;
+    bool in_escaped_pass_ = false;
 
     uint32_t frame_id_for_block(const Ast::Expr* block_expr, const FrameStack& fs) {
         auto it = frame_summaries.find(block_expr);
@@ -179,8 +180,24 @@ private:
 
     void record_expr(const Ast::Expr* e, const AbstractValue& val, bool pure) {
         auto& r = records[e];
-        if (!r.visited) { r.visited = true; r.summary = val; r.pure = pure; }
-        else { r.summary = join_values(rt.shapes, opts, r.summary, val, 0, nullptr); r.pure = r.pure && pure; }
+        if (!r.visited) { r.visited = true; r.summary = val; r.pure = pure; return; }
+        r.pure = r.pure && pure;
+        // r.summary is read-only (never fed back into FrameStack/resolve_slot/EscapeSink).
+        // Preserve SymbolicSlot when only alloc_id differs so fixpoint/branch re-visits at the
+        // same physical slot do not poison StaticAnalysis/LlvmStaticFrame into pointer_shape.
+        if (const auto* pa = std::get_if<SymbolicSlot>(&r.summary.data)) {
+            if (const auto* pb = std::get_if<SymbolicSlot>(&val.data);
+                pb && pa->frame_id == pb->frame_id && pa->offset == pb->offset &&
+                pa->field_path == pb->field_path && pa->target_shape == pb->target_shape &&
+                pa->mutability == pb->mutability) {
+                r.summary = AbstractValue::sym_slot({
+                    pa->frame_id, pa->offset, std::min(pa->alloc_id, pb->alloc_id),
+                    pa->field_path, pa->target_shape, pa->mutability,
+                });
+                return;
+            }
+        }
+        r.summary = join_values(rt.shapes, opts, r.summary, val, 0, nullptr);
     }
 
     void mark_unknown_slot_op(const Ast::Expr* e, FrameStack& fs,

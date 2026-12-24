@@ -48,7 +48,7 @@ public:
         for (int32_t pid : idx.ast_proto_ids()) {
             const Ast::Expr* proot = idx.proto_root(pid);
             if (!proot) continue;
-            out_.proto_root.emplace_back(pid, visit_expr(proot, pid));
+            out_.proto_root.emplace_back(pid, visit_expr(proot, pid).first);
         }
 
         emit_constprop_facts(idx, cp);
@@ -84,6 +84,7 @@ private:
             if (!eid) continue;
             cp_fid_to_eid.emplace(ei.frame->frame_id, *eid);
             if (ei.frame->is_static_layout) out_.cp_frame_layout_ok.push_back(*eid);
+            if (ei.frame->closed_shape) out_.cp_frame_has_closed_shape.push_back(*eid);
         }
 
         const auto* ptr_sl = cp.rt
@@ -153,48 +154,95 @@ private:
         }
     }
 
-    int32_t visit_expr(const Ast::Expr* expr, int32_t owner_proto) {
-        if (!expr) return -1;
+    std::pair<int32_t, bool> visit_expr(const Ast::Expr* expr, int32_t owner_proto) {
+        if (!expr) return {-1, false};
         const int32_t eid = out_.index->expr_id(expr).value_or(-1);
-        if (eid <= 0) return -1;
+        if (eid <= 0) return {-1, false};
 
         const uint64_t own_key = pack_u64(eid, owner_proto);
-        if (!seen_in_proto_.insert(own_key).second) return eid;
+        if (!seen_in_proto_.insert(own_key).second) {
+            auto it = can_break_.find(eid);
+            return {eid, it != can_break_.end() && it->second};
+        }
         out_.in_proto.emplace_back(eid, owner_proto);
+
+        if (const auto* b = std::get_if<Ast::BuiltinExpr>(&expr->node)) {
+            if (b->kind == Ast::BuiltinKind::Block ||
+                b->kind == Ast::BuiltinKind::Evaluate ||
+                b->kind == Ast::BuiltinKind::Branch) {
+                out_.proto_call_site.emplace_back(owner_proto, eid, static_cast<int32_t>(b->kind));
+            }
+        }
 
         if (!emitted_exprs_.insert(eid).second) {
             std::visit(Utility::Overloaded{
                 [](const Ast::ValueExpr&) {},
-                [&](const Ast::BuiltinExpr& b) { for (const auto& a : b.args) visit_expr(a.get(), owner_proto); },
-                [&](const Ast::SequenceExpr& s) { for (const auto& x : s.items) visit_expr(x.get(), owner_proto); },
+                [&](const Ast::BuiltinExpr& b) { for (const auto& a : b.args) (void)visit_expr(a.get(), owner_proto); },
+                [&](const Ast::SequenceExpr& s) { for (const auto& x : s.items) (void)visit_expr(x.get(), owner_proto); },
             }, expr->node);
-            return eid;
+            auto it = can_break_.find(eid);
+            return {eid, it != can_break_.end() && it->second};
         }
 
+        bool cb = false;
         std::visit(Utility::Overloaded{
-            [&](const Ast::ValueExpr&) { out_.expr_is_value.push_back(eid); },
+            [&](const Ast::ValueExpr&) {
+                out_.expr_always_ft.push_back(eid);
+            },
             [&](const Ast::BuiltinExpr& b) {
+                using K = Ast::BuiltinKind;
                 out_.expr_builtin.emplace_back(eid, static_cast<int32_t>(b.kind));
-                out_.expr_arg_count.emplace_back(eid, static_cast<int32_t>(b.args.size()));
-                if (b.kind == Ast::BuiltinKind::Block) ++out_.total_block_sites;
-                if (b.kind == Ast::BuiltinKind::Evaluate) ++out_.total_eval_sites;
+                if (b.kind == K::Block) ++out_.total_block_sites;
+                if (b.kind == K::Evaluate) ++out_.total_eval_sites;
+                std::vector<int32_t> cf_kids;
                 for (size_t i = 0; i < b.args.size(); ++i) {
-                    out_.expr_arg.emplace_back(eid, static_cast<int32_t>(i), visit_expr(b.args[i].get(), owner_proto));
+                    auto [cid, c_cb] = visit_expr(b.args[i].get(), owner_proto);
+                    out_.expr_arg.emplace_back(eid, static_cast<int32_t>(i), cid);
+                    if (c_cb) cf_kids.push_back(cid);
+                }
+                if (b.kind == K::Break || b.kind == K::Evaluate || b.kind == K::Branch) {
+                    cb = true;
+                } else if (cf_kids.empty()) {
+                    out_.expr_always_ft.push_back(eid);
+                } else if (cf_kids.size() == 1) {
+                    cb = true;
+                    out_.expr_cf_1.emplace_back(eid, cf_kids[0]);
+                } else {
+                    cb = true;
+                    out_.expr_cf_len.emplace_back(eid, static_cast<int32_t>(cf_kids.size()));
+                    for (size_t i = 0; i < cf_kids.size(); ++i) {
+                        out_.expr_cf_child.emplace_back(eid, static_cast<int32_t>(i), cf_kids[i]);
+                    }
                 }
             },
             [&](const Ast::SequenceExpr& s) {
-                out_.expr_seq_len.emplace_back(eid, static_cast<int32_t>(s.items.size()));
-                for (size_t i = 0; i < s.items.size(); ++i) {
-                    out_.expr_seq_item.emplace_back(eid, static_cast<int32_t>(i), visit_expr(s.items[i].get(), owner_proto));
+                std::vector<int32_t> cf_kids;
+                for (const auto& item : s.items) {
+                    auto [cid, c_cb] = visit_expr(item.get(), owner_proto);
+                    if (c_cb) cf_kids.push_back(cid);
+                }
+                if (cf_kids.empty()) {
+                    out_.expr_always_ft.push_back(eid);
+                } else if (cf_kids.size() == 1) {
+                    cb = true;
+                    out_.expr_cf_1.emplace_back(eid, cf_kids[0]);
+                } else {
+                    cb = true;
+                    out_.expr_cf_len.emplace_back(eid, static_cast<int32_t>(cf_kids.size()));
+                    for (size_t i = 0; i < cf_kids.size(); ++i) {
+                        out_.expr_cf_child.emplace_back(eid, static_cast<int32_t>(i), cf_kids[i]);
+                    }
                 }
             },
         }, expr->node);
-        return eid;
+        can_break_.emplace(eid, cb);
+        return {eid, cb};
     }
 
     ExtractedFacts out_;
     std::unordered_set<uint64_t> seen_in_proto_;
     std::unordered_set<int32_t> emitted_exprs_;
+    std::unordered_map<int32_t, bool> can_break_;
 };
 
 template <typename Map>
@@ -319,10 +367,11 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root, const Opt::ConstPropAnalysi
     insert_rel("proto_root", facts.proto_root);
     insert_rel("expr_builtin", facts.expr_builtin);
     insert_rel("expr_arg", facts.expr_arg);
-    insert_rel("expr_seq_item", facts.expr_seq_item);
-    insert_rel("expr_seq_len", facts.expr_seq_len);
-    insert_rel("expr_arg_count", facts.expr_arg_count);
-    insert_rel("expr_is_value", facts.expr_is_value);
+    insert_rel("proto_call_site", facts.proto_call_site);
+    insert_rel("expr_always_ft", facts.expr_always_ft);
+    insert_rel("expr_cf_1", facts.expr_cf_1);
+    insert_rel("expr_cf_len", facts.expr_cf_len);
+    insert_rel("expr_cf_child", facts.expr_cf_child);
     insert_rel("is_ast_proto", facts.is_ast_proto);
     insert_rel("is_non_ast_proto", facts.is_non_ast_proto);
     insert_rel("proto_may_escape_this", facts.proto_may_escape_this);
@@ -334,6 +383,7 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root, const Opt::ConstPropAnalysi
     insert_rel("cp_branch_unknown", facts.cp_branch_unknown);
     insert_rel("cp_branch_dead", facts.cp_branch_dead);
     insert_rel("cp_frame_layout_ok", facts.cp_frame_layout_ok);
+    insert_rel("cp_frame_has_closed_shape", facts.cp_frame_has_closed_shape);
     insert_rel("cp_expr_ptr_frame", facts.cp_expr_ptr_frame);
     insert_rel("cp_expr_ptr_slot", facts.cp_expr_ptr_slot);
     insert_rel("cp_expr_ptr_unknown", facts.cp_expr_ptr_unknown);

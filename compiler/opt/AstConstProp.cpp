@@ -103,6 +103,7 @@ void Analyzer::run(const Ast::ExprPtr& root) {
         // Only re-analyze escaped protos if reachable execution from root hit an unknown call;
         // dead/unvisited protos are skipped in analyze_only mode to avoid tainting reachable summaries.
         if (has_unknown_call_) {
+            in_escaped_pass_ = true;
             for (const Ast::Expr* body : protos) {
                 if (!escaped_protos_.contains(body)) continue;
                 FrameStack fs;
@@ -114,6 +115,7 @@ void Analyzer::run(const Ast::ExprPtr& root) {
                 fs.frames.push_back(std::move(env));
                 eval_expr(body, fs, 1);
             }
+            in_escaped_pass_ = false;
         }
     }
 
@@ -421,6 +423,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
             records[block_expr].block_fold_dec = BlockFoldDec::KeepOriginal;
             escape.mark_frame_escaped(done.frame_id);
             escape.mark_frame_escaped(fs.cur().frame_id);
+            fsum.is_static_layout = false;
             fsum.frame_escaped = true;
             record_frame_summary(block_expr, std::move(fsum));
             fs.mark_external_effect();
@@ -629,7 +632,8 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
 
         AbstractValue ret_in = AbstractValue::bottom();
         bool converged = false;
-        for (int iter = 0; iter < kMaxFixpointIters; ++iter) {
+        const bool skip_fp_iters = in_escaped_pass_ || !iter_in.cur().is_closed_world();
+        if (!skip_fp_iters) for (int iter = 0; iter < kMaxFixpointIters; ++iter) {
             FrameStack next_in = iter_in;
             if (act.back_acc) {
                 join_loop_stacks(rt.shapes, opts, next_in, *act.back_acc, iter >= 1, &escape);
