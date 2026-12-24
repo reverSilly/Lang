@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstring>
 #include <optional>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -66,7 +67,7 @@ public:
     std::unordered_map<DiagKey, size_t, DiagKeyHash> diag_index_;
     std::unordered_map<const Ast::Expr*, ExprRecord> records;
     std::unordered_map<const Ast::Expr*, FrameSummary> frame_summaries;
-    std::unordered_map<const Ast::Expr*, const Runtime::ShapeLayout*> intrinsic_frame_shapes;
+    std::unordered_map<IntrinsicSiteKey, const Runtime::ShapeLayout*, IntrinsicSiteKeyHash> intrinsic_frame_shapes;
     EscapeSink escape;
 
     Analyzer(Runtime::RuntimeContext& r, Utility::VirtualStack& p, const ConstPropOptions& o,
@@ -123,7 +124,7 @@ private:
     }
 
     void record_frame_summary(const Ast::Expr* block_expr, FrameSummary s) {
-        auto [it, ins] = frame_summaries.emplace(block_expr, std::move(s));
+        auto [it, ins] = frame_summaries.try_emplace(block_expr, std::move(s));
         if (ins) return;
         FrameSummary& c = it->second;
         c.frame_escaped = c.frame_escaped || s.frame_escaped;
@@ -195,9 +196,9 @@ private:
                               size_t depth, bool require_cur_frame, bool require_direct);
     EvalRes eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth);
     EvalRes eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, FrameStack& fs, size_t depth);
-    EvalRes eval_branch(const Ast::Expr* expr, const std::vector<EvalRes>& args,
+    EvalRes eval_branch(const Ast::Expr* expr, std::span<const EvalRes> args,
                         bool args_pure, FrameStack& fs, size_t depth);
-    EvalRes eval_block(const Ast::Expr* block_expr, const std::vector<EvalRes>& args, FrameStack& fs, size_t depth);
+    EvalRes eval_block(const Ast::Expr* block_expr, std::span<const EvalRes> args, FrameStack& fs, size_t depth);
     const Ast::Expr* resolve_ast_proto_expr(const AbstractValue& pval) const noexcept;
     void widen_frame_slots_for_recursion(FrameEnv& dst, const FrameEnv* rec_frame);
     void clobber_current_frame(FrameEnv& f);

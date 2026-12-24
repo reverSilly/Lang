@@ -104,10 +104,26 @@ struct AbstractSlot {
 struct FrameEnv : AbstractFrameShape {
     uint32_t frame_id = 0;
     uint32_t next_alloc_id = 1;
-    std::unordered_map<uint64_t, AbstractSlot> slot_vals;
+    // Parallel to dyn.entries: slot_vals[i] stores the abstract slot for dyn.entries[i].
+    std::vector<AbstractSlot> slot_vals;
     FlowState flow = FlowState::Normal;
     AbstractValue break_acc = AbstractValue::bottom();
     mutable std::shared_ptr<const AbstractFrameShape> cached_shape_;
+
+    AbstractSlot* find_slot_val(uint64_t offset) noexcept {
+        auto it = dyn.offset_to_idx.find(offset);
+        return it == dyn.offset_to_idx.end() ? nullptr : &slot_vals[it->second];
+    }
+    const AbstractSlot* find_slot_val(uint64_t offset) const noexcept {
+        auto it = dyn.offset_to_idx.find(offset);
+        return it == dyn.offset_to_idx.end() ? nullptr : &slot_vals[it->second];
+    }
+    AbstractSlot& slot_for(const Runtime::FieldEntry& fe) noexcept {
+        return slot_vals[static_cast<size_t>(&fe - dyn.entries.data())];
+    }
+    const AbstractSlot& slot_for(const Runtime::FieldEntry& fe) const noexcept {
+        return slot_vals[static_cast<size_t>(&fe - dyn.entries.data())];
+    }
 
     bool is_closed_world() const noexcept { return is_complete(); }
     void invalidate_shape_cache() noexcept { cached_shape_.reset(); }
@@ -154,6 +170,54 @@ struct FrameStack {
     }
     void clobber_all_frames(EscapeSink* sink = nullptr) {
         for (auto& f : frames) { f.has_external_effect = true; f.clobber_all(sink); }
+    }
+    void clobber_escaped_frames(const Runtime::ShapeArena& shapes, EscapeSink* sink = nullptr) {
+        if (!sink || frames.empty()) {
+            clobber_all_frames(sink);
+            return;
+        }
+        sink->mark_frame_escaped(frames.back().frame_id);
+        std::vector<bool> full_clobbered(frames.size(), false);
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            const size_t before_esc = sink->escaped.size();
+            for (size_t idx = frames.size(); idx-- > 0;) {
+                FrameEnv& f = frames[idx];
+                if (sink->is_frame_escaped(f.frame_id)) {
+                    if (!full_clobbered[idx]) {
+                        full_clobbered[idx] = true;
+                        f.has_external_effect = true;
+                        f.clobber_all(sink);
+                        changed = true;
+                    }
+                    continue;
+                }
+                bool any_slot_esc = false;
+                for (const auto& slot : f.slot_vals) {
+                    if (sink->is_slot_escaped(make_slot_key(f.frame_id, slot.alloc_id))) {
+                        any_slot_esc = true;
+                        break;
+                    }
+                }
+                if (any_slot_esc) {
+                    f.has_external_effect = true;
+                    f.has_untracked_layout = true;
+                    f.has_untracked_binds = true;
+                    f.invalidate_shape_cache();
+                    for (auto& slot : f.slot_vals) {
+                        if (sink->is_slot_escaped(make_slot_key(f.frame_id, slot.alloc_id))) {
+                            sink->mark_value_escaped(slot.value);
+                            const Runtime::ShapeLayout* sl = slot.value.shape_layout(shapes);
+                            slot.value = !sl ? AbstractValue::top()
+                                             : (sl->size == 0 ? AbstractValue::constant(Runtime::Value{addr_of(sl), nullptr})
+                                                              : AbstractValue::shaped(sl));
+                        }
+                    }
+                }
+            }
+            if (sink->escaped.size() != before_esc) changed = true;
+        }
     }
     void weaken_all_mut(const Runtime::ShapeArena& shapes, EscapeSink* sink = nullptr) {
         for (auto& f : frames) f.weaken_mut_slots(shapes, sink);

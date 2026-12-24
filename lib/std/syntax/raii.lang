@@ -224,7 +224,7 @@ raii_raw := `(
         ))
     ))
 ) ;
-raii_open := $.F ; raii_with_parent := $.F ; raii_params := { coro := {} ; rhs := {} } ;
+raii_open := $.F ; raii_with_parent := $.T ; raii_params := { coro := {} ; rhs := {} } ;
 p_raii_resume := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ; #drop(.raii_open) ; #drop(.raii_with_parent) ; #drop(.raii_params) ;
 
 ! 4. Block-close anonymous temp cleanup (hot-path: pure Core #bind/#field) !
@@ -261,7 +261,7 @@ raii_raw := `(
         ))
     ))
 ) ;
-raii_open := $.F ; raii_with_parent := $.F ; raii_params := { rv := {} } ;
+raii_open := $.F ; raii_with_parent := $.T ; raii_params := { rv := {} } ;
 p_raii_break_prep := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ; #drop(.raii_open) ; #drop(.raii_with_parent) ; #drop(.raii_params) ;
 
 ! 5b. RAII-aware function call body (hot-path: pure Core #bind/#field) !
@@ -293,7 +293,7 @@ raii_raw := `(
     #drop(#this.__fn) ;
     #break(#move(#block(#proto($#this.__ap_cfg.p_brk), $#this.__F, rv, #evaluate(#proto($#this.__code)), $#this.__F, __parent, #this, $#this.__F)))
 ) ;
-raii_open := $.F ; raii_with_parent := $.F ; raii_params := { __fn_in := {} ; __arg_in := {} ; __ap_cfg := {} } ;
+raii_open := $.F ; raii_with_parent := $.T ; raii_params := { __fn_in := {} ; __arg_in := {} ; __ap_cfg := {} } ;
 p_raii_apply_body := #evaluate($.wrap_raii_p) ; #drop(.raii_raw) ; #drop(.raii_open) ; #drop(.raii_with_parent) ; #drop(.raii_params) ;
 
 ! ============================================================================ !

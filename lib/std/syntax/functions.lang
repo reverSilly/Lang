@@ -15,11 +15,14 @@ lk_iops := {
 } ;
 
 wrap_lk_op := ^(
-    $#block(^(
+    #move(#block(^(
         p_iops := $#deref(#field(#this, __parent)).lk_iops ;
         arena  := $#deref(#field(#this, __parent)).arena ;
         p_raw  := $#deref(#field(#this, __parent)).op_raw ;
-        val := $#deref(#field(#this, __parent)).F ; n_f := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
+        opt_fn := $#deref(#field(#this, __parent)).caps.opt.optimize_proto ;
+        f_val  := $#deref(#field(#this, __parent)).F ;
+        t_val  := $#deref(#field(#this, __parent)).T ;
+        val := $.f_val ; n_f := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
         sym := iops ; w_i := #evaluate($#deref(#field(#this, __parent)).c_ast.word) ; #drop(.sym) ;
         val := $.p_iops ; n_i := #evaluate($#deref(#field(#this, __parent)).c_ast.value) ; #drop(.val) ;
         kind := allocate_val ; \0 := $.n_i ; \1 := $.n_f ; t_ai := #evaluate($#deref(#field(#this, __parent)).c_ast.builtin) ; #drop(.kind) ; #drop(.\0) ; #drop(.\1) ;
@@ -28,8 +31,16 @@ wrap_lk_op := ^(
         kind := proto ; \0 := $.n_r ; n_rp := #evaluate($#deref(#field(#this, __parent)).c_ast.builtin) ; #drop(.kind) ; #drop(.\0) ;
         kind := evaluate ; \0 := $.n_rp ; s3 := #evaluate($#deref(#field(#this, __parent)).c_ast.builtin) ; #drop(.kind) ; #drop(.\0) ; #drop(.n_rp) ;
         \0 := $.s2 ; \1 := $.s3 ; ast := #evaluate($#deref(#field(#this, __parent)).c_ast.seq) ; #drop(.\0) ; #drop(.\1) ;
-        #break(#evaluate($#deref(#field(#this, __parent)).c_ast.proto_desc))
-    ), $.F, __parent, #this, $.F)
+        p_out := #evaluate($#deref(#field(#this, __parent)).c_ast.proto_desc) ;
+        p_set := { sym := {} ; __op := {} } ;
+        #break(#move(#block(^(
+            proto := $#deref(#field(#this, __parent)).p_out ;
+            open_root := $#deref(#field(#this, __parent)).f_val ;
+            with_parent := $#deref(#field(#this, __parent)).t_val ;
+            params := $#deref(#field(#this, __parent)).p_set ;
+            #break(#evaluate($#deref(#field(#this, __parent)).opt_fn))
+        ), $.f_val, __parent, #this, $.f_val)))
+    ), $.F, __parent, #this, $.F))
 ) ;
 
 op_raw := `(

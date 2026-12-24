@@ -1074,6 +1074,104 @@ void test_rfc010_slice4_contract_and_this_cache() {
     assert(eval_snap(make_deref(blk_cache)).u64() == 20);
 }
 
+void test_rfc012_slice1_drop_isolation_and_escape() {
+    // 1. `#drop(#field(#this, sym(par)))` after an untracked `#bind` preserves
+    //    unrelated named slots in the same frame and in the parent frame.
+    auto read_parent_keep = make_deref_field("pkeep");
+    auto read_child_keep = make_deref_field("ckeep");
+    auto drop_local_prog = RunBlk({
+        make_bind("pkeep", make_raw8(111), false),
+        B(BuiltinKind::Block, {P(S({
+            make_bind("ckeep", make_raw8(222), false),
+            B(BuiltinKind::Bind, {
+                make_deref(B(BuiltinKind::In, {})),
+                B(BuiltinKind::AllocateVal, {make_raw8(333), make_raw1(0)}),
+            }),
+            B(BuiltinKind::Drop, {B(BuiltinKind::Field, {B(BuiltinKind::This, {}), make_symbol_expr("par")})}),
+            make_break(read_child_keep),
+        })), make_raw1(0)}),
+        make_break(read_parent_keep),
+    });
+    auto an_local = Opt::analyze_ast(drop_local_prog);
+    assert(an_local.exprs.at(read_child_keep.get()).value.is_const());
+    assert(an_local.exprs.at(read_parent_keep.get()).value.is_const());
+
+    // 2. Unknown `#drop` inside a child block that escaped `__parent` must clobber the parent frame
+    //    via EscapeSink::deps propagation.
+    auto read_parent_esc = make_deref_field("pkeep");
+    auto drop_esc_prog = RunBlk({
+        make_bind("pkeep", make_raw8(111), false),
+        B(BuiltinKind::Block, {P(S({
+            B(BuiltinKind::Drop, {make_deref(B(BuiltinKind::In, {}))}),
+            make_break(make_raw8(0)),
+        })), make_raw1(0), make_symbol_expr("__parent"), B(BuiltinKind::This, {}), make_raw1(0)}),
+        make_break(read_parent_esc),
+    });
+    auto an_esc = Opt::analyze_ast(drop_esc_prog);
+    assert(!an_esc.exprs.at(read_parent_esc.get()).value.is_const());
+
+    // 3. Unknown `#drop` inside a child block with NO escaped parent reference preserves parent slots.
+    auto read_parent_iso = make_deref_field("pkeep");
+    auto drop_iso_prog = RunBlk({
+        make_bind("pkeep", make_raw8(111), false),
+        B(BuiltinKind::Block, {P(S({
+            B(BuiltinKind::Drop, {make_deref(B(BuiltinKind::In, {}))}),
+            make_break(make_raw8(0)),
+        })), make_raw1(0)}),
+        make_break(read_parent_iso),
+    });
+    auto an_iso = Opt::analyze_ast(drop_iso_prog);
+    assert(an_iso.exprs.at(read_parent_iso.get()).value.is_const());
+}
+
+void test_rfc012_slice3_closed_root_top_params() {
+    // With open_root = false and a Top parameter seed `x`, an unused local immutable
+    // binding `unused_local` must be dead-slot eliminated, while `x` stays live/escaped.
+    auto blk = S({
+        make_bind("unused_local", make_raw8(999), false),
+        make_break(make_deref_field("x")),
+    });
+    Opt::ConstPropOptions opts;
+    opts.open_root = false;
+    opts.root_seeds.push_back(Opt::RootSeed{"x", std::nullopt, true});
+    auto res = Opt::const_propagation(blk, opts);
+    assert(res.stats.eliminated_dead_binds >= 1);
+    assert(res.stats.eliminated_dead_slots >= 1);
+
+    // If `#this` escapes (e.g. returned from root), local binding must NOT be eliminated.
+    auto blk_esc = S({
+        make_bind("keep_local", make_raw8(999), false),
+        B(BuiltinKind::This, {}),
+    });
+    auto res_esc = Opt::const_propagation(blk_esc, opts);
+    assert(res_esc.stats.eliminated_dead_binds == 0);
+}
+
+void test_repeated_identical_block_summary_stays_static() {
+    // Calling the same shared #block node twice with identical layout/seeds/break shape
+    // must keep is_static_layout == true && frame_escaped == false (guards against
+    // unordered_map::emplace moving from `s` on key collision in record_frame_summary).
+    auto shared_blk = B(BuiltinKind::Block, {
+        P(make_break(make_deref_field("x"))),
+        make_raw1(0),
+        make_symbol_expr("x"),
+        make_raw8(42),
+        make_raw1(0),
+    });
+    auto prog = RunBlk({
+        shared_blk,
+        shared_blk,
+        make_break(make_raw8(0)),
+    });
+    auto an = Opt::analyze_ast(prog);
+    const auto& fs = an.exprs.at(shared_blk.get()).frame;
+    assert(fs.has_value());
+    assert(fs->is_static_layout);
+    assert(!fs->frame_escaped);
+    assert(!fs->seed_offsets.empty());
+    assert(!fs->seed_shapes.empty());
+}
+
 } // namespace
 
 int main() {
@@ -1091,6 +1189,9 @@ int main() {
     test_rfc010_slice2_semantics_and_diagnostics();
     test_rfc010_slice3_seed_lifecycle_transaction();
     test_rfc010_slice4_contract_and_this_cache();
+    test_rfc012_slice1_drop_isolation_and_escape();
+    test_rfc012_slice3_closed_root_top_params();
+    test_repeated_identical_block_summary_stays_static();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;
 }

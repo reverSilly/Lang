@@ -210,51 +210,53 @@ FrameEnv join_frame_env(ShapeArena& shapes, const ConstPropOptions& opts,
     out.break_acc = is_top_frame ? top_merged_brk
                                  : join_values(shapes, opts, tf.break_acc, ef.break_acc, 0, sink);
 
-    for (const FieldEntry& tfe : tf.dyn.entries) {
+    for (size_t ti = 0; ti < tf.dyn.entries.size(); ++ti) {
+        const FieldEntry& tfe = tf.dyn.entries[ti];
         const uint64_t off = tfe.offset();
         const FieldEntry* efe = ef.dyn.find_direct_slot(off);
-        auto ts = tf.slot_vals.find(off), es = ef.slot_vals.find(off);
-        if (efe && ts != tf.slot_vals.end() && es != ef.slot_vals.end() &&
+        const AbstractSlot& ts = tf.slot_vals[ti];
+        const AbstractSlot* es = efe ? &ef.slot_for(*efe) : nullptr;
+        if (efe && es &&
             tfe.sym == efe->sym && tfe.state == efe->state &&
             tfe.sub_shape_addr() == efe->sub_shape_addr() && tfe.mutability() == efe->mutability()) {
-            if (ts->second.alloc_id != es->second.alloc_id && sink) {
-                sink->mark_slot_escaped(make_slot_key(out.frame_id, ts->second.alloc_id));
-                sink->mark_slot_escaped(make_slot_key(out.frame_id, es->second.alloc_id));
+            if (ts.alloc_id != es->alloc_id && sink) {
+                sink->mark_slot_escaped(make_slot_key(out.frame_id, ts.alloc_id));
+                sink->mark_slot_escaped(make_slot_key(out.frame_id, es->alloc_id));
             }
-            out.slot_vals[off] = {std::min(ts->second.alloc_id, es->second.alloc_id),
-                                  join_values(shapes, opts, ts->second.value, es->second.value, 0, sink)};
+            if (AbstractSlot* os = out.find_slot_val(off)) {
+                *os = {std::min(ts.alloc_id, es->alloc_id),
+                       join_values(shapes, opts, ts.value, es->value, 0, sink)};
+            }
         } else {
             out.has_untracked_layout = true;
             if (tfe.sym != 0 || (efe && efe->sym != 0)) out.has_untracked_binds = true;
             if (sink) {
-                if (ts != tf.slot_vals.end()) {
-                    sink->mark_slot_escaped(make_slot_key(out.frame_id, ts->second.alloc_id));
-                    sink->mark_value_escaped(ts->second.value);
-                }
-                if (es != ef.slot_vals.end()) {
-                    sink->mark_slot_escaped(make_slot_key(out.frame_id, es->second.alloc_id));
-                    sink->mark_value_escaped(es->second.value);
+                sink->mark_slot_escaped(make_slot_key(out.frame_id, ts.alloc_id));
+                sink->mark_value_escaped(ts.value);
+                if (es) {
+                    sink->mark_slot_escaped(make_slot_key(out.frame_id, es->alloc_id));
+                    sink->mark_value_escaped(es->value);
                 }
             }
             out.drop_slot(off, tfe.sub_shape_addr());
-            if (ts != tf.slot_vals.end() && ts->second.alloc_id >= pre_alloc_id)
-                bad_new_slots.insert((uint64_t(out.frame_id) << 32) | ts->second.alloc_id);
-            if (es != ef.slot_vals.end() && es->second.alloc_id >= pre_alloc_id)
-                bad_new_slots.insert((uint64_t(out.frame_id) << 32) | es->second.alloc_id);
+            if (ts.alloc_id >= pre_alloc_id)
+                bad_new_slots.insert((uint64_t(out.frame_id) << 32) | ts.alloc_id);
+            if (es && es->alloc_id >= pre_alloc_id)
+                bad_new_slots.insert((uint64_t(out.frame_id) << 32) | es->alloc_id);
         }
     }
-    for (const FieldEntry& efe : ef.dyn.entries) {
+    for (size_t ei = 0; ei < ef.dyn.entries.size(); ++ei) {
+        const FieldEntry& efe = ef.dyn.entries[ei];
         if (tf.dyn.find_direct_slot(efe.offset())) continue;
         out.has_untracked_layout = true;
         if (efe.sym != 0) out.has_untracked_binds = true;
-        if (auto es = ef.slot_vals.find(efe.offset()); es != ef.slot_vals.end()) {
-            if (sink) {
-                sink->mark_slot_escaped(make_slot_key(out.frame_id, es->second.alloc_id));
-                sink->mark_value_escaped(es->second.value);
-            }
-            if (es->second.alloc_id >= pre_alloc_id)
-                bad_new_slots.insert((uint64_t(out.frame_id) << 32) | es->second.alloc_id);
+        const AbstractSlot& es = ef.slot_vals[ei];
+        if (sink) {
+            sink->mark_slot_escaped(make_slot_key(out.frame_id, es.alloc_id));
+            sink->mark_value_escaped(es.value);
         }
+        if (es.alloc_id >= pre_alloc_id)
+            bad_new_slots.insert((uint64_t(out.frame_id) << 32) | es.alloc_id);
     }
     return out;
 }
@@ -494,7 +496,9 @@ uint64_t FrameEnv::alloc_slot(uint64_t shape_addr, SlotState state, bool is_mut,
     const uint64_t off = align_up(dyn.open_shape.size, al);
     dyn.append_slot(off, shape_addr, al, off + ((s && s->size) ? s->size : 1), state, is_mut);
     out_alloc_id = next_alloc_id++;
-    slot_vals.insert_or_assign(off, AbstractSlot{out_alloc_id, std::move(val)});
+    AbstractSlot& slot = slot_vals.emplace_back();
+    slot.alloc_id = out_alloc_id;
+    slot.value = std::move(val);
     invalidate_shape_cache();
     return off;
 }
@@ -508,13 +512,23 @@ void FrameEnv::alloc_unknown_placeholder() {
 }
 
 bool FrameEnv::drop_slot(uint64_t offset, uint64_t expected_shape_addr) {
+    auto idx_it = dyn.offset_to_idx.find(offset);
+    if (idx_it == dyn.offset_to_idx.end()) return false;
+    const size_t idx = idx_it->second;
+    const size_t last_slot = dyn.has_active_child ? (dyn.entries.size() - 2) : (dyn.entries.size() - 1);
     const uint64_t saved_size = dyn.open_shape.size;
     if (!dyn.drop_direct(offset, expected_shape_addr)) return false;
     if (has_untracked_layout && dyn.open_shape.size < saved_size) {
         dyn.open_shape.size = saved_size;
         dyn.invalidate_open_shape_cache();
     }
-    slot_vals.erase(offset);
+    if (idx != last_slot) {
+        slot_vals[idx] = std::move(slot_vals[last_slot]);
+    }
+    if (dyn.has_active_child) {
+        slot_vals[last_slot] = std::move(slot_vals.back());
+    }
+    slot_vals.pop_back();
     invalidate_shape_cache();
     return true;
 }
@@ -523,7 +537,7 @@ void FrameEnv::clobber_all(EscapeSink* sink) {
     has_untracked_layout = has_untracked_binds = true;
     if (sink) {
         sink->mark_frame_escaped(frame_id);
-        for (const auto& [_, slot] : slot_vals) sink->mark_value_escaped(slot.value);
+        for (const auto& slot : slot_vals) sink->mark_value_escaped(slot.value);
     }
     const uint64_t sz = dyn.open_shape.size, pk = dyn.peak_size, al = dyn.open_shape.align;
     dyn = DynamicFrame{};
@@ -534,19 +548,19 @@ void FrameEnv::clobber_all(EscapeSink* sink) {
 }
 
 void FrameEnv::weaken_mut_slots(const ShapeArena&, EscapeSink* sink) {
-    for (const FieldEntry& fe : dyn.entries) {
+    for (size_t i = 0; i < dyn.entries.size(); ++i) {
+        const FieldEntry& fe = dyn.entries[i];
         if (!fe.mutability() && fe.slot_state() == SlotState::Live) continue;
         if (fe.slot_state() == SlotState::Uninitialized) {
             has_untracked_layout = true;
             invalidate_shape_cache();
         }
-        auto it = slot_vals.find(fe.offset());
-        if (it == slot_vals.end()) continue;
-        if (sink) sink->mark_value_escaped(it->second.value);
+        AbstractSlot& slot = slot_vals[i];
+        if (sink) sink->mark_value_escaped(slot.value);
         const ShapeLayout* sl = sl_of(fe.sub_shape_addr());
-        it->second.value = !sl ? AbstractValue::top()
-                               : (sl->size == 0 ? AbstractValue::constant(Value{addr_of(sl), nullptr})
-                                                : AbstractValue::shaped(sl));
+        slot.value = !sl ? AbstractValue::top()
+                         : (sl->size == 0 ? AbstractValue::constant(Value{addr_of(sl), nullptr})
+                                          : AbstractValue::shaped(sl));
     }
 }
 
@@ -564,10 +578,10 @@ CloseOutcome close_static_frame(RuntimeContext& rt, Utility::VirtualStack& pool,
     std::vector<const AbstractValue*> live_vals;
     live_vals.reserve(n);
     for (size_t i = 0; i < n; ++i) {
-        auto it = frame.slot_vals.find(cl.src_offsets[i]);
-        if (it == frame.slot_vals.end()) return {};
-        live_vals.push_back(&it->second.value);
-        all_const = all_const && it->second.value.is_const();
+        const AbstractSlot* slot = frame.find_slot_val(cl.src_offsets[i]);
+        if (!slot) return {};
+        live_vals.push_back(&slot->value);
+        all_const = all_const && slot->value.is_const();
     }
 
     if (all_const) {
@@ -722,15 +736,14 @@ bool frame_stacks_equal(const ShapeArena& shapes, const FrameStack& a, const Fra
             !abstract_values_equal(shapes, fa.break_acc, fb.break_acc)) {
             return false;
         }
-        for (const FieldEntry& fea : fa.dyn.entries) {
+        for (size_t i = 0; i < fa.dyn.entries.size(); ++i) {
+            const FieldEntry& fea = fa.dyn.entries[i];
             const FieldEntry* feb = fb.dyn.find_direct_slot(fea.offset());
             if (!feb || fea.sym != feb->sym || fea.state != feb->state ||
                 fea.sub_shape_addr() != feb->sub_shape_addr() || fea.mutability() != feb->mutability()) {
                 return false;
             }
-            auto sa = fa.slot_vals.find(fea.offset()), sb = fb.slot_vals.find(fea.offset());
-            if ((sa == fa.slot_vals.end()) != (sb == fb.slot_vals.end())) return false;
-            if (sa != fa.slot_vals.end() && !abstract_values_equal(shapes, sa->second.value, sb->second.value)) {
+            if (!abstract_values_equal(shapes, fa.slot_vals[i].value, fb.slot_for(*feb).value)) {
                 return false;
             }
         }
@@ -757,28 +770,30 @@ void join_loop_stacks(ShapeArena& shapes, const ConstPropOptions& opts,
         df.break_acc = join_values(shapes, opts, df.break_acc, bf.break_acc, 0, sink);
 
         std::vector<std::pair<uint64_t, uint64_t>> to_drop;
-        for (const FieldEntry& dfe : df.dyn.entries) {
+        for (size_t di = 0; di < df.dyn.entries.size(); ++di) {
+            const FieldEntry& dfe = df.dyn.entries[di];
             const uint64_t off = dfe.offset();
             const FieldEntry* bfe = bf.dyn.find_direct_slot(off);
-            auto ds = df.slot_vals.find(off); auto bs = bf.slot_vals.find(off);
-            if (bfe && ds != df.slot_vals.end() && bs != bf.slot_vals.end() &&
-                ds->second.alloc_id == bs->second.alloc_id &&
+            AbstractSlot& ds = df.slot_vals[di];
+            const AbstractSlot* bs = bfe ? &bf.slot_for(*bfe) : nullptr;
+            if (bfe && bs &&
+                ds.alloc_id == bs->alloc_id &&
                 dfe.sym == bfe->sym && dfe.state == bfe->state &&
                 dfe.sub_shape_addr() == bfe->sub_shape_addr() && dfe.mutability() == bfe->mutability()) {
-                AbstractValue joined = join_values(shapes, opts, ds->second.value, bs->second.value, 0, sink);
-                if (widen && !abstract_values_equal(shapes, ds->second.value, joined)) {
+                AbstractValue joined = join_values(shapes, opts, ds.value, bs->value, 0, sink);
+                if (widen && !abstract_values_equal(shapes, ds.value, joined)) {
                     if (sink) sink->mark_value_escaped(joined);
                     const ShapeLayout* sl = joined.shape_layout(shapes);
                     if (!sl) joined = AbstractValue::top();
                     else if (sl->size > 0) joined = AbstractValue::shaped(sl);
                 }
-                ds->second.value = std::move(joined);
+                ds.value = std::move(joined);
             } else {
                 df.has_untracked_layout = true;
                 if (dfe.sym != 0 || (bfe && bfe->sym != 0)) df.has_untracked_binds = true;
                 if (sink) {
-                    if (ds != df.slot_vals.end()) sink->mark_value_escaped(ds->second.value);
-                    if (bs != bf.slot_vals.end()) sink->mark_value_escaped(bs->second.value);
+                    sink->mark_value_escaped(ds.value);
+                    if (bs) sink->mark_value_escaped(bs->value);
                 }
                 to_drop.emplace_back(off, dfe.sub_shape_addr());
             }
@@ -786,15 +801,12 @@ void join_loop_stacks(ShapeArena& shapes, const ConstPropOptions& opts,
         for (auto [off, sh] : to_drop) {
             df.drop_slot(off, sh);
         }
-        for (const FieldEntry& bfe : bf.dyn.entries) {
+        for (size_t bi = 0; bi < bf.dyn.entries.size(); ++bi) {
+            const FieldEntry& bfe = bf.dyn.entries[bi];
             if (!df.dyn.find_direct_slot(bfe.offset())) {
                 df.has_untracked_layout = true;
                 if (bfe.sym != 0) df.has_untracked_binds = true;
-                if (sink) {
-                    if (auto bs = bf.slot_vals.find(bfe.offset()); bs != bf.slot_vals.end()) {
-                        sink->mark_value_escaped(bs->second.value);
-                    }
-                }
+                if (sink) sink->mark_value_escaped(bf.slot_vals[bi].value);
             }
         }
     }

@@ -459,8 +459,7 @@ std::optional<LoweredVal> HybridLowerer::emit_monomorphic_proto_in_static_frame(
     if (!av) return std::nullopt;
     if (const auto* iv = std::get_if<Ast::IntrinsicVal>(&av->data)) {
         const Runtime::ShapeLayout* prev_shape = fn_ctx_.cur_intr_shape;
-        const Opt::ExprInfo* ei = cp_ ? cp_->info(call_expr) : nullptr;
-        fn_ctx_.cur_intr_shape = ei ? ei->intrinsic_frame : nullptr;
+        fn_ctx_.cur_intr_shape = cp_ ? cp_->intrinsic_frame(fn_ctx_.cur_sf_cp_fid, call_expr) : nullptr;
         LoweredVal out = emit_intrinsic_body(*iv);
         fn_ctx_.cur_intr_shape = prev_shape;
         return out;

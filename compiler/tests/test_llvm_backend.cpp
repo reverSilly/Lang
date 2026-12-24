@@ -849,6 +849,57 @@ static void test_explicit_analysis_contract() {
     assert(threw_mismatch);
 }
 
+static void test_shared_intrinsic_body_across_static_frame_layouts() {
+    if (!Backend::llvm_backend_available()) return;
+
+    // One shared AstProtoVal body containing `#evaluate(<intr EqBytes 8 a b>)`
+    // invoked from two static frames with different seed layouts: {a, b} vs {__f, a, b}.
+    auto eq_eval = Ast::make_expr<Ast::BuiltinExpr>(
+        Ast::BuiltinKind::Evaluate,
+        std::vector<Ast::ExprPtr>{wrap_proto(Ast::make_expr<Ast::ValueExpr>(
+            Ast::AstValue(Ast::IntrinsicVal{Ast::AstCmpOp{Ast::CmpKind::EqBytes, 8, "a", "b"}})))});
+    auto shared_body = Ast::make_expr<Ast::BuiltinExpr>(
+        Ast::BuiltinKind::Break, std::vector<Ast::ExprPtr>{eq_eval});
+    auto shared_proto = make_proto(shared_body);
+
+    auto blk_ab = Ast::make_expr<Ast::BuiltinExpr>(
+        Ast::BuiltinKind::Block,
+        std::vector<Ast::ExprPtr>{
+            shared_proto, make_raw1(0),
+            Ast::make_symbol_expr("a"), make_raw8(10), make_raw1(0),
+            Ast::make_symbol_expr("b"), make_raw8(10), make_raw1(0),
+        });
+    auto blk_fab = Ast::make_expr<Ast::BuiltinExpr>(
+        Ast::BuiltinKind::Block,
+        std::vector<Ast::ExprPtr>{
+            shared_proto, make_raw1(0),
+            Ast::make_symbol_expr("__f"), make_raw8(0), make_raw1(0),
+            Ast::make_symbol_expr("a"), make_raw8(10), make_raw1(0),
+            Ast::make_symbol_expr("b"), make_raw8(20), make_raw1(0),
+        });
+    auto root = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{blk_ab, blk_fab});
+
+    Opt::ConstPropOptions cp_opts;
+    cp_opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
+    Opt::ConstPropAnalysis an = Opt::analyze_ast(root, cp_opts);
+    const Opt::FrameSummary* f_ab = an.frame(blk_ab.get());
+    const Opt::FrameSummary* f_fab = an.frame(blk_fab.get());
+    assert(f_ab && f_ab->is_static_layout);
+    assert(f_fab && f_fab->is_static_layout);
+    const auto* sl_ab = an.intrinsic_frame(f_ab->frame_id, eq_eval.get());
+    const auto* sl_fab = an.intrinsic_frame(f_fab->frame_id, eq_eval.get());
+    assert(sl_ab && sl_fab && sl_ab != sl_fab);
+
+    Backend::LlvmEmitOptions ir_opts;
+    ir_opts.kind = Backend::LlvmEmitKind::Ir;
+    ir_opts.opt_level = 0;
+    Backend::LlvmEmitResult res = Backend::emit_llvm(root, ir_opts, &an);
+    std::string ir(reinterpret_cast<const char*>(res.bytes.data()), res.bytes.size());
+    assert(ir.find("@lang_rt_push_static_frame") != std::string::npos);
+    assert(ir.find("@lang_bc_field") == std::string::npos);
+    assert(ir.find("@lang_rt_this") == std::string::npos);
+}
+
 int main() {
     test_unified_frame_stack_and_orthogonality();
     test_monomorphic_direct_calls_ir();
@@ -859,6 +910,7 @@ int main() {
     test_embedded_pure_ops_and_runtime_op_lowering_ir();
     test_cpp_api();
     test_explicit_analysis_contract();
+    test_shared_intrinsic_body_across_static_frame_layouts();
     test_capabilities_llvm_emit();
     if (!Backend::llvm_backend_available()) {
         std::cout << "All LLVM backend tests passed (LLVM disabled build)." << std::endl;

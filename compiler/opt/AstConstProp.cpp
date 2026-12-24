@@ -77,15 +77,16 @@ void Analyzer::run(const Ast::ExprPtr& root) {
                     const uint64_t off = root_env.alloc_slot(0, SlotState::Live, rs.is_mut, AbstractValue::top(), aid);
                     (void)root_env.dyn.bind(sid, off, 0);
                     root_env.has_untracked_layout = true;
-                    escape.mark_slot_live(make_slot_key(root_env.frame_id, aid));
+                    escape.mark_slot_escaped(make_slot_key(root_env.frame_id, aid));
                 }
                 root_env.invalidate_shape_cache();
             }
-            if (!root_env.is_closed_world()) escape.mark_frame_escaped(root_env.frame_id);
+            if (opts.open_root || root_env.has_untracked_binds) escape.mark_frame_escaped(root_env.frame_id);
             fs.frames.push_back(std::move(root_env));
             EvalRes root_res = eval_expr(root.get(), fs, 0);
             escape.mark_value_escaped(root_res.val);
-            if (!fs.frames.empty() && !fs.frames[0].is_closed_world()) {
+            if (!fs.frames.empty() &&
+                (opts.open_root || fs.frames[0].has_untracked_binds || fs.frames[0].flow == FlowState::Unreachable)) {
                 escape.mark_frame_escaped(fs.frames[0].frame_id);
             }
         }
@@ -157,8 +158,10 @@ Analyzer::ResolvedSlot Analyzer::resolve_slot(const Ast::Expr* e, const Symbolic
             trap(e, Diagnostic::Kind::DerefUninitOrDropped, "access to dead frame slot", fs, depth);
             return {nullptr, nullptr, nullptr, true};
         }
-        if (auto it = f->slot_vals.find(ss.offset); it != f->slot_vals.end() && it->second.alloc_id == ss.alloc_id)
-            if (FieldEntry* fe = f->dyn.find_direct_slot(ss.offset)) return {f, fe, &it->second, false};
+        if (FieldEntry* fe = f->dyn.find_direct_slot(ss.offset)) {
+            AbstractSlot& slot = f->slot_for(*fe);
+            if (slot.alloc_id == ss.alloc_id) return {f, fe, &slot, false};
+        }
         if (f->is_closed_world()) {
             trap(e, Diagnostic::Kind::DerefUninitOrDropped, "access to dropped slot", fs, depth);
             return {f, nullptr, nullptr, true};
@@ -196,7 +199,7 @@ EvalRes Analyzer::eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth)
     }
 
 
-EvalRes Analyzer::eval_branch(const Ast::Expr* expr, const std::vector<EvalRes>& args,
+EvalRes Analyzer::eval_branch(const Ast::Expr* expr, std::span<const EvalRes> args,
                         bool args_pure, FrameStack& fs, size_t depth) {
         const auto raw1_sl = sl_of(rt.shapes.raw1_shape);
         const auto proto_sl = sl_of(rt.shapes.prototype_shape);
@@ -233,7 +236,7 @@ EvalRes Analyzer::eval_branch(const Ast::Expr* expr, const std::vector<EvalRes>&
     }
 
 
-EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, const std::vector<EvalRes>& args, FrameStack& fs, size_t depth) {
+EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRes> args, FrameStack& fs, size_t depth) {
         const auto ptr_sl = sl_of(rt.shapes.pointer_shape);
         const auto proto_sl = sl_of(rt.shapes.prototype_shape);
         const auto raw1_sl = sl_of(rt.shapes.raw1_shape);
@@ -269,7 +272,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, const std::vector<Eval
             mark_all_seeds_unknown();
             for (size_t i = 2; i < args.size(); i += 3) escape.mark_value_escaped(args[i + 1].val);
             escape.mark_frame_escaped(child_fid);
-            fs.clobber_all_frames(&escape);
+            fs.clobber_escaped_frames(rt.shapes, &escape);
             fs.cur().alloc_unknown_placeholder();
             record_frame_summary(block_expr, FrameSummary{block_expr, child_fid, false, 0, 1, nullptr, {}, {}, {}, nullptr, true});
             return {AbstractValue::shaped(ptr_sl), false};
@@ -301,10 +304,8 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, const std::vector<Eval
                             bool invariant = false;
                             if (rec_frame) {
                                 if (const FieldEntry* rfe = rec_frame->dyn.field(*sym)) {
-                                    if (auto rit = rec_frame->slot_vals.find(rfe->offset()); rit != rec_frame->slot_vals.end()) {
-                                        if (abstract_values_equal(rt.shapes, sval, rit->second.value)) {
-                                            invariant = true;
-                                        }
+                                    if (abstract_values_equal(rt.shapes, sval, rec_frame->slot_for(*rfe).value)) {
+                                        invariant = true;
                                     }
                                 }
                             }
@@ -429,11 +430,10 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, const std::vector<Eval
 
         AbstractValue bval = done.break_acc;
         if (done.flow == FlowState::Normal) {
-            for (const FieldEntry& fe : done.dyn.entries) {
+            for (size_t i = 0; i < done.dyn.entries.size(); ++i) {
+                const FieldEntry& fe = done.dyn.entries[i];
                 if (fe.is_bound() && fe.slot_state() == SlotState::Live) {
-                    if (auto sit = done.slot_vals.find(fe.offset()); sit != done.slot_vals.end()) {
-                        escape.mark_slot_live(make_slot_key(done.frame_id, sit->second.alloc_id));
-                    }
+                    escape.mark_slot_live(make_slot_key(done.frame_id, done.slot_vals[i].alloc_id));
                 }
             }
             CloseOutcome closed = close_static_frame(rt, pool, opts, done);
@@ -505,27 +505,24 @@ void Analyzer::widen_frame_slots_for_recursion(FrameEnv& dst, const FrameEnv* re
             }
         };
         if (!rec_frame) {
-            for (auto& [_, slot] : dst.slot_vals) widen_slot(slot.value);
+            for (auto& slot : dst.slot_vals) widen_slot(slot.value);
             return;
         }
-        std::unordered_map<uint64_t, SymbolId> off_to_sym;
-        for (const FieldEntry& fe : dst.dyn.entries) {
-            if (fe.is_bound()) off_to_sym.emplace(fe.offset(), fe.sym);
-        }
-        for (auto& [off, slot] : dst.slot_vals) {
+        for (size_t i = 0; i < dst.dyn.entries.size(); ++i) {
+            const FieldEntry& fe = dst.dyn.entries[i];
+            AbstractSlot& slot = dst.slot_vals[i];
             bool matched = false;
-            if (auto sit = off_to_sym.find(off); sit != off_to_sym.end()) {
-                if (const FieldEntry* rfe = rec_frame->dyn.field(sit->second)) {
-                    if (auto rit = rec_frame->slot_vals.find(rfe->offset()); rit != rec_frame->slot_vals.end()) {
-                        AbstractValue joined = join_values(rt.shapes, opts, slot.value, rit->second.value, 0, &escape);
-                        if (!abstract_values_equal(rt.shapes, slot.value, joined)) {
-                            escape.mark_value_escaped(slot.value);
-                            escape.mark_value_escaped(rit->second.value);
-                            const ShapeLayout* sl = joined.shape_layout(rt.shapes);
-                            slot.value = (sl && sl->size > 0) ? AbstractValue::shaped(sl) : joined;
-                        }
-                        matched = true;
+            if (fe.is_bound()) {
+                if (const FieldEntry* rfe = rec_frame->dyn.field(fe.sym)) {
+                    const AbstractSlot& rslot = rec_frame->slot_for(*rfe);
+                    AbstractValue joined = join_values(rt.shapes, opts, slot.value, rslot.value, 0, &escape);
+                    if (!abstract_values_equal(rt.shapes, slot.value, joined)) {
+                        escape.mark_value_escaped(slot.value);
+                        escape.mark_value_escaped(rslot.value);
+                        const ShapeLayout* sl = joined.shape_layout(rt.shapes);
+                        slot.value = (sl && sl->size > 0) ? AbstractValue::shaped(sl) : joined;
                     }
+                    matched = true;
                 }
             }
             if (!matched) widen_slot(slot.value);
@@ -535,7 +532,7 @@ void Analyzer::widen_frame_slots_for_recursion(FrameEnv& dst, const FrameEnv* re
 
 void Analyzer::clobber_current_frame(FrameEnv& f) {
         escape.mark_frame_escaped(f.frame_id);
-        for (auto& [_, slot] : f.slot_vals) {
+        for (auto& slot : f.slot_vals) {
             escape.mark_value_escaped(slot.value);
             const ShapeLayout* sl = slot.value.shape_layout(rt.shapes);
             slot.value = sl ? AbstractValue::shaped(sl) : AbstractValue::top();
@@ -694,7 +691,7 @@ EvalRes Analyzer::eval_proto(const Ast::Expr* site, const AbstractValue& pval, F
                 [&](const FfiExternDesc& fe) -> EvalRes {
                     fs.mark_external_effect();
                     escape.mark_frame_escaped(fs.cur().frame_id);
-                    for (const auto& [_, slot] : fs.cur().slot_vals) escape.mark_value_escaped(slot.value);
+                    for (const auto& slot : fs.cur().slot_vals) escape.mark_value_escaped(slot.value);
                     fs.weaken_all_mut(rt.shapes, &escape);
                     uint64_t ret_addr = fe.binding.ret_shape_addr;
                     return {ret_addr ? AbstractValue::shaped(sl_of(ret_addr)) : AbstractValue::top(), false};
@@ -731,7 +728,7 @@ EvalRes Analyzer::eval_intrinsic_abs(const Ast::Expr* site, const IntrinsicSpec&
         const auto& cur = fs.cur();
         if (site && cur.is_closed_world()) {
             const ShapeLayout* sl = sl_of(cur.dyn.intern_open_shape(rt.shapes));
-            auto [it, ins] = intrinsic_frame_shapes.emplace(site, sl);
+            auto [it, ins] = intrinsic_frame_shapes.emplace(IntrinsicSiteKey{cur.frame_id, site}, sl);
             if (!ins && it->second != sl) it->second = nullptr;
         }
         const auto sig = intrinsic_signature(spec);
@@ -744,11 +741,11 @@ EvalRes Analyzer::eval_intrinsic_abs(const Ast::Expr* site, const IntrinsicSpec&
         bool has_unverified_arg = false;
         for (const auto& req : sig.params()) {
             const FieldEntry* fe = cur.dyn.field(req.sym);
-            auto sit = fe ? cur.slot_vals.find(fe->offset()) : cur.slot_vals.end();
-            if (fe && sit != cur.slot_vals.end()) {
-                escape.mark_slot_live(make_slot_key(cur.frame_id, sit->second.alloc_id));
+            const AbstractSlot* slot = fe ? &cur.slot_for(*fe) : nullptr;
+            if (slot) {
+                escape.mark_slot_live(make_slot_key(cur.frame_id, slot->alloc_id));
             }
-            if (!fe || sit == cur.slot_vals.end() || fe->slot_state() != SlotState::Live) {
+            if (!fe || !slot || fe->slot_state() != SlotState::Live) {
                 if (cur.is_closed_world()) {
                     return trap(site, !fe ? Diagnostic::Kind::InvalidBuiltinArgShape
                                           : Diagnostic::Kind::DerefUninitOrDropped,
@@ -759,15 +756,15 @@ EvalRes Analyzer::eval_intrinsic_abs(const Ast::Expr* site, const IntrinsicSpec&
                 abs_args[abs_count++] = nullptr;
                 continue;
             }
-            if (const ShapeLayout* sl = sit->second.value.shape_layout(rt.shapes)) {
+            if (const ShapeLayout* sl = slot->value.shape_layout(rt.shapes)) {
                 if ((req.shape && sl != req.shape) || (req.width != 0 && sl->size != req.width)) {
                     return trap(site, Diagnostic::Kind::InvalidBuiltinArgShape, "intrinsic: input slot shape/width mismatch", fs, depth);
                 }
             } else if (req.shape || req.width != 0) {
                 has_unverified_arg = true;
             }
-            abs_args[abs_count++] = &sit->second.value;
-            if (const auto* cv = std::get_if<Value>(&sit->second.value.data)) seeds[seed_count++] = {req.sym, *cv};
+            abs_args[abs_count++] = &slot->value;
+            if (const auto* cv = std::get_if<Value>(&slot->value.data)) seeds[seed_count++] = {req.sym, *cv};
             else all_const = false;
         }
         if (const auto* ro = std::get_if<RuntimeOp>(&spec);
@@ -862,14 +859,14 @@ ConstPropAnalysis analyze_ast(const Ast::ExprPtr& root, const ConstPropOptions& 
     res.exprs.reserve(analyzer.records.size());
     for (const auto& [e, rec] : analyzer.records) {
         if (!rec.visited) continue;
-        res.exprs.emplace(e, ExprInfo{rec.summary, rec.pure, std::nullopt, nullptr});
+        res.exprs.emplace(e, ExprInfo{rec.summary, rec.pure, std::nullopt});
     }
     for (auto& [blk, fsum] : analyzer.frame_summaries) {
         fsum.frame_escaped = fsum.frame_escaped || analyzer.escape.is_frame_escaped(fsum.frame_id);
         res.exprs[blk].frame = std::move(fsum);
     }
-    for (auto& [site, sl] : analyzer.intrinsic_frame_shapes) {
-        if (sl) res.exprs[site].intrinsic_frame = sl;
+    for (auto& [key, sl] : analyzer.intrinsic_frame_shapes) {
+        if (sl) res.intrinsic_frames.emplace(key, sl);
     }
 
     auto plan = std::make_shared<RewritePlan>();
