@@ -72,6 +72,7 @@ struct AnalysisResult {
     std::shared_ptr<AstIndex> index;
 
     std::unordered_set<int32_t> static_frames;
+    std::unordered_set<int32_t> static_frame_allocas;
     std::unordered_set<int32_t> frame_always_breaks;
     std::unordered_map<int32_t, int32_t> monomorphic_evals;       // expr_id -> proto_id
     std::unordered_map<int32_t, int32_t> monomorphic_blocks;      // expr_id -> proto_id
@@ -79,6 +80,7 @@ struct AnalysisResult {
     std::unordered_map<int32_t, int32_t> monomorphic_branch_else; // branch_expr_id -> proto_id (arg 2)
 
     bool is_static_frame(const Ast::Expr* block_expr) const;
+    bool is_static_frame_alloca_by_id(int32_t frame_id) const;
     bool frame_always_breaks_by_id(int32_t frame_id) const;
     std::optional<int32_t> monomorphic_eval_proto(const Ast::Expr* eval_expr) const;
     std::optional<int32_t> monomorphic_block_proto(const Ast::Expr* block_expr) const;

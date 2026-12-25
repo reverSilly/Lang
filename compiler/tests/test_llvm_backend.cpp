@@ -383,7 +383,9 @@ static void test_static_frame_elimination_ir() {
     assert(ir.find("call %LangVal @lang_rt_field") == std::string::npos);
     // RFC-002: #deref(#block) special case removed; root dynamic-parent #deref calls lang_rt_deref once.
     assert(ir.find("call void @lang_rt_write") == std::string::npos);
-    assert(ir.find("call %LangVal @lang_rt_alloc_val") == std::string::npos);
+    assert(ir.find("@lang_rt_push_static_frame") == std::string::npos);
+    assert(ir.find("@lang_rt_finish_frame_break") == std::string::npos);
+    assert(ir.find("@lang_rt_register_live_slot") == std::string::npos);
 
     auto ft_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
         make_bind("a", make_raw8(1), 0),
@@ -490,7 +492,7 @@ static void test_lowered_val_boundary_and_zst_ir() {
     std::string zst_ir(reinterpret_cast<const char*>(zst_res.bytes.data()), zst_res.bytes.size());
     assert(zst_ir.find("__custom_zst_tag") != std::string::npos);
     assert(zst_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
-    assert(zst_ir.find("%sf.frame.") != std::string::npos);
+    assert(zst_ir.find("%sf.alloca.") != std::string::npos);
     assert(zst_ir.find("@lang_sf_proto_") != std::string::npos);
 
     // 2. Homogeneous static #branch (both arms Raw8): merges via typed alloca, zero scratch_alloc in arms.
@@ -899,7 +901,12 @@ static void test_shared_intrinsic_body_across_static_frame_layouts() {
     ir_opts.opt_level = 0;
     Backend::LlvmEmitResult res = Backend::emit_llvm(root, ir_opts, &an);
     std::string ir(reinterpret_cast<const char*>(res.bytes.data()), res.bytes.size());
-    assert(ir.find("@lang_rt_push_static_frame") != std::string::npos);
+    if (Analysis::static_analysis_available()) {
+        assert(ir.find("sf.alloca.") != std::string::npos);
+        assert(ir.find("@lang_rt_push_static_frame") == std::string::npos);
+    } else {
+        assert(ir.find("@lang_rt_push_static_frame") != std::string::npos);
+    }
     assert(ir.find("@lang_bc_field") == std::string::npos);
     assert(ir.find("@lang_rt_this") == std::string::npos);
 }

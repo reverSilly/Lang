@@ -167,13 +167,42 @@ const Ast::AstValue* HybridLowerer::lookup_proto_val(int32_t proto_id) const {
     return analysis_.index ? analysis_.index->value(proto_id) : nullptr;
 }
 
+void HybridLowerer::emit_alloca_frame_close(
+    llvm::Value* this_sf, const Opt::FrameSummary& fsum, llvm::Value* dst_ptr) {
+    const Runtime::ShapeLayout* closed = fsum.closed_shape;
+    if (!closed) {
+        throw std::runtime_error("LlvmBackend: static frame missing FrameSummary::closed_shape");
+    }
+    if (closed->size == 0) return;
+    if (fsum.closed_src_offsets.size() != closed->fields.count) {
+        throw std::runtime_error("LlvmBackend: static frame closed_src_offsets count mismatch");
+    }
+    const uint64_t closed_align = closed->align ? closed->align : 1;
+    builder_.CreateMemSet(
+        dst_ptr, builder_.getInt8(0), closed->size, llvm::MaybeAlign(static_cast<unsigned>(closed_align)));
+    const Runtime::FieldEntry* entries = closed->fields.entries_begin();
+    for (uint32_t i = 0; i < closed->fields.count; ++i) {
+        const Runtime::FieldEntry& fe = entries[i];
+        const auto* sub_sl = reinterpret_cast<const Runtime::ShapeLayout*>(fe.sub_shape_addr());
+        if (!sub_sl || sub_sl->size == 0) continue;
+        const uint64_t falign = sub_sl->align ? sub_sl->align : 1;
+        builder_.CreateMemCpy(
+            emit_sf_offset_ptr(dst_ptr, fe.offset(), "sf.close.dst"),
+            llvm::MaybeAlign(static_cast<unsigned>(falign)),
+            emit_sf_offset_ptr(this_sf, fsum.closed_src_offsets[i], "sf.close.src"),
+            llvm::MaybeAlign(static_cast<unsigned>(falign)),
+            llvm::ConstantInt::get(i64_ty_, sub_sl->size));
+    }
+}
+
 llvm::Function* HybridLowerer::get_or_emit_sf_proto_fn(
     int32_t frame_id,
     const Ast::Expr* block_expr,
     uint32_t cp_fid,
     const Ast::ExprPtr& body,
     int32_t sret_shape_id,
-    bool is_block_body) {
+    bool is_block_body,
+    bool omit_break_flag) {
     const int32_t body_pid = (analysis_.index && body) ? analysis_.index->ast_proto_id(body.get()).value_or(0) : 0;
     std::string key = std::to_string(frame_id) + (is_block_body ? ":B:" : ":P:")
         + std::to_string(sret_shape_id) + ":" + std::to_string(body_pid);
@@ -211,11 +240,12 @@ llvm::Function* HybridLowerer::get_or_emit_sf_proto_fn(
     sf_proto_fn_cache_.emplace(std::move(key), fn);
 
     {
-        FnScopeGuard guard(*this, fn, /*init_break_flag=*/true, sret_shape_id);
+        FnScopeGuard guard(*this, fn, /*init_break_flag=*/!omit_break_flag, sret_shape_id);
         fn_ctx_.cur_sf_id = frame_id;
         fn_ctx_.cur_sf_block_expr = block_expr;
         fn_ctx_.cur_sf_cp_fid = cp_fid;
         fn_ctx_.cur_sf_ptr = fn->getArg(sf_arg_idx);
+        fn_ctx_.omit_break_store = omit_break_flag;
         auto result = lower_expr(body);
         if (result.has_value() && !builder_.GetInsertBlock()->getTerminator()) {
             emit_fn_return(0, *result, /*skip_sret_store=*/is_block_body);
@@ -228,11 +258,14 @@ LoweredVal HybridLowerer::emit_call_sf_proto(
     llvm::Function* sf_fn,
     int32_t sret_shape_id,
     llvm::Value* this_sf_ptr,
-    bool propagate_break) {
+    bool propagate_break,
+    bool omit_break_arg) {
     std::vector<llvm::Value*> call_args;
     call_args.reserve(sret_shape_id > 0 ? 4u : 3u);
     call_args.push_back(rt_ctx_arg());
-    call_args.push_back(get_or_create_sub_brk_slot());
+    call_args.push_back(omit_break_arg
+        ? static_cast<llvm::Value*>(llvm::PoisonValue::get(ptr_ty_))
+        : static_cast<llvm::Value*>(get_or_create_sub_brk_slot()));
 
     llvm::AllocaInst* sret_alloca = nullptr;
     if (sret_shape_id > 0) {
@@ -260,20 +293,31 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
     const Ast::ExprPtr& body,
     llvm::ArrayRef<LoweredVal> seed_args,
     llvm::Value* dst_ptr,
+    int32_t parent_target_shape_id,
+    bool use_alloca,
+    llvm::Value* dyn_is_mut,
     ScratchScope* args_sc) {
     const int32_t b_id = *analysis_.index->expr_id(block_expr);
     const Opt::FrameSummary& fsum = *cp_->frame(block_expr);
     const uint64_t body_size = std::max<uint64_t>(1, fsum.body_size);
     const uint64_t body_align = fsum.body_align ? fsum.body_align : 1;
 
-    // Pass nullptr open_shape: static frames materialize #this lazily from cp_ snapshots (RFC-006).
-    llvm::Value* this_sf = builder_.CreateCall(
-        rt_fn("lang_rt_push_static_frame", ptr_ty_, {ptr_ty_, i64_ty_, i64_ty_, ptr_ty_}),
-        {rt_ctx_arg(),
-         llvm::ConstantInt::get(i64_ty_, body_size),
-         llvm::ConstantInt::get(i64_ty_, body_align),
-         llvm::ConstantPointerNull::get(ptr_ty_)},
-        ("sf.frame." + std::to_string(b_id)).c_str());
+    llvm::Value* this_sf = nullptr;
+    if (use_alloca) {
+        auto* arr_ty = llvm::ArrayType::get(i8_ty_, body_size);
+        llvm::AllocaInst* frame_alloca = create_entry_alloca(arr_ty, ("sf.alloca." + std::to_string(b_id)).c_str());
+        frame_alloca->setAlignment(llvm::Align(body_align));
+        this_sf = frame_alloca;
+    } else {
+        // Pass nullptr open_shape: static frames materialize #this lazily from cp_ snapshots (RFC-006).
+        this_sf = builder_.CreateCall(
+            rt_fn("lang_rt_push_static_frame", ptr_ty_, {ptr_ty_, i64_ty_, i64_ty_, ptr_ty_}),
+            {rt_ctx_arg(),
+             llvm::ConstantInt::get(i64_ty_, body_size),
+             llvm::ConstantInt::get(i64_ty_, body_align),
+             llvm::ConstantPointerNull::get(ptr_ty_)},
+            ("sf.frame." + std::to_string(b_id)).c_str());
+    }
 
     // Store pre-evaluated seeds into exact offsets/shapes computed by AstConstProp::eval_block.
     // Never silently skip a seed: leaving a static-frame seed slot uninitialized causes UB.
@@ -296,17 +340,32 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
     const int32_t sret_shape_id = (fsum.break_shape && fsum.break_shape != ptr_sl)
         ? intern_cp_shape(fsum.break_shape)
         : 0;
+    const bool always_breaks = analysis_.frame_always_breaks_by_id(b_id);
     llvm::Function* sf_fn = get_or_emit_sf_proto_fn(
-        b_id, block_expr, fsum.frame_id, body, sret_shape_id, /*is_block_body=*/true);
+        b_id, block_expr, fsum.frame_id, body, sret_shape_id,
+        /*is_block_body=*/true, /*omit_break_flag=*/always_breaks);
 
     if (args_sc) {
         args_sc->reset_now();
     }
 
     // Call @lang_sf_proto_<N> with propagate_break=false: this #block absorbs any #break.
-    LoweredVal break_val = emit_call_sf_proto(sf_fn, sret_shape_id, this_sf, /*propagate_break=*/false);
+    LoweredVal break_val = emit_call_sf_proto(
+        sf_fn, sret_shape_id, this_sf, /*propagate_break=*/false, /*omit_break_arg=*/always_breaks);
 
     auto emit_finish_brk = [&]() -> llvm::Value* {
+        if (use_alloca) {
+            if (fn_ctx_.cur_sf_id > 0) {
+                const int32_t copy_sh = (sret_shape_id > 0) ? sret_shape_id : parent_target_shape_id;
+                emit_store_lowered_to_ptr(dst_ptr, copy_sh, break_val);
+                return llvm::UndefValue::get(lang_val_ty_);
+            }
+            llvm::Value* bval = materialize_dyn(break_val);
+            ++fn_ctx_.scratch_ops_counter;
+            return builder_.CreateCall(
+                rt_fn("lang_rt_alloc_val", lang_val_ty_, {ptr_ty_, lang_val_ty_, i8_ty_}),
+                {rt_ctx_arg(), bval, dyn_is_mut});
+        }
         if (fn_ctx_.cur_sf_id > 0 && sret_shape_id > 0) {
             builder_.CreateCall(rt_fn("lang_rt_pop_frame", void_ty_, {ptr_ty_}), {rt_ctx_arg()});
             emit_store_lowered_to_ptr(dst_ptr, sret_shape_id, break_val);
@@ -319,11 +378,11 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
             {rt_ctx_arg(), bval, dst_ptr});
     };
 
-    if (analysis_.frame_always_breaks_by_id(b_id)) {
+    if (always_breaks) {
         return emit_finish_brk();
     }
 
-    // Body may fall through: branch on sub_brk (1 -> finish_frame_break, 0 -> finish_static_frame_close).
+    // Body may fall through: branch on sub_brk (1 -> break exit, 0 -> closed struct exit).
     llvm::Value* brk_flag = builder_.CreateLoad(i8_ty_, get_or_create_sub_brk_slot());
     llvm::Value* did_break = builder_.CreateICmpNE(brk_flag, llvm::ConstantInt::get(i8_ty_, 0), "sf.did_brk");
 
@@ -343,14 +402,36 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
     }
     llvm::GlobalVariable* closed_gv = emit_static_shape_gv(
         Runtime::reify_shape(cp_->rt->symbols, fsum.closed_shape));
-    llvm::Value* offs_ptr = emit_u64_array_global(fsum.closed_src_offsets, ".sf.offs");
-    llvm::Value* placed_ft = builder_.CreateCall(
-        rt_fn("lang_rt_finish_static_frame_close", lang_val_ty_, {ptr_ty_, ptr_ty_, i32_ty_, ptr_ty_, ptr_ty_}),
-        {rt_ctx_arg(),
-         closed_gv,
-         llvm::ConstantInt::get(i32_ty_, static_cast<uint32_t>(fsum.closed_src_offsets.size())),
-         offs_ptr,
-         dst_ptr});
+    llvm::Value* placed_ft = nullptr;
+    if (use_alloca) {
+        if (fn_ctx_.cur_sf_id > 0) {
+            emit_alloca_frame_close(this_sf, fsum, dst_ptr);
+            placed_ft = llvm::UndefValue::get(lang_val_ty_);
+        } else {
+            llvm::Value* tmp_ptr = llvm::ConstantPointerNull::get(ptr_ty_);
+            if (fsum.closed_shape->size > 0) {
+                auto* tmp_ty = llvm::ArrayType::get(i8_ty_, fsum.closed_shape->size);
+                llvm::AllocaInst* tmp = create_entry_alloca(tmp_ty, "sf.close.tmp");
+                tmp->setAlignment(llvm::Align(fsum.closed_shape->align ? fsum.closed_shape->align : 1));
+                emit_alloca_frame_close(this_sf, fsum, tmp);
+                tmp_ptr = tmp;
+            }
+            llvm::Value* closed_val = make_lang_val(builder_.CreatePtrToInt(closed_gv, i64_ty_), tmp_ptr);
+            ++fn_ctx_.scratch_ops_counter;
+            placed_ft = builder_.CreateCall(
+                rt_fn("lang_rt_alloc_val", lang_val_ty_, {ptr_ty_, lang_val_ty_, i8_ty_}),
+                {rt_ctx_arg(), closed_val, dyn_is_mut});
+        }
+    } else {
+        llvm::Value* offs_ptr = emit_u64_array_global(fsum.closed_src_offsets, ".sf.offs");
+        placed_ft = builder_.CreateCall(
+            rt_fn("lang_rt_finish_static_frame_close", lang_val_ty_, {ptr_ty_, ptr_ty_, i32_ty_, ptr_ty_, ptr_ty_}),
+            {rt_ctx_arg(),
+             closed_gv,
+             llvm::ConstantInt::get(i32_ty_, static_cast<uint32_t>(fsum.closed_src_offsets.size())),
+             offs_ptr,
+             dst_ptr});
+    }
     llvm::BasicBlock* ft_end = builder_.GetInsertBlock();
     builder_.CreateBr(merge_bb);
 
@@ -454,7 +535,17 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
         }
     }
 
-    if (fn_ctx_.cur_sf_id <= 0) {
+    bool child_uses_alloca = false;
+    if (child_is_static) {
+        const Opt::FrameSummary& fsum = *cp_->frame(expr);
+        const int32_t b_id = *analysis_.index->expr_id(expr);
+        constexpr uint64_t kMaxAllocaFrameBytes = 4096;
+        child_uses_alloca = analysis_.is_static_frame_alloca_by_id(b_id) &&
+                            !fsum.frame_escaped &&
+                            fsum.body_size <= kMaxAllocaFrameBytes;
+    }
+
+    if (fn_ctx_.cur_sf_id <= 0 && !child_uses_alloca) {
         dst_ptr = builder_.CreateCall(
             rt_fn("lang_rt_frame_stack_mark", ptr_ty_, {ptr_ty_}),
             {rt_ctx_arg()});
@@ -464,7 +555,10 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
     llvm::Value* placed_val = nullptr;
     llvm::Value* dyn_is_mut = (fn_ctx_.cur_sf_id > 0) ? nullptr : emit_read_i8(*mut_lv);
     if (child_is_static) {
-        placed_val = emit_static_block_placed(b, expr, static_body, seed_args, dst_ptr, &args_sc);
+        const int32_t parent_target_sh = (fn_ctx_.cur_sf_id > 0) ? intern_cp_shape(parent_ss->target_shape) : 0;
+        placed_val = emit_static_block_placed(
+            b, expr, static_body, seed_args, dst_ptr, parent_target_sh,
+            child_uses_alloca, dyn_is_mut, &args_sc);
     } else {
         llvm::Function* direct_fn = has_direct_proto ? resolve_direct_proto_fn(resolved_pid) : nullptr;
         llvm::Value* target_fn = direct_fn
@@ -484,6 +578,9 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
             fn_ctx_.cur_sf_id, parent_ss->offset, intern_cp_shape(parent_ss->target_shape),
             parent_ss->mutability, /*is_frame=*/false, /*is_subfield=*/false, fn_ctx_.cur_sf_ptr, nullptr,
         };
+    }
+    if (child_uses_alloca) {
+        return DynVal{placed_val};
     }
 
     ++fn_ctx_.scratch_ops_counter;

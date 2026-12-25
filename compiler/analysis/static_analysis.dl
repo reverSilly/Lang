@@ -228,3 +228,22 @@ frame_disqualified(anc) :-
 .decl static_frame(f: number)
 .output static_frame
 static_frame(f) :- is_block_frame(f), !frame_disqualified(f).
+
+// Stratum 3+: Static frames that never touch coro.frames can lower directly to LLVM alloca.
+.decl sf_needs_runtime_frame(f: number)
+sf_needs_runtime_frame(f) :- active_builtin(f, _, K_CALLER).
+sf_needs_runtime_frame(f) :- active_builtin(f, _, K_IN).
+sf_needs_runtime_frame(f) :- active_builtin(f, _, K_NEW).
+sf_needs_runtime_frame(f) :- active_builtin(f, _, K_RESUME).
+sf_needs_runtime_frame(f) :- active_builtin(f, _, K_CORO_ROOT_FRAME).
+sf_needs_runtime_frame(f) :-
+    (active_builtin(f, e, K_TOUCH) ; active_builtin(f, e, K_DROP) ; active_builtin(f, e, K_MOVE)),
+    expr_arg(e, 0, p), !cp_expr_ptr_slot(p, f).
+sf_needs_runtime_frame(f) :-
+    active_builtin(f, b, K_BLOCK), !static_frame(b).
+sf_needs_runtime_frame(anc) :-
+    sf_needs_runtime_frame(f), frame_ancestor(f, anc).
+
+.decl static_frame_alloca(f: number)
+.output static_frame_alloca
+static_frame_alloca(f) :- static_frame(f), !sf_needs_runtime_frame(f).

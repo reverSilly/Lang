@@ -92,6 +92,7 @@ private:
         uint32_t cur_sf_cp_fid = 0;
         llvm::Value* cur_sf_ptr = nullptr;   // this.addr (flat 0-offset open frame)
         const Runtime::ShapeLayout* cur_intr_shape = nullptr;
+        bool omit_break_store = false;       // true for always-breaking #block bodies (caller ignores out_is_break)
     };
 
     struct FnScopeGuard {
@@ -267,24 +268,31 @@ private:
     llvm::Value* emit_read_slot_data_ptr(std::string_view slot_name);
     llvm::Value* emit_read_slot_dyn_val(std::string_view slot_name);
     const Ast::AstValue* lookup_proto_val(int32_t proto_id) const;
+    void emit_alloca_frame_close(
+        llvm::Value* this_sf, const Opt::FrameSummary& fsum, llvm::Value* dst_ptr);
     llvm::Function* get_or_emit_sf_proto_fn(
         int32_t frame_id,
         const Ast::Expr* block_expr,
         uint32_t cp_fid,
         const Ast::ExprPtr& body,
         int32_t sret_shape_id,
-        bool is_block_body = false);
+        bool is_block_body = false,
+        bool omit_break_flag = false);
     LoweredVal emit_call_sf_proto(
         llvm::Function* sf_fn,
         int32_t sret_shape_id,
         llvm::Value* this_sf_ptr,
-        bool propagate_break);
+        bool propagate_break,
+        bool omit_break_arg = false);
     llvm::Value* emit_static_block_placed(
         const Ast::BuiltinExpr& b,
         const Ast::Expr* block_expr,
         const Ast::ExprPtr& body,
         llvm::ArrayRef<LoweredVal> seed_args,
         llvm::Value* dst_ptr,
+        int32_t parent_target_shape_id,
+        bool use_alloca,
+        llvm::Value* dyn_is_mut = nullptr,
         ScratchScope* args_sc = nullptr);
     std::optional<LoweredVal> emit_block_unified(
         const Ast::BuiltinExpr& b,

@@ -192,7 +192,9 @@ void HybridLowerer::emit_return(uint8_t is_break, llvm::Value* lang_val) {
     llvm::Value* committed = builder_.CreateCall(
         rt_fn("lang_rt_scratch_commit", lang_val_ty_, {ptr_ty_, ptr_ty_, lang_val_ty_}),
         {rt_ctx_arg(), get_or_create_entry_mark(), lang_val});
-    builder_.CreateStore(llvm::ConstantInt::get(i8_ty_, is_break), out_is_break_arg());
+    if (!fn_ctx_.omit_break_store) {
+        builder_.CreateStore(llvm::ConstantInt::get(i8_ty_, is_break), out_is_break_arg());
+    }
     builder_.CreateRet(committed);
 }
 
@@ -206,7 +208,9 @@ void HybridLowerer::emit_fn_return(uint8_t is_break, const LoweredVal& val, bool
                 rt_fn("lang_rt_scratch_reset", void_ty_, {ptr_ty_, ptr_ty_}),
                 {rt_ctx_arg(), get_or_create_entry_mark()});
         }
-        builder_.CreateStore(llvm::ConstantInt::get(i8_ty_, is_break), out_is_break_arg());
+        if (!fn_ctx_.omit_break_store) {
+            builder_.CreateStore(llvm::ConstantInt::get(i8_ty_, is_break), out_is_break_arg());
+        }
         builder_.CreateRetVoid();
         return;
     }

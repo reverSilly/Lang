@@ -274,6 +274,10 @@ bool AnalysisResult::is_static_frame(const Ast::Expr* block_expr) const {
     return eid && static_frames.contains(*eid);
 }
 
+bool AnalysisResult::is_static_frame_alloca_by_id(int32_t frame_id) const {
+    return static_frame_allocas.contains(frame_id);
+}
+
 bool AnalysisResult::frame_always_breaks_by_id(int32_t frame_id) const {
     return frame_always_breaks.contains(frame_id);
 }
@@ -391,6 +395,7 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root, const Opt::ConstPropAnalysi
     prog->run();
 
     read_rel1("static_frame", [&](int32_t f) { res.static_frames.insert(f); });
+    read_rel1("static_frame_alloca", [&](int32_t f) { res.static_frame_allocas.insert(f); });
     read_rel1("frame_always_breaks", [&](int32_t f) { res.frame_always_breaks.insert(f); });
     read_rel2("monomorphic_block", [&](int32_t e, int32_t p) { res.monomorphic_blocks.emplace(e, p); });
     read_rel2("monomorphic_eval", [&](int32_t e, int32_t p) { res.monomorphic_evals.emplace(e, p); });

@@ -68,6 +68,7 @@ void test_fact_extractor_and_static_frame() {
 
     assert(res.available);
     assert(res.is_static_frame(blk.get()));
+    assert(res.is_static_frame_alloca_by_id(blk_eid));
     assert(res.frame_always_breaks_by_id(blk_eid));
     assert(res.monomorphic_block_proto(blk.get()).has_value());
     assert(res.monomorphic_eval_proto(eval_add.get()).has_value());
