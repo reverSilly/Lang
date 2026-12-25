@@ -142,8 +142,8 @@ static void test_cpp_api() {
         assert(hybrid_str.find("call %LangVal @lang_rt_eval_proto") == std::string::npos);
         assert(hybrid_str.find("@lang_sf_proto_") != std::string::npos);
     } else {
-        assert(hybrid_str.find("@lang_rt_block") != std::string::npos);
-        assert(hybrid_str.find("@lang_rt_eval_proto") != std::string::npos);
+        assert(hybrid_str.find("@lang_rt_block_fn") != std::string::npos);
+        assert(hybrid_str.find("@lang_rt_eval_proto") == std::string::npos);
     }
 
     // 3. Emit relocatable object file (.o) at O0 and O2

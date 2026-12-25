@@ -190,8 +190,9 @@ private:
     llvm::Function* get_or_emit_ast_proto_fn(const Ast::ExprPtr& ast);
     llvm::Function* resolve_direct_proto_fn(int32_t proto_id);
     LoweredVal emit_check_sub_break(LoweredVal res);
+    llvm::Value* emit_unbox_proto_fn(const LoweredVal& lv, const char* trap_msg);
     LoweredVal emit_direct_proto_and_check_break(llvm::Function* fn);
-    LoweredVal emit_eval_proto_and_check_break(llvm::Value* proto_val);
+    LoweredVal emit_eval_proto_and_check_break(llvm::Value* fn_ptr);
     llvm::Function* try_monomorphic_target(const Ast::Expr* expr, int branch_idx = 0);
     bool emit_proto_expr_side_effects(const Ast::ExprPtr& proto_expr);
     std::optional<LoweredVal> emit_eval_proto_expr(

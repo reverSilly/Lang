@@ -707,17 +707,28 @@ LoweredVal HybridLowerer::emit_check_sub_break(LoweredVal res) {
     return res;
 }
 
+llvm::Value* HybridLowerer::emit_unbox_proto_fn(const LoweredVal& lv, const char* trap_msg) {
+    if (const auto* tv = std::get_if<TypedVal>(&lv); tv && tv->shape_id == Analysis::SH_PROTOTYPE) {
+        return builder_.CreateLoad(ptr_ty_, tv->ptr, "proto.fn");
+    }
+    llvm::Value* proto_val = materialize_dyn(lv);
+    llvm::Value* shape_addr = builder_.CreateExtractValue(proto_val, {0});
+    llvm::Value* expected = emit_builtin_shape_addr_const(BuiltinShapeKind::Prototype);
+    emit_trap_if(builder_.CreateICmpNE(shape_addr, expected), trap_msg);
+    llvm::Value* data_ptr = builder_.CreateExtractValue(proto_val, {1});
+    return builder_.CreateLoad(ptr_ty_, data_ptr, "proto.fn");
+}
+
 LoweredVal HybridLowerer::emit_direct_proto_and_check_break(llvm::Function* fn) {
     ++fn_ctx_.scratch_ops_counter;
     llvm::Value* res = builder_.CreateCall(fn, {rt_ctx_arg(), get_or_create_sub_brk_slot()});
     return emit_check_sub_break(DynVal{res});
 }
 
-LoweredVal HybridLowerer::emit_eval_proto_and_check_break(llvm::Value* proto_val) {
+LoweredVal HybridLowerer::emit_eval_proto_and_check_break(llvm::Value* fn_ptr) {
     ++fn_ctx_.scratch_ops_counter;
-    llvm::Value* res = builder_.CreateCall(
-        rt_fn("lang_rt_eval_proto", lang_val_ty_, {ptr_ty_, lang_val_ty_, ptr_ty_}),
-        {rt_ctx_arg(), proto_val, get_or_create_sub_brk_slot()});
+    llvm::FunctionType* fn_ty = llvm::FunctionType::get(lang_val_ty_, {ptr_ty_, ptr_ty_}, false);
+    llvm::Value* res = builder_.CreateCall(fn_ty, fn_ptr, {rt_ctx_arg(), get_or_create_sub_brk_slot()});
     return emit_check_sub_break(DynVal{res});
 }
 
@@ -782,7 +793,8 @@ std::optional<LoweredVal> HybridLowerer::emit_eval_proto_expr(
     }
     auto pv = lower_expr(proto_expr);
     if (!pv) return std::nullopt;
-    return emit_eval_proto_and_check_break(materialize_dyn(*pv));
+    return emit_eval_proto_and_check_break(
+        emit_unbox_proto_fn(*pv, "#evaluate: argument must be a Prototype"));
 }
 
 std::optional<LoweredVal> HybridLowerer::try_lower_static_frame_builtin(
@@ -1110,6 +1122,16 @@ std::optional<LoweredVal> HybridLowerer::lower_dynamic_builtin(const Ast::Builti
             const LoweredVal& arg = args[0];
             llvm::Value* desc_addr = nullptr;
             if (const auto* cv = std::get_if<ConstAstVal>(&arg); cv && cv->val) {
+                if (const auto* ap = std::get_if<Ast::AstProtoVal>(&cv->val->data); ap && ap->ast) {
+                    llvm::Value* fn_i64 = builder_.CreatePtrToInt(
+                        get_or_emit_ast_proto_fn(ap->ast), i64_ty_, "proto.fn");
+                    return emit_typed_scalar(Analysis::SH_PROTOTYPE, fn_i64);
+                }
+                if (const auto* iv = std::get_if<Ast::IntrinsicVal>(&cv->val->data)) {
+                    llvm::Value* fn_i64 = builder_.CreatePtrToInt(
+                        get_or_emit_intrinsic_fn(*iv), i64_ty_, "proto.fn");
+                    return emit_typed_scalar(Analysis::SH_PROTOTYPE, fn_i64);
+                }
                 if (analysis_.index && analysis_.index->shape_of_value(*cv->val) == Analysis::SH_PROTO_DESC) {
                     llvm::Value* slot_ptr = emit_const_entry_data_ptr(const_entries_[intern_const_value(*cv->val)]);
                     desc_addr = builder_.CreateLoad(i64_ty_, slot_ptr, "proto.desc");

@@ -467,14 +467,15 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
         placed_val = emit_static_block_placed(b, expr, static_body, seed_args, dst_ptr, &args_sc);
     } else {
         llvm::Function* direct_fn = has_direct_proto ? resolve_direct_proto_fn(resolved_pid) : nullptr;
-        llvm::Value* target = direct_fn ? static_cast<llvm::Value*>(direct_fn) : materialize_dyn(*proto_lv);
+        llvm::Value* target_fn = direct_fn
+            ? static_cast<llvm::Value*>(direct_fn)
+            : emit_unbox_proto_fn(*proto_lv, "#block: first argument must be a Prototype");
         PackedBlockSeeds packed = emit_pack_block_seeds(seed_args);
         ++fn_ctx_.scratch_ops_counter;
         placed_val = builder_.CreateCall(
-            rt_fn(direct_fn ? "lang_rt_block_fn" : "lang_rt_block", lang_val_ty_,
-                  {ptr_ty_, direct_fn ? static_cast<llvm::Type*>(ptr_ty_) : static_cast<llvm::Type*>(lang_val_ty_),
-                   i32_ty_, ptr_ty_, ptr_ty_, ptr_ty_, ptr_ty_}),
-            {rt_ctx_arg(), target, packed.count, packed.syms, packed.vals, packed.muts, dst_ptr});
+            rt_fn("lang_rt_block_fn", lang_val_ty_,
+                  {ptr_ty_, ptr_ty_, i32_ty_, ptr_ty_, ptr_ty_, ptr_ty_, ptr_ty_}),
+            {rt_ctx_arg(), target_fn, packed.count, packed.syms, packed.vals, packed.muts, dst_ptr});
     }
 
     // 4. Parent side fatptr wrap (orthogonal to child).

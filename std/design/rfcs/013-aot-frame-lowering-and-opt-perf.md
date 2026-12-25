@@ -38,7 +38,7 @@
 1. **未引用 `mem`（与 `cli`）保留是正确的语义行为**：
    - [`is_dead_slot_op`](../../../compiler/opt/AstConstPropRewriter.cpp) 只检查 `!may_trap_self && slot_access == Op && all_dead(targets)`，并未误判 `#bind(mem, ...)` 有副作用。
    - 真正原因是根帧 `#this` 作为 `__parent` 传入了动态子帧（`fn_lookup_sym` / `p_raii_*`），导致根帧逃逸（[`AstConstProp.cpp:84-90`](../../../compiler/opt/AstConstProp.cpp)）；此时任何未引用槽位都可能经 `__parent` 链被动态子帧访问，不做死绑定消除是 **sound** 的。
-   - **独立问题**：虽然 `mem` 绑定本身必须保留，但 [`AstInline.cpp`](../../../compiler/opt/AstInline.cpp) 不应把大量 `max_added_nodes = 8192` 预算消耗在**未引用 `StructVal`/`AstProtoVal` 字段内部的 `#block`/`#branch` 克隆**上。实测 6 轮内 `mem` 在 `bench_loop` 白耗 `+1,284` 节点、在 `bench_calls` 白耗 `+2,377` 节点，同时 `bench_calls` 在 `r1..r5` 连续撞上 `skip_bud = 81, 44, 161, 269, 194`。
+   - **独立问题**：虽然 `mem` 绑定本身必须保留，且逃逸的 `StructVal` 不能被当成死代码禁用优化，但当前 [`AstInline.cpp`](../../../compiler/opt/AstInline.cpp) 按 DFS 前序先到先得消耗 `max_added_nodes = 8192`，导致排在根序列前面的 `mem`（以及其他 `StructVal` 定义体）优先抢占预算、饿死后续用户热代码。实测 6 轮内 `mem` 在 `bench_loop` 消耗 `+1,284` 节点、在 `bench_calls` 消耗 `+2,377` 节点，同时 `bench_calls` 在 `r1..r5` 连续撞上 `skip_bud = 81, 44, 161, 269, 194`。
 2. **暂不为消除 `#evaluate(#proto(op_raw))` 壳扩展 `CompilerCaps`**：
    - 不向 `capabilities.ast` 新增仅服务于单个 Layer 1 helper 的 `proto_body` 原语。优先解决真正制约运行时与优化器吞吐的结构瓶颈。
 
@@ -57,7 +57,7 @@
 | 优化器 | DAG 一致性闭包 `while (progress)` 全表扫描 `records` | `compiler/opt/AstConstProp.cpp:858-884` | **属实**（应改为 worklist） | Slice B |
 | 优化器 | `EscapeSink::record_store` 对标量/常量仍构造 `std::vector<SlotKey>` | `compiler/opt/AstConstPropLattice.cpp:87-103` | **属实** | Slice B |
 | 优化器 | `AstConstPropRewriter::rewrite_val` 无条件拷贝 `StructVal` | `compiler/opt/AstConstPropRewriter.cpp:158-167` | **属实**（应改为 CoW） | Slice B |
-| 优化器 | `AstInline::compute_scc_origins` 按 `(expr, owner)` 建 `unordered_set`；且盲目克隆未引用 `StructVal` | `compiler/opt/AstInline.cpp:101, 315-356` | **属实**（实测 `bench_calls` 连续 5 轮 `skip_bud`） | Slice B |
+| 优化器 | `AstInline::compute_scc_origins` 按 `(expr, owner)` 建 `unordered_set`；且 `max_added_nodes` 按 DFS 前序先到先得被排前的 `StructVal` 定义体抢占 | `compiler/opt/AstInline.cpp:101, 297-372` | **属实**（实测 `bench_calls` 连续 5 轮 `skip_bud`） | Slice B |
 | 运行时 | 静态帧仍走 C ABI（`lang_rt_push_static_frame` / `lang_rt_pop_frame` / `lang_rt_finish_static_frame_close`），阻断 SROA/Mem2Reg | `compiler/backend/LlvmStaticFrame.cpp:271, 311, 348` | **属实**（C++ 级性能核心卡点） | Slice C |
 | 运行时 | 每个 proto 调用都通过 `out_is_break` 内存指针传递并分支，且标量返回值走 `sret` | `compiler/backend/LlvmStaticFrame.cpp:189-195, 327` | **属实** | Slice C |
 | 运行时 | `scratch_stack` 的 mark/reset/alloc 经不透明 C ABI 调用 | `compiler/backend/LlvmBackend.cpp:154-180, 331-347` | **属实** | Slice C / Deferred |
@@ -112,7 +112,10 @@
 5. **`AstInline` 预算与图遍历治理**（`compiler/opt/AstInline.cpp`）：
    - `compute_scc_origins`（`:98-148`）：用稠密整数 ID 替代 `unordered_map`/`unordered_set` 跑 Tarjan，并按 proto body 缓存直接出边，消除 `visited_by_expr` 按 `(expr, owner)` 的重复遍历。
    - `body_node_count` 与 `clone_map`：复用 scratch buffer，避免每次调用重新分配哈希表。
-   - **停止向未引用 `StructVal` 字段克隆预算**（`:315-356`）：对于位于 `ValueExpr(StructVal)` 内部且没有直接调用上下文的 `#block`/`#branch`，默认不做 `blk_clone`（先做 `bench_calls` 与 `bench_mem_struct` 实测确认是否影响多态上下文分裂）。
+   - **（已证伪回滚）语法分级 `plan_budget`（Tier 0/1/2 + `body_sz` 升序）**：
+     - 在 `bench_mem_struct` / `bench_calls` 实测中，虽然 `skip_bud` 大幅下降（`bl` `r5`: `215→33`；`bc` `r1..r5`: `81/44/161/269/194 → 57/24/73/99/91`），但 **`bench_mem_struct` 运行退化 `+12.5%`（`164.33→184.81 ms`）、`bench_calls` 构建 `+7.5%` / 运行 `+3.8%`（`537.70→558.33 ms`）、`bench_loop` 构建 `+4.0%`（运行 `17.29→17.05 ms`）**。
+     - **根因**：(1) Lang 中用户函数/闭包（`{ __env; __code }`）、RAII 析构器（`__destroy`）和 `mem.move`/`mem.drop` 在语法上全是 `ValueExpr(StructVal/AstProtoVal)`，纯语法将之降级到 Tier 2 等价于同时降级几乎所有用户函数与热库方法；(2) `body_sz` 升序让大量 1–10 节点样板桩抢光预算，饿死真正能解锁折叠的中等函数（`bc` `r1`：`fold 334→213`、`br 4→2`）。已回滚该改动。
+   - **候选方向（选项 B，暂缓）**：不靠语法猜测，改由上一轮 `AstConstProp` 的 `records[e].visited`（真实从 `root` 可达调用的站点）向 `AstInline` 提供预算优先级信号（需评估是否扩展 `CompilerCaps` 的 `inline_small_protos` 入参）。
 
 #### B.2 Design Gate
 - **(a) 删除什么**：`DynamicFrame` 上的 `std::unordered_map<uint64_t, size_t>`、`AstConstProp` 热路径上对未修改外层帧与非递归调用的 `FrameEnv` 深拷贝、DAG 闭包全表重扫、`rewrite_val` 对未变更 `StructVal` 的无条件深拷贝。

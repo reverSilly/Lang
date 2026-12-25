@@ -5,8 +5,12 @@
 #include "../runtime/Runtime.h"
 #include "../utility/Overloaded.h"
 
+#include <ffi.h>
+
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -16,10 +20,29 @@
 using namespace reverSilly::Lang;
 using namespace reverSilly::Lang::Runtime;
 
+static_assert(
+    sizeof(Value) == 16 && offsetof(Value, shape_addr) == 0 && offsetof(Value, ptr) == 8,
+    "ProtoClosureCif expects Runtime::Value = { uint64_t shape_addr; uint8_t* ptr; }");
+
+struct ProtoClosureEntry {
+    ffi_closure* closure = nullptr;
+    void* code = nullptr;
+    uint64_t proto_addr = 0;
+};
+
 struct LangRtCtx {
     RuntimeContext rt;
+    // Address-stable storage for libffi closures backing dynamic FFI ProtoDesc variants.
+    std::deque<ProtoClosureEntry> proto_closures;
 
     LangRtCtx(size_t frame_bytes, size_t scratch_bytes) : rt(frame_bytes, scratch_bytes) {}
+    ~LangRtCtx() {
+        for (const ProtoClosureEntry& entry : proto_closures) {
+            if (entry.closure) ffi_closure_free(entry.closure);
+        }
+    }
+    LangRtCtx(const LangRtCtx&) = delete;
+    LangRtCtx& operator=(const LangRtCtx&) = delete;
 };
 
 namespace {
@@ -324,6 +347,71 @@ void lang_rt_write(LangRtCtx* ctx, Value dst_ptr_val, Value val) {
     aot_try([&] { ctx->rt.write(dst, val); return 0; });
 }
 
+} // extern "C"
+
+namespace {
+
+struct ProtoClosureCif {
+    ffi_type* val_elems[3];
+    ffi_type val_type{};
+    ffi_type* arg_types[2];
+    ffi_cif cif{};
+    bool ok = false;
+
+    ProtoClosureCif() {
+        val_elems[0] = &ffi_type_uint64;
+        val_elems[1] = &ffi_type_pointer;
+        val_elems[2] = nullptr;
+        val_type.size = 0;
+        val_type.alignment = 0;
+        val_type.type = FFI_TYPE_STRUCT;
+        val_type.elements = val_elems;
+        arg_types[0] = &ffi_type_pointer;
+        arg_types[1] = &ffi_type_pointer;
+        ok = (ffi_prep_cif(&cif, FFI_DEFAULT_ABI, 2, &val_type, arg_types) == FFI_OK);
+    }
+};
+
+void proto_closure_trampoline(ffi_cif*, void* ret, void** args, void* user_data) {
+    const auto* entry = static_cast<const ProtoClosureEntry*>(user_data);
+    auto* ctx = *static_cast<LangRtCtx**>(args[0]);
+    auto* out_is_break = *static_cast<uint8_t**>(args[1]);
+    Value out_val{};
+    aot_try([&] {
+        EvalOutcome out = eval_sync_proto(ctx->rt, entry->proto_addr);
+        if (out_is_break) *out_is_break = out.is_break ? 1 : 0;
+        out_val = out.value;
+        return 0;
+    });
+    std::memcpy(ret, &out_val, sizeof(Value));
+}
+
+uint64_t make_proto_closure(LangRtCtx* ctx, uint64_t proto_addr) {
+    static const ProtoClosureCif kCif;
+    if (!kCif.ok) {
+        throw std::runtime_error("#proto: failed to prepare libffi closure CIF");
+    }
+    void* code = nullptr;
+    auto* closure = static_cast<ffi_closure*>(ffi_closure_alloc(sizeof(ffi_closure), &code));
+    if (!closure || !code) {
+        if (closure) ffi_closure_free(closure);
+        throw std::runtime_error("#proto: ffi_closure_alloc failed");
+    }
+    ctx->proto_closures.push_back(ProtoClosureEntry{closure, code, proto_addr});
+    ProtoClosureEntry& entry = ctx->proto_closures.back();
+    if (ffi_prep_closure_loc(
+            closure, const_cast<ffi_cif*>(&kCif.cif), &proto_closure_trampoline, &entry, code) != FFI_OK) {
+        ffi_closure_free(closure);
+        ctx->proto_closures.pop_back();
+        throw std::runtime_error("#proto: ffi_prep_closure_loc failed");
+    }
+    return reinterpret_cast<uint64_t>(code);
+}
+
+} // namespace
+
+extern "C" {
+
 uint64_t lang_rt_proto_from_desc_addr(LangRtCtx* ctx, uint64_t desc_addr) {
     return aot_try([&] {
         if (auto cached = ctx->rt.proto_descs.cached_proto(desc_addr)) {
@@ -333,29 +421,25 @@ uint64_t lang_rt_proto_from_desc_addr(LangRtCtx* ctx, uint64_t desc_addr) {
         if (!desc) {
             throw std::runtime_error("#proto: invalid ProtoDesc handle");
         }
-        const uint64_t proto_addr = std::visit(Utility::Overloaded{
+        // AOT Prototype handles store an 8-byte LangAotProtoFn directly:
+        // AotFnDesc returns its compiled function address with zero wrapper/arena allocation,
+        // while FFI variants adapt through a cached libffi closure.
+        const uint64_t fn_addr = std::visit(Utility::Overloaded{
             [&](const AotFnDesc& af) -> uint64_t {
-                auto fn = reinterpret_cast<LangAotProtoFn>(af.fn_ptr);
-                if (!fn) {
+                if (!af.fn_ptr) {
                     throw std::runtime_error("#proto: null AotFnDesc function pointer");
                 }
-                return ctx->rt.prototypes.create_native(
-                    af.name,
-                    [ctx, fn](RuntimeContext&) -> EvalOutcome {
-                        uint8_t is_break = 0;
-                        Value out = fn(ctx, &is_break);
-                        return EvalOutcome{out, is_break != 0};
-                    });
+                return reinterpret_cast<uint64_t>(af.fn_ptr);
             },
             [&](const FfiExternDesc& fe) -> uint64_t {
                 NativeFn fn = ctx->rt.ffi_cache.materialize_extern(ctx->rt, fe.binding);
                 std::string label = fe.binding.lib_name.empty()
                     ? ("ffi:" + fe.binding.symbol_name)
                     : ("ffi:" + fe.binding.lib_name + ":" + fe.binding.symbol_name);
-                return ctx->rt.prototypes.create_native(std::move(label), std::move(fn));
+                return make_proto_closure(ctx, ctx->rt.prototypes.create_native(std::move(label), std::move(fn)));
             },
             [&](const FfiBindPtrDesc& fb) -> uint64_t {
-                return ctx->rt.prototypes.create_ffi_bind_ptr(fb.spec);
+                return make_proto_closure(ctx, ctx->rt.prototypes.create_ffi_bind_ptr(fb.spec));
             },
             [&](const AstProtoDesc&) -> uint64_t {
                 throw std::runtime_error("#proto: AstProtoDesc cannot be instantiated in AOT runtime");
@@ -364,8 +448,8 @@ uint64_t lang_rt_proto_from_desc_addr(LangRtCtx* ctx, uint64_t desc_addr) {
                 throw std::runtime_error("#proto: IntrinsicDesc cannot be instantiated in AOT runtime");
             },
         }, desc->payload);
-        ctx->rt.proto_descs.cache_proto(desc_addr, proto_addr);
-        return proto_addr;
+        ctx->rt.proto_descs.cache_proto(desc_addr, fn_addr);
+        return fn_addr;
     });
 }
 
@@ -376,12 +460,10 @@ Value lang_rt_make_proto(LangRtCtx* ctx, Value desc_val) {
 }
 
 Value lang_rt_eval_proto(LangRtCtx* ctx, Value proto_val, uint8_t* out_is_break) {
-    const uint64_t proto_addr = unbox<uint64_t>(ctx, proto_val, ctx->rt.shapes.prototype_shape, "#evaluate: argument must be a Prototype");
-    return aot_try([&] {
-        EvalOutcome out = eval_sync_proto(ctx->rt, proto_addr);
-        if (out_is_break) *out_is_break = out.is_break ? 1 : 0;
-        return out.value;
-    });
+    const auto fn = reinterpret_cast<LangAotProtoFn>(
+        unbox<uint64_t>(ctx, proto_val, ctx->rt.shapes.prototype_shape, "#evaluate: argument must be a Prototype"));
+    if (!fn) fatal_error("#evaluate: null Prototype function pointer");
+    return fn(ctx, out_is_break);
 }
 
 Value lang_rt_block(
@@ -392,10 +474,10 @@ Value lang_rt_block(
     const Value* seed_vals,
     const uint8_t* seed_muts,
     uint8_t* dst_ptr) {
-    const uint64_t proto_addr = unbox<uint64_t>(ctx, proto_val, ctx->rt.shapes.prototype_shape, "#block: first argument must be a Prototype");
-    return run_aot_block(ctx, seed_count, seed_syms, seed_vals, seed_muts, dst_ptr, [&] {
-        return eval_sync_proto(ctx->rt, proto_addr);
-    });
+    const auto fn = reinterpret_cast<LangAotProtoFn>(
+        unbox<uint64_t>(ctx, proto_val, ctx->rt.shapes.prototype_shape, "#block: first argument must be a Prototype"));
+    if (!fn) fatal_error("#block: null Prototype function pointer");
+    return lang_rt_block_fn(ctx, fn, seed_count, seed_syms, seed_vals, seed_muts, dst_ptr);
 }
 
 Value lang_rt_block_fn(
