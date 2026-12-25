@@ -438,10 +438,8 @@ Value close_frame_two_pass(
 
     if (total_sz > 0) {
         // Pass 1: forward compact (no internal padding; moves strictly toward lower addresses).
-        std::vector<uint64_t> tight_offs(n);
         uint64_t cur_tight = 0;
         for (size_t i = 0; i < n; ++i) {
-            tight_offs[i] = cur_tight;
             const auto* sub = reinterpret_cast<const ShapeLayout*>(closed_entries[i].sub_shape_addr());
             const uint64_t fsz = sub ? sub->size : 0;
             if (fsz > 0) {
@@ -461,7 +459,8 @@ Value close_frame_two_pass(
                 std::memset(aligned_dst + coff + fsz, 0, static_cast<size_t>(prev_end - (coff + fsz)));
             }
             if (fsz > 0) {
-                uint8_t* src = dst_ptr + tight_offs[i];
+                cur_tight -= fsz;
+                uint8_t* src = dst_ptr + cur_tight;
                 uint8_t* dst = aligned_dst + coff;
                 if (dst != src) std::memmove(dst, src, static_cast<size_t>(fsz));
             }

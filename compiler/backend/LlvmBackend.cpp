@@ -1373,12 +1373,14 @@ LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast, const LlvmEmitOptions& opts, c
     Detail::HybridLowerer lowerer(ctx, mod);
     lowerer.emit_entry(ast, analysis);
 
+#ifndef NDEBUG
     std::string verify_err;
     llvm::raw_string_ostream verify_os(verify_err);
     if (llvm::verifyModule(mod, &verify_os)) {
         verify_os.flush();
         throw std::runtime_error("LlvmBackend: LLVM module verification failed:\n" + verify_err);
     }
+#endif
 
     // Link needed @lang_bc_* definitions from embedded_ops.bc (ADR-0003 Decision 3).
     {
@@ -1405,11 +1407,13 @@ LlvmEmitResult emit_llvm(const Ast::ExprPtr& ast, const LlvmEmitOptions& opts, c
                 f.setLinkage(llvm::GlobalValue::InternalLinkage);
             }
         }
+#ifndef NDEBUG
         verify_err.clear();
         if (llvm::verifyModule(mod, &verify_os)) {
             verify_os.flush();
             throw std::runtime_error("LlvmBackend: LLVM module verification failed after linking pure ops:\n" + verify_err);
         }
+#endif
     }
 
     run_opt_pipeline(mod, tm.get(), opts.opt_level);
