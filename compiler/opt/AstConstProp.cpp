@@ -456,16 +456,37 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
         if (block_ext) fs.mark_external_effect();
         {
             auto& brec = records[block_expr];
-            const bool can_fold = !block_ext && bval.is_const();
             const uint8_t mut_b = is_mut ? static_cast<uint8_t>(*is_mut != 0) : 0;
-            if (!can_fold) {
+            const bool can_fold_const = !block_ext && bval.is_const();
+            Runtime::SymbolId field_sym = 0;
+            if (!block_ext && !can_fold_const) {
+                if (const auto* ss = std::get_if<SymbolicSlot>(&bval.data);
+                    ss && ss->field_path.empty() && ss->frame_id == fs.cur().frame_id) {
+                    if (const FieldEntry* fe = fs.cur().dyn.find_direct_slot(ss->offset);
+                        fe && fe->is_bound() && fe->slot_state() == SlotState::Live &&
+                        fe->mutability() == ss->mutability) {
+                        field_sym = fe->sym;
+                    }
+                }
+            }
+            if (!can_fold_const && field_sym == 0) {
                 brec.block_fold_dec = BlockFoldDec::KeepOriginal;
             } else if (brec.block_fold_dec == BlockFoldDec::Unvisited) {
-                brec.block_fold_dec = BlockFoldDec::FoldToAllocVal;
-                brec.block_fold_val = bval;
+                if (can_fold_const) {
+                    brec.block_fold_dec = BlockFoldDec::FoldToAllocVal;
+                    brec.block_fold_val = bval;
+                } else {
+                    brec.block_fold_dec = BlockFoldDec::FoldToThisField;
+                    brec.block_fold_sym = field_sym;
+                }
                 brec.block_fold_mut = mut_b;
             } else if (brec.block_fold_dec == BlockFoldDec::FoldToAllocVal) {
-                if (brec.block_fold_mut != mut_b || !abstract_values_equal(rt.shapes, brec.block_fold_val, bval)) {
+                if (!can_fold_const || brec.block_fold_mut != mut_b ||
+                    !abstract_values_equal(rt.shapes, brec.block_fold_val, bval)) {
+                    brec.block_fold_dec = BlockFoldDec::KeepOriginal;
+                }
+            } else if (brec.block_fold_dec == BlockFoldDec::FoldToThisField) {
+                if (can_fold_const || brec.block_fold_mut != mut_b || brec.block_fold_sym != field_sym) {
                     brec.block_fold_dec = BlockFoldDec::KeepOriginal;
                 }
             }
@@ -632,7 +653,7 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
 
         AbstractValue ret_in = AbstractValue::bottom();
         bool converged = false;
-        const bool skip_fp_iters = in_escaped_pass_ || !iter_in.cur().is_closed_world();
+        const bool skip_fp_iters = in_escaped_pass_ || iter_in.cur().has_untracked_binds;
         if (!skip_fp_iters) for (int iter = 0; iter < kMaxFixpointIters; ++iter) {
             FrameStack next_in = iter_in;
             if (act.back_acc) {
@@ -670,7 +691,9 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
         }
         if (!same_complete_frame_shape(cur_fs.cur(), iter_in.cur())) {
             cur_fs.cur().has_untracked_layout = true;
-            cur_fs.cur().has_untracked_binds = true;
+            if (!same_bound_frame_shape(cur_fs.cur(), iter_in.cur())) {
+                cur_fs.cur().has_untracked_binds = true;
+            }
             cur_fs.cur().invalidate_shape_cache();
         }
         fs = std::move(cur_fs);

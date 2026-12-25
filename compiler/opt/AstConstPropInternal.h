@@ -89,6 +89,7 @@ AbstractValue write_field_at(Utility::VirtualStack& pool, const ConstPropOptions
                              size_t depth = 0, EscapeSink* sink = nullptr);
 
 bool same_complete_frame_shape(const AbstractFrameShape& sa, const AbstractFrameShape& sb) noexcept;
+bool same_bound_frame_shape(const AbstractFrameShape& sa, const AbstractFrameShape& sb) noexcept;
 bool abstract_values_equal(const Runtime::ShapeArena& shapes, const AbstractValue& a, const AbstractValue& b) noexcept;
 AbstractValue join_values(Runtime::ShapeArena& shapes, const ConstPropOptions& opts,
                           const AbstractValue& a, const AbstractValue& b, size_t depth = 0,
@@ -242,7 +243,7 @@ void join_loop_stacks(Runtime::ShapeArena& shapes, const ConstPropOptions& opts,
                       EscapeSink* sink = nullptr);
 
 enum class BranchDec : uint8_t { Unvisited, FoldToThen, FoldToElse, KeepOriginal };
-enum class BlockFoldDec : uint8_t { Unvisited, FoldToAllocVal, KeepOriginal };
+enum class BlockFoldDec : uint8_t { Unvisited, FoldToAllocVal, FoldToThisField, KeepOriginal };
 enum class SlotAccessKind : uint8_t { None, Op };
 
 struct ExprRecord {
@@ -256,6 +257,7 @@ struct ExprRecord {
     bool else_proto = true;
     BlockFoldDec block_fold_dec = BlockFoldDec::Unvisited;
     AbstractValue block_fold_val = AbstractValue::bottom();
+    Runtime::SymbolId block_fold_sym = 0;
     uint8_t block_fold_mut = 0;
     struct SlotTargetSet {
         std::vector<SlotKey> slots;

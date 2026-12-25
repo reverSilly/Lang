@@ -1201,6 +1201,178 @@ void test_summary_preserves_symbolic_slot_across_alloc_id() {
     assert(ss->alloc_id != 0);
 }
 
+void test_loop_backedge_reallocated_slot_and_anon_temp_decoupling() {
+    auto wrap_p = [](ExprPtr e) { return B(BuiltinKind::Proto, {std::move(e)}); };
+    auto p_val = [](ExprPtr b) { return make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(b)})); };
+
+    // 1. Reallocating a named slot (drop + bind at same offset, bumped alloc_id)
+    //    across a tail-recursive loop back-edge must NOT poison has_untracked_binds
+    //    or has_untracked_layout (unified with #branch via merge_frame_env_slots).
+    {
+        auto th_after = B(BuiltinKind::This, {});
+        auto w_body = S({
+            B(BuiltinKind::Drop, {make_this_field("tmp")}),
+            make_bind("tmp", make_raw1(1)),
+            B(BuiltinKind::Branch, {
+                DynCond(),
+                P(B(BuiltinKind::Evaluate, {wrap_p(make_deref_field("__w"))})),
+                P(B(BuiltinKind::This, {})),
+            }),
+        });
+        auto prog = RunBlk({
+            make_bind("keep", make_raw8(42)),
+            make_bind("__w", p_val(w_body)),
+            make_bind("tmp", make_raw1(0)),
+            B(BuiltinKind::Evaluate, {wrap_p(make_deref_field("__w"))}),
+            th_after,
+            make_break(make_deref_field("keep")),
+        });
+        auto an = Opt::analyze_ast(prog);
+        const auto* ei = an.info(th_after.get());
+        assert(ei != nullptr);
+        const auto* sf = std::get_if<Opt::SymbolicFrame>(&ei->value.data);
+        assert(sf && sf->shape);
+        assert(!sf->shape->has_untracked_binds);
+        assert(!sf->shape->has_untracked_layout);
+        auto r = Opt::const_propagation(prog);
+        assert(r.stats.folded_constants >= 1);
+    }
+
+    // 2. An anonymous temporary slot on one branch inside a loop sets
+    //    has_untracked_layout = true, while keeping has_untracked_binds = false
+    //    so fixpoint still tracks named bindings like `keep`.
+    {
+        auto th_after = B(BuiltinKind::This, {});
+        auto w_body = S({
+            B(BuiltinKind::Branch, {
+                DynCond(),
+                P(S({
+                    B(BuiltinKind::AllocateVal, {make_raw8(9), make_raw1(0)}),
+                    B(BuiltinKind::Evaluate, {wrap_p(make_deref_field("__w"))}),
+                })),
+                P(B(BuiltinKind::This, {})),
+            }),
+        });
+        auto prog = RunBlk({
+            make_bind("keep", make_raw8(99)),
+            make_bind("__w", p_val(w_body)),
+            B(BuiltinKind::Evaluate, {wrap_p(make_deref_field("__w"))}),
+            th_after,
+            make_break(make_deref_field("keep")),
+        });
+        auto an = Opt::analyze_ast(prog);
+        const auto* ei = an.info(th_after.get());
+        assert(ei != nullptr);
+        const auto* sf = std::get_if<Opt::SymbolicFrame>(&ei->value.data);
+        assert(sf && sf->shape);
+        assert(sf->shape->has_untracked_layout);
+        assert(!sf->shape->has_untracked_binds);
+    }
+}
+
+void test_block_fold_to_this_field() {
+    auto getter_proto = P(make_break(
+        B(BuiltinKind::Field, {make_deref_field("__par"), make_deref_field("sym")})));
+
+    // 1. #move(#block(...)) -> #field(#this, x)
+    {
+        auto mv_get = B(BuiltinKind::Move, {B(BuiltinKind::Block, {
+            getter_proto, make_raw1(0),
+            make_symbol_expr("__par"), B(BuiltinKind::This, {}), make_raw1(0),
+            make_symbol_expr("sym"), make_symbol_expr("x"), make_raw1(0),
+        })});
+        auto prog = RunBlk({
+            make_bind("x", make_raw8(123), 1),
+            B(BuiltinKind::Write, {mv_get, make_raw8(456)}),
+            make_break(make_deref_field("x")),
+        });
+        auto r = Opt::const_propagation(prog);
+        assert(r.changed);
+        assert(r.stats.folded_constants >= 1);
+        assert(eval_snap(r.root).u64() == 456);
+    }
+
+    // 1b. Dynamic Write target via #move(#block(...)) must rewrite to #field(#this, x)
+    {
+        auto mv_get = B(BuiltinKind::Move, {B(BuiltinKind::Block, {
+            getter_proto, make_raw1(0),
+            make_symbol_expr("__par"), B(BuiltinKind::This, {}), make_raw1(0),
+            make_symbol_expr("sym"), make_symbol_expr("x"), make_raw1(0),
+        })});
+        auto prog = RunBlk({
+            make_bind("x", DynCond(), 1),
+            B(BuiltinKind::Write, {mv_get, DynCond()}),
+            make_break(make_deref_field("x")),
+        });
+        auto r = Opt::const_propagation(prog);
+        assert(r.changed);
+        assert(r.stats.folded_constants >= 1);
+        const auto* dr = std::get_if<Ast::BuiltinExpr>(&r.root->node);
+        assert(dr && dr->kind == BuiltinKind::Deref);
+        const auto* run_blk = std::get_if<Ast::BuiltinExpr>(&dr->args[0]->node);
+        assert(run_blk && run_blk->kind == BuiltinKind::Block);
+        const auto* run_p = std::get_if<Ast::BuiltinExpr>(&run_blk->args[0]->node);
+        const auto* run_pv = run_p ? std::get_if<Ast::ValueExpr>(&run_p->args[0]->node) : nullptr;
+        const auto* run_ap = run_pv ? std::get_if<Ast::AstProtoVal>(&run_pv->value.data) : nullptr;
+        assert(run_ap && run_ap->ast);
+        const auto* seq = std::get_if<Ast::SequenceExpr>(&run_ap->ast->node);
+        assert(seq);
+        bool saw_direct_field_write = false;
+        for (const auto& item : seq->items) {
+            const auto* wb = std::get_if<Ast::BuiltinExpr>(&item->node);
+            if (!wb || wb->kind != BuiltinKind::Write || wb->args.size() != 2) continue;
+            const auto* fl = std::get_if<Ast::BuiltinExpr>(&wb->args[0]->node);
+            if (fl && fl->kind == BuiltinKind::Field && fl->args.size() == 2) {
+                const auto* th = std::get_if<Ast::BuiltinExpr>(&fl->args[0]->node);
+                const auto* sv = std::get_if<Ast::ValueExpr>(&fl->args[1]->node);
+                const auto* sym = sv ? std::get_if<Ast::SymbolVal>(&sv->value.data) : nullptr;
+                if (th && th->kind == BuiltinKind::This && sym && sym->name == "x") {
+                    saw_direct_field_write = true;
+                }
+            }
+        }
+        assert(saw_direct_field_write);
+    }
+
+    // 2. Standalone #block(...) -> #allocate_val(#field(#this, x), 0)
+    {
+        auto raw_blk = B(BuiltinKind::Block, {
+            getter_proto, make_raw1(0),
+            make_symbol_expr("__par"), B(BuiltinKind::This, {}), make_raw1(0),
+            make_symbol_expr("sym"), make_symbol_expr("x"), make_raw1(0),
+        });
+        auto prog = RunBlk({
+            make_bind("x", make_raw8(77), 1),
+            make_bind("p", make_deref(raw_blk)),
+            make_break(make_deref(make_deref_field("p"))),
+        });
+        auto r = Opt::const_propagation(prog);
+        assert(r.changed);
+        assert(eval_snap(r.root).u64() == 77);
+    }
+
+    // 3. Shared #block returning different fields (`x` vs `y`) stays KeepOriginal.
+    {
+        auto shared_get = B(BuiltinKind::Block, {
+            P(make_break(B(BuiltinKind::Field, {make_deref_field("__par"), make_deref_field("sym")}))),
+            make_raw1(0),
+            make_symbol_expr("__par"), B(BuiltinKind::This, {}), make_raw1(0),
+            make_symbol_expr("sym"), make_deref_field("which"), make_raw1(0),
+        });
+        auto prog = RunBlk({
+            make_bind("x", make_raw8(11), 1),
+            make_bind("y", make_raw8(22), 1),
+            make_bind("which", make_symbol_expr("x"), 1),
+            make_bind("a", make_deref(B(BuiltinKind::Move, {shared_get}))),
+            B(BuiltinKind::Write, {make_this_field("which"), make_symbol_expr("y")}),
+            make_bind("b", make_deref(B(BuiltinKind::Move, {shared_get}))),
+            make_break(make_deref_field("b")),
+        });
+        auto r = Opt::const_propagation(prog);
+        assert(eval_snap(r.root).u64() == 22);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1222,6 +1394,8 @@ int main() {
     test_rfc012_slice3_closed_root_top_params();
     test_repeated_identical_block_summary_stays_static();
     test_summary_preserves_symbolic_slot_across_alloc_id();
+    test_loop_backedge_reallocated_slot_and_anon_temp_decoupling();
+    test_block_fold_to_this_field();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;
 }

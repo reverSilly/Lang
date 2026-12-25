@@ -118,7 +118,8 @@ public:
             }
             const ExprRecord* rec = rec_of(expr.get());
             if (b->kind == Ast::BuiltinKind::Block && rec &&
-                rec->block_fold_dec == BlockFoldDec::FoldToAllocVal && rec->block_fold_val.is_const()) {
+                ((rec->block_fold_dec == BlockFoldDec::FoldToAllocVal && rec->block_fold_val.is_const()) ||
+                 (rec->block_fold_dec == BlockFoldDec::FoldToThisField && rec->block_fold_sym != 0))) {
                 changed = true;
                 ++stats.folded_constants;
                 std::vector<Ast::ExprPtr> kept;
@@ -283,26 +284,66 @@ public:
                 }
             }
 
-            // Constant #block with no external side effects -> #allocate_val(C, is_mut).
+            auto make_this_field = [&](Runtime::SymbolId sym_id) -> Ast::ExprPtr {
+                std::string_view nm = rt.symbols.name(sym_id);
+                if (nm.empty()) return nullptr;
+                auto th = Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::This, std::vector<Ast::ExprPtr>{});
+                auto sym_e = Ast::make_symbol_expr(std::string(nm));
+                return Ast::make_expr<Ast::BuiltinExpr>(
+                    Ast::BuiltinKind::Field, std::vector<Ast::ExprPtr>{std::move(th), std::move(sym_e)});
+            };
+
+            // Effect-free #block returning a known constant -> #allocate_val(C, is_mut),
+            // or returning a live named slot of #this -> #allocate_val(#field(#this, sym), is_mut).
             if (b->kind == Ast::BuiltinKind::Block && rec &&
-                rec->block_fold_dec == BlockFoldDec::FoldToAllocVal && rec->block_fold_val.is_const()) {
+                ((rec->block_fold_dec == BlockFoldDec::FoldToAllocVal && rec->block_fold_val.is_const()) ||
+                 (rec->block_fold_dec == BlockFoldDec::FoldToThisField && rec->block_fold_sym != 0))) {
                 try {
-                    bool vc = false;
-                    Ast::AstValue av = rewrite_val(reify_ast_value(rt, std::get<Value>(rec->block_fold_val.data)), vc);
-                    Ast::ExprPtr val_e = Ast::make_expr<Ast::ValueExpr>(std::move(av));
-                    uint8_t mut_b = rec->block_fold_mut; Ast::ExprPtr mut_e = Ast::make_expr<Ast::ValueExpr>(reify_ast_value(rt, Value{rt.shapes.raw1_shape, &mut_b}));
-                    Ast::ExprPtr alloc_e = Ast::make_expr<Ast::BuiltinExpr>(
-                        Ast::BuiltinKind::AllocateVal, std::vector<Ast::ExprPtr>{std::move(val_e), std::move(mut_e)});
-                    std::vector<Ast::ExprPtr> out_seq;
-                    for (const auto& arg : b->args) {
-                        if (Ast::ExprPtr eff = rewrite_for_effect(arg)) out_seq.push_back(std::move(eff));
+                    Ast::ExprPtr val_e;
+                    if (rec->block_fold_dec == BlockFoldDec::FoldToAllocVal) {
+                        bool vc = false;
+                        Ast::AstValue av = rewrite_val(reify_ast_value(rt, std::get<Value>(rec->block_fold_val.data)), vc);
+                        val_e = Ast::make_expr<Ast::ValueExpr>(std::move(av));
+                    } else {
+                        val_e = make_this_field(rec->block_fold_sym);
                     }
-                    out_seq.push_back(std::move(alloc_e));
-                    changed = true;
-                    ++stats.folded_constants;
-                    res = (out_seq.size() == 1) ? std::move(out_seq[0]) : Ast::make_expr<Ast::SequenceExpr>(std::move(out_seq));
-                    return memo.emplace(expr.get(), std::move(res)).first->second;
+                    if (val_e) {
+                        uint8_t mut_b = rec->block_fold_mut;
+                        Ast::ExprPtr mut_e = Ast::make_expr<Ast::ValueExpr>(reify_ast_value(rt, Value{rt.shapes.raw1_shape, &mut_b}));
+                        Ast::ExprPtr alloc_e = Ast::make_expr<Ast::BuiltinExpr>(
+                            Ast::BuiltinKind::AllocateVal, std::vector<Ast::ExprPtr>{std::move(val_e), std::move(mut_e)});
+                        std::vector<Ast::ExprPtr> out_seq;
+                        for (const auto& arg : b->args) {
+                            if (Ast::ExprPtr eff = rewrite_for_effect(arg)) out_seq.push_back(std::move(eff));
+                        }
+                        out_seq.push_back(std::move(alloc_e));
+                        changed = true;
+                        ++stats.folded_constants;
+                        res = (out_seq.size() == 1) ? std::move(out_seq[0]) : Ast::make_expr<Ast::SequenceExpr>(std::move(out_seq));
+                        return memo.emplace(expr.get(), std::move(res)).first->second;
+                    }
                 } catch (const std::runtime_error&) {}
+            }
+
+            // #move(#block(...)) where #block is FoldToThisField -> (arg_effects... ; #field(#this, sym)).
+            if (b->kind == Ast::BuiltinKind::Move && b->args.size() == 1 && rec && !rec->may_trap_self) {
+                if (const auto* blk = std::get_if<Ast::BuiltinExpr>(&b->args[0]->node);
+                    blk && blk->kind == Ast::BuiltinKind::Block) {
+                    const ExprRecord* brec = rec_of(b->args[0].get());
+                    if (brec && brec->block_fold_dec == BlockFoldDec::FoldToThisField && brec->block_fold_sym != 0) {
+                        if (Ast::ExprPtr fld_e = make_this_field(brec->block_fold_sym)) {
+                            std::vector<Ast::ExprPtr> out_seq;
+                            for (const auto& arg : blk->args) {
+                                if (Ast::ExprPtr eff = rewrite_for_effect(arg)) out_seq.push_back(std::move(eff));
+                            }
+                            out_seq.push_back(std::move(fld_e));
+                            changed = true;
+                            ++stats.folded_constants;
+                            res = (out_seq.size() == 1) ? std::move(out_seq[0]) : Ast::make_expr<Ast::SequenceExpr>(std::move(out_seq));
+                            return memo.emplace(expr.get(), std::move(res)).first->second;
+                        }
+                    }
+                }
             }
 
             // Constant #deref(p) -> (p_eff ; C) and constant #move(p) -> (#drop(p) ; C).
