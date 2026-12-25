@@ -171,6 +171,33 @@ public:
         return av;
     }
 
+    bool contains_ancestor_proto(const Ast::AstValue& av) const noexcept {
+        if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av.data)) {
+            return ap->ast && ancestor_protos.contains(ap->ast.get());
+        }
+        if (const auto* sv = std::get_if<Ast::StructVal>(&av.data)) {
+            for (const auto& f : sv->fields) {
+                if (contains_ancestor_proto(f.value)) return true;
+            }
+        }
+        return false;
+    }
+
+    // Single exit for reifying compile-time Values into AST constants.
+    // Never materialize an AstProtoVal whose AST is currently in ancestor_protos,
+    // since the rewritten version does not exist yet and embedding the old pointer
+    // splits the proto into mixed old/new versions.
+    std::optional<Ast::AstValue> try_reify_const_value(const Value& v) {
+        try {
+            Ast::AstValue av = reify_ast_value(rt, v);
+            if (contains_ancestor_proto(av)) return std::nullopt;
+            bool vc = false;
+            return rewrite_val(av, vc);
+        } catch (const std::runtime_error&) {
+            return std::nullopt;
+        }
+    }
+
     static bool is_canonical_proto_target(const Ast::ExprPtr& target) noexcept {
         const auto* b = target ? std::get_if<Ast::BuiltinExpr>(&target->node) : nullptr;
         return b && b->kind == Ast::BuiltinKind::Proto && b->args.size() == 1 && b->args[0] &&
@@ -218,14 +245,12 @@ public:
 
         // Rule 2: Pure constant folding via Runtime::reify_ast_value.
         if (rec && !std::holds_alternative<Ast::ValueExpr>(expr->node) && rec->pure && rec->summary.is_const()) {
-            try {
-                bool vc = false;
-                Ast::AstValue av = rewrite_val(reify_ast_value(rt, std::get<Value>(rec->summary.data)), vc);
-                Ast::ExprPtr folded = Ast::make_expr<Ast::ValueExpr>(std::move(av));
+            if (auto av = try_reify_const_value(std::get<Value>(rec->summary.data))) {
+                Ast::ExprPtr folded = Ast::make_expr<Ast::ValueExpr>(std::move(*av));
                 changed = true;
                 ++stats.folded_constants;
                 return memo.emplace(expr.get(), std::move(folded)).first->second;
-            } catch (const std::runtime_error&) {}
+            }
         }
 
         Ast::ExprPtr res = expr;
@@ -304,9 +329,9 @@ public:
                 try {
                     Ast::ExprPtr val_e;
                     if (rec->block_fold_dec == BlockFoldDec::FoldToAllocVal) {
-                        bool vc = false;
-                        Ast::AstValue av = rewrite_val(reify_ast_value(rt, std::get<Value>(rec->block_fold_val.data)), vc);
-                        val_e = Ast::make_expr<Ast::ValueExpr>(std::move(av));
+                        if (auto av = try_reify_const_value(std::get<Value>(rec->block_fold_val.data))) {
+                            val_e = Ast::make_expr<Ast::ValueExpr>(std::move(*av));
+                        }
                     } else {
                         val_e = make_this_field(rec->block_fold_sym);
                     }
@@ -352,10 +377,8 @@ public:
             // Constant #deref(p) -> (p_eff ; C) and constant #move(p) -> (#drop(p) ; C).
             if ((b->kind == Ast::BuiltinKind::Deref || b->kind == Ast::BuiltinKind::Move) &&
                 b->args.size() == 1 && rec && !rec->may_trap_self && rec->summary.is_const()) {
-                try {
-                    bool vc = false;
-                    Ast::AstValue av = rewrite_val(reify_ast_value(rt, std::get<Value>(rec->summary.data)), vc);
-                    Ast::ExprPtr c_e = Ast::make_expr<Ast::ValueExpr>(std::move(av));
+                if (auto av = try_reify_const_value(std::get<Value>(rec->summary.data))) {
+                    Ast::ExprPtr c_e = Ast::make_expr<Ast::ValueExpr>(std::move(*av));
                     changed = true;
                     ++stats.folded_constants;
                     if (b->kind == Ast::BuiltinKind::Deref) {
@@ -372,7 +395,7 @@ public:
                             std::vector<Ast::ExprPtr>{std::move(drop_n), std::move(c_e)});
                     }
                     return memo.emplace(expr.get(), std::move(res)).first->second;
-                } catch (const std::runtime_error&) {}
+                }
             }
 
             // Rule 1: Constant #branch pruning (evaluation & validation separated).

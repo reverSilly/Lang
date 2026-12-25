@@ -1398,6 +1398,97 @@ void test_block_fold_to_this_field() {
     }
 }
 
+void test_self_recursive_proto_rewrite_no_split() {
+    auto wrap_p = [](ExprPtr e) { return B(BuiltinKind::Proto, {std::move(e)}); };
+    auto make_proto_val = [](ExprPtr body, uint64_t origin_id) {
+        return make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(body), origin_id}));
+    };
+    auto collect_origin_asts = [](const ExprPtr& root, uint64_t origin_id) {
+        std::vector<const Expr*> asts;
+        std::unordered_set<const Expr*> seen_expr;
+        std::unordered_set<const Expr*> seen_ast;
+        std::function<void(const Expr*)> walk = [&](const Expr* e) {
+            if (!e || !seen_expr.insert(e).second) return;
+            if (const auto* b = std::get_if<BuiltinExpr>(&e->node)) {
+                for (const auto& a : b->args) walk(a.get());
+            } else if (const auto* sq = std::get_if<SequenceExpr>(&e->node)) {
+                for (const auto& it : sq->items) walk(it.get());
+            } else if (const auto* ve = std::get_if<ValueExpr>(&e->node)) {
+                std::function<void(const AstValue&)> wv = [&](const AstValue& av) {
+                    if (const auto* ap = std::get_if<AstProtoVal>(&av.data); ap && ap->ast) {
+                        if (ap->origin_id == origin_id && seen_ast.insert(ap->ast.get()).second) {
+                            asts.push_back(ap->ast.get());
+                        }
+                        walk(ap->ast.get());
+                    } else if (const auto* sv = std::get_if<StructVal>(&av.data)) {
+                        for (const auto& f : sv->fields) wv(f.value);
+                    }
+                };
+                wv(ve->value);
+            }
+        };
+        walk(root.get());
+        return asts;
+    };
+
+    // Nested 2-level while-style loops with shared entry/tail ev_rec nodes and
+    // foldable arithmetic inside both bodies (forces both protos to rewrite).
+    const uint64_t outer_origin = Ast::alloc_proto_origin_id();
+    const uint64_t inner_origin = Ast::alloc_proto_origin_id();
+    auto fold_add = []() {
+        return I(AstIntBinOp{IntBinKind::Add, 8, "c1", "c2"});
+    };
+
+    auto inner_ev = B(BuiltinKind::Evaluate, {wrap_p(make_deref_field("w_in"))});
+    auto inner_body = B(BuiltinKind::Branch, {
+        DynCond(),
+        P(S({
+            B(BuiltinKind::Write, {make_this_field("out"), fold_add()}),
+            inner_ev,
+        })),
+        P(B(BuiltinKind::This, {})),
+    });
+    auto inner_loop = S({
+        make_bind("w_in", make_proto_val(inner_body, inner_origin)),
+        inner_ev,
+        B(BuiltinKind::Drop, {make_this_field("w_in")}),
+    });
+
+    auto outer_ev = B(BuiltinKind::Evaluate, {wrap_p(make_deref_field("w_out"))});
+    auto outer_body = B(BuiltinKind::Branch, {
+        DynCond(),
+        P(S({
+            B(BuiltinKind::Write, {make_this_field("out"), fold_add()}),
+            inner_loop,
+            outer_ev,
+        })),
+        P(B(BuiltinKind::This, {})),
+    });
+    auto prog = RunBlk({
+        make_bind("c1", make_raw8(1)),
+        make_bind("c2", make_raw8(2)),
+        make_bind("out", make_raw8(0), 1),
+        make_bind("w_out", make_proto_val(outer_body, outer_origin)),
+        outer_ev,
+        B(BuiltinKind::Drop, {make_this_field("w_out")}),
+        make_break(make_deref_field("out")),
+    });
+
+    auto r = Opt::const_propagation(prog);
+    assert(r.stats.folded_constants >= 2);
+    assert(collect_origin_asts(r.root, outer_origin).size() == 1);
+    assert(collect_origin_asts(r.root, inner_origin).size() == 1);
+
+    auto an = Opt::analyze_ast(r.root);
+    for (const auto& [k, v] : an.frame_exprs) {
+        if (const auto* sv = std::get_if<Opt::ShapedValue>(&v.data);
+            sv && sv->layout == reinterpret_cast<const Runtime::ShapeLayout*>(an.rt->shapes.prototype_shape)) {
+            const auto* b = std::get_if<BuiltinExpr>(&k.expr->node);
+            assert(!(b && b->kind == BuiltinKind::Proto));
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1421,6 +1512,7 @@ int main() {
     test_summary_preserves_symbolic_slot_across_alloc_id();
     test_loop_backedge_reallocated_slot_and_anon_temp_decoupling();
     test_block_fold_to_this_field();
+    test_self_recursive_proto_rewrite_no_split();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;
 }
