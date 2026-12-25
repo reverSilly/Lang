@@ -67,7 +67,8 @@ public:
     std::unordered_map<DiagKey, size_t, DiagKeyHash> diag_index_;
     std::unordered_map<const Ast::Expr*, ExprRecord> records;
     std::unordered_map<const Ast::Expr*, FrameSummary> frame_summaries;
-    std::unordered_map<IntrinsicSiteKey, const Runtime::ShapeLayout*, IntrinsicSiteKeyHash> intrinsic_frame_shapes;
+    std::unordered_map<FrameExprKey, AbstractValue, FrameExprKeyHash> frame_expr_vals;
+    std::unordered_map<FrameExprKey, const Runtime::ShapeLayout*, FrameExprKeyHash> intrinsic_frame_shapes;
     EscapeSink escape;
 
     Analyzer(Runtime::RuntimeContext& r, Utility::VirtualStack& p, const ConstPropOptions& o,
@@ -179,25 +180,33 @@ private:
 
     AbstractValue unit_val() const noexcept { return AbstractValue::constant(Runtime::Value{rt.shapes.unit_shape, nullptr}); }
 
-    void record_expr(const Ast::Expr* e, const AbstractValue& val, bool pure) {
-        auto& r = records[e];
-        if (!r.visited) { r.visited = true; r.summary = val; r.pure = pure; return; }
-        r.pure = r.pure && pure;
-        // r.summary is read-only (never fed back into FrameStack/resolve_slot/EscapeSink).
-        // Preserve SymbolicSlot when only alloc_id differs so fixpoint/branch re-visits at the
-        // same physical slot do not poison StaticAnalysis/LlvmStaticFrame into pointer_shape.
-        if (const auto* pa = std::get_if<SymbolicSlot>(&r.summary.data)) {
+    void record_frame_expr(uint32_t frame_id, const Ast::Expr* e, const AbstractValue& val) {
+        if (std::holds_alternative<Ast::ValueExpr>(e->node)) return;
+        auto [it, inserted] = frame_expr_vals.emplace(FrameExprKey{frame_id, e}, val);
+        if (inserted) return;
+        AbstractValue& dst = it->second;
+        // Preserve SymbolicSlot when only alloc_id differs within the same frame so fixpoint/branch
+        // re-visits at the same physical slot do not poison StaticAnalysis/LlvmStaticFrame into pointer_shape.
+        if (const auto* pa = std::get_if<SymbolicSlot>(&dst.data)) {
             if (const auto* pb = std::get_if<SymbolicSlot>(&val.data);
                 pb && pa->frame_id == pb->frame_id && pa->offset == pb->offset &&
                 pa->field_path == pb->field_path && pa->target_shape == pb->target_shape &&
                 pa->mutability == pb->mutability) {
-                r.summary = AbstractValue::sym_slot({
+                dst = AbstractValue::sym_slot({
                     pa->frame_id, pa->offset, std::min(pa->alloc_id, pb->alloc_id),
                     pa->field_path, pa->target_shape, pa->mutability,
                 });
                 return;
             }
         }
+        dst = join_values(rt.shapes, opts, dst, val, 0, nullptr);
+    }
+
+    void record_expr(uint32_t frame_id, const Ast::Expr* e, const AbstractValue& val, bool pure) {
+        record_frame_expr(frame_id, e, val);
+        auto& r = records[e];
+        if (!r.visited) { r.visited = true; r.summary = val; r.pure = pure; return; }
+        r.pure = r.pure && pure;
         r.summary = join_values(rt.shapes, opts, r.summary, val, 0, nullptr);
     }
 

@@ -203,16 +203,16 @@ struct ConstPropStats {
     size_t eliminated_dead_writes = 0;
 };
 
-struct IntrinsicSiteKey {
+struct FrameExprKey {
     uint32_t frame_id = 0;
-    const Ast::Expr* site = nullptr;
-    bool operator==(const IntrinsicSiteKey&) const noexcept = default;
+    const Ast::Expr* expr = nullptr;
+    bool operator==(const FrameExprKey&) const noexcept = default;
 };
 
-struct IntrinsicSiteKeyHash {
-    size_t operator()(const IntrinsicSiteKey& k) const noexcept {
+struct FrameExprKeyHash {
+    size_t operator()(const FrameExprKey& k) const noexcept {
         const size_t h1 = std::hash<uint32_t>{}(k.frame_id);
-        const size_t h2 = std::hash<const Ast::Expr*>{}(k.site);
+        const size_t h2 = std::hash<const Ast::Expr*>{}(k.expr);
         return h1 ^ (h2 + 0x9e3779b97f4a7c15ULL + (h1 << 6) + (h1 >> 2));
     }
 };
@@ -226,13 +226,20 @@ struct ConstPropAnalysis {
     std::shared_ptr<Runtime::RuntimeContext> rt;
     std::shared_ptr<Utility::VirtualStack> const_pool;
     std::unordered_map<const Ast::Expr*, ExprInfo> exprs;
-    std::unordered_map<IntrinsicSiteKey, const Runtime::ShapeLayout*, IntrinsicSiteKeyHash> intrinsic_frames;
+    std::unordered_map<FrameExprKey, AbstractValue, FrameExprKeyHash> frame_exprs;
+    std::unordered_map<FrameExprKey, const Runtime::ShapeLayout*, FrameExprKeyHash> intrinsic_frames;
     std::shared_ptr<const Detail::RewritePlan> rewrite_plan;
 
     const ExprInfo* info(const Ast::Expr* e) const noexcept {
         if (!e) return nullptr;
         auto it = exprs.find(e);
         return it != exprs.end() ? &it->second : nullptr;
+    }
+
+    const AbstractValue* frame_expr(uint32_t frame_id, const Ast::Expr* e) const noexcept {
+        if (!e) return nullptr;
+        auto it = frame_exprs.find(FrameExprKey{frame_id, e});
+        return it != frame_exprs.end() ? &it->second : nullptr;
     }
 
     const FrameSummary* frame(const Ast::Expr* blk) const noexcept {
@@ -242,7 +249,7 @@ struct ConstPropAnalysis {
 
     const Runtime::ShapeLayout* intrinsic_frame(uint32_t frame_id, const Ast::Expr* site) const noexcept {
         if (!site || frame_id == 0) return nullptr;
-        auto it = intrinsic_frames.find(IntrinsicSiteKey{frame_id, site});
+        auto it = intrinsic_frames.find(FrameExprKey{frame_id, site});
         return it != intrinsic_frames.end() ? it->second : nullptr;
     }
 

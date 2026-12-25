@@ -79,12 +79,12 @@
 .input cp_frame_layout_ok
 .decl cp_frame_has_closed_shape(f: number)
 .input cp_frame_has_closed_shape
-.decl cp_expr_ptr_frame(e: number, target_f: number)
-.input cp_expr_ptr_frame
-.decl cp_expr_ptr_slot(e: number, target_f: number)
-.input cp_expr_ptr_slot
-.decl cp_expr_ptr_unknown(e: number)
-.input cp_expr_ptr_unknown
+.decl cp_frame_ptr_frame(f: number, e: number, target_f: number)
+.input cp_frame_ptr_frame
+.decl cp_frame_ptr_slot(f: number, e: number, target_f: number)
+.input cp_frame_ptr_slot
+.decl cp_frame_ptr_unknown(f: number, e: number)
+.input cp_frame_ptr_unknown
 
 // ============================================================================
 // Stratum 1: Positive Fixpoint (Call Graph, Frames, Fallthrough, Safety)
@@ -160,13 +160,13 @@ proto_may_fallthrough(p, f) :- proto_runs_in(p, f), is_ast_proto(p), proto_root(
 proto_may_fallthrough(p, f) :- proto_runs_in(p, f), is_non_ast_proto(p).
 
 // Escape & coroutine suspension propagation (only #resume can suspend & expose ancestor frames)
-.decl ptr_into_frame(e: number, target_f: number)
-ptr_into_frame(e, tf) :- cp_expr_ptr_frame(e, tf).
-ptr_into_frame(e, tf) :- cp_expr_ptr_slot(e, tf).
+.decl ptr_into_frame(f: number, e: number, target_f: number)
+ptr_into_frame(f, e, tf) :- cp_frame_ptr_frame(f, e, tf).
+ptr_into_frame(f, e, tf) :- cp_frame_ptr_slot(f, e, tf).
 
 .decl frame_escapes(f: number)
 frame_escapes(target_f) :-
-    active_builtin(_, r, K_RESUME), expr_arg(r, 1, val_e), ptr_into_frame(val_e, target_f).
+    active_builtin(f, r, K_RESUME), expr_arg(r, 1, val_e), ptr_into_frame(f, val_e, target_f).
 frame_escapes(f) :-
     proto_runs_in(p, f), proto_may_escape_this(p).
 
@@ -209,9 +209,9 @@ frame_has_non_mono_call(f) :-
 .decl frame_disqualified(f: number)
 frame_disqualified(f) :- is_block_frame(f), !cp_frame_layout_ok(f).
 frame_disqualified(f) :- is_block_frame(f), !frame_always_breaks(f), !cp_frame_has_closed_shape(f).
-frame_disqualified(f) :- active_builtin(f, t, K_THIS), cp_expr_ptr_unknown(t).
-frame_disqualified(f) :- active_builtin(f, t, K_THIS), cp_expr_ptr_frame(t, tf), tf != f.
-frame_disqualified(f) :- (active_builtin(f, a, K_BLOCK) ; active_builtin(f, a, K_ALLOCATE) ; active_builtin(f, a, K_ALLOCATE_VAL)), !cp_expr_ptr_slot(a, f).
+frame_disqualified(f) :- active_builtin(f, t, K_THIS), cp_frame_ptr_unknown(f, t).
+frame_disqualified(f) :- active_builtin(f, t, K_THIS), cp_frame_ptr_frame(f, t, tf), tf != f.
+frame_disqualified(f) :- (active_builtin(f, a, K_BLOCK) ; active_builtin(f, a, K_ALLOCATE) ; active_builtin(f, a, K_ALLOCATE_VAL)), !cp_frame_ptr_slot(f, a, f).
 frame_disqualified(f) :- frame_escapes(f).
 frame_disqualified(f) :- frame_may_suspend(f).
 frame_disqualified(f) :- frame_has_non_mono_call(f).
@@ -220,10 +220,10 @@ frame_disqualified(f) :- is_block_frame(f), monomorphic_block(f, bp), !is_ast_pr
 // Cross-frame #drop/#move guard: same-frame static #drop/#move is allowed; ancestor #drop/#move disqualifies target/ancestors.
 frame_disqualified(target_f) :-
     (active_builtin(f, d, K_DROP) ; active_builtin(f, d, K_MOVE)), expr_arg(d, 0, ptr_e),
-    cp_expr_ptr_slot(ptr_e, target_f), target_f != f.
+    cp_frame_ptr_slot(f, ptr_e, target_f), target_f != f.
 frame_disqualified(anc) :-
     (active_builtin(f, d, K_DROP) ; active_builtin(f, d, K_MOVE)), expr_arg(d, 0, ptr_e),
-    cp_expr_ptr_unknown(ptr_e), frame_ancestor(f, anc).
+    cp_frame_ptr_unknown(f, ptr_e), frame_ancestor(f, anc).
 
 .decl static_frame(f: number)
 .output static_frame
@@ -238,7 +238,7 @@ sf_needs_runtime_frame(f) :- active_builtin(f, _, K_RESUME).
 sf_needs_runtime_frame(f) :- active_builtin(f, _, K_CORO_ROOT_FRAME).
 sf_needs_runtime_frame(f) :-
     (active_builtin(f, e, K_TOUCH) ; active_builtin(f, e, K_DROP) ; active_builtin(f, e, K_MOVE)),
-    expr_arg(e, 0, p), !cp_expr_ptr_slot(p, f).
+    expr_arg(e, 0, p), !cp_frame_ptr_slot(f, p, f).
 sf_needs_runtime_frame(f) :-
     active_builtin(f, b, K_BLOCK), !static_frame(b).
 sf_needs_runtime_frame(anc) :-

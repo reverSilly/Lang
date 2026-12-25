@@ -91,31 +91,39 @@ private:
             ? reinterpret_cast<const Runtime::ShapeLayout*>(cp.rt->shapes.pointer_shape)
             : nullptr;
 
-        for (const auto& [expr, ei] : cp.exprs) {
-            const Opt::AbstractValue& val = ei.value;
-            auto eid_opt = idx.expr_id(expr);
+        for (const auto& [key, val] : cp.frame_exprs) {
+            auto owner_it = cp_fid_to_eid.find(key.frame_id);
+            if (owner_it == cp_fid_to_eid.end()) continue;
+            auto eid_opt = idx.expr_id(key.expr);
             if (!eid_opt) continue;
+            const int32_t owner_eid = owner_it->second;
             const int32_t eid = *eid_opt;
 
             if (const auto* sf = std::get_if<Opt::SymbolicFrame>(&val.data)) {
                 if (auto fit = cp_fid_to_eid.find(sf->frame_id); sf->shape && sf->shape->is_complete() && fit != cp_fid_to_eid.end()) {
-                    out_.cp_expr_ptr_frame.emplace_back(eid, fit->second);
+                    out_.cp_frame_ptr_frame.emplace_back(owner_eid, eid, fit->second);
                 } else {
-                    out_.cp_expr_ptr_unknown.push_back(eid);
+                    out_.cp_frame_ptr_unknown.emplace_back(owner_eid, eid);
                 }
             } else if (const auto* ss = std::get_if<Opt::SymbolicSlot>(&val.data)) {
                 if (ss->alloc_id != 0) {
                     if (auto fit = cp_fid_to_eid.find(ss->frame_id); fit != cp_fid_to_eid.end()) {
-                        out_.cp_expr_ptr_slot.emplace_back(eid, fit->second);
+                        out_.cp_frame_ptr_slot.emplace_back(owner_eid, eid, fit->second);
                     } else {
-                        out_.cp_expr_ptr_unknown.push_back(eid);
+                        out_.cp_frame_ptr_unknown.emplace_back(owner_eid, eid);
                     }
                 } else {
-                    out_.cp_expr_ptr_unknown.push_back(eid);
+                    out_.cp_frame_ptr_unknown.emplace_back(owner_eid, eid);
                 }
             } else if (val.is_top() || (cp.rt && val.shape_layout(cp.rt->shapes) == ptr_sl)) {
-                out_.cp_expr_ptr_unknown.push_back(eid);
+                out_.cp_frame_ptr_unknown.emplace_back(owner_eid, eid);
             }
+        }
+
+        for (const auto& [expr, _] : cp.exprs) {
+            auto eid_opt = idx.expr_id(expr);
+            if (!eid_opt) continue;
+            const int32_t eid = *eid_opt;
 
             const auto* b = std::get_if<Ast::BuiltinExpr>(&expr->node);
             if (!b) continue;
@@ -388,9 +396,9 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root, const Opt::ConstPropAnalysi
     insert_rel("cp_branch_dead", facts.cp_branch_dead);
     insert_rel("cp_frame_layout_ok", facts.cp_frame_layout_ok);
     insert_rel("cp_frame_has_closed_shape", facts.cp_frame_has_closed_shape);
-    insert_rel("cp_expr_ptr_frame", facts.cp_expr_ptr_frame);
-    insert_rel("cp_expr_ptr_slot", facts.cp_expr_ptr_slot);
-    insert_rel("cp_expr_ptr_unknown", facts.cp_expr_ptr_unknown);
+    insert_rel("cp_frame_ptr_frame", facts.cp_frame_ptr_frame);
+    insert_rel("cp_frame_ptr_slot", facts.cp_frame_ptr_slot);
+    insert_rel("cp_frame_ptr_unknown", facts.cp_frame_ptr_unknown);
 
     prog->run();
 

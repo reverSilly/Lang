@@ -10,7 +10,10 @@
 namespace reverSilly::Lang::Backend::Detail {
 
 const Opt::AbstractValue* HybridLowerer::cp_expr_summary(const Ast::Expr* expr) const {
-    if (!cp_) return nullptr;
+    if (!cp_ || !expr) return nullptr;
+    if (fn_ctx_.cur_sf_cp_fid > 0 && !std::holds_alternative<Ast::ValueExpr>(expr->node)) {
+        return cp_->frame_expr(fn_ctx_.cur_sf_cp_fid, expr);
+    }
     const Opt::ExprInfo* ei = cp_->info(expr);
     return ei ? &ei->value : nullptr;
 }

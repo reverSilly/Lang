@@ -1176,7 +1176,7 @@ void test_summary_preserves_symbolic_slot_across_alloc_id() {
     // Same shared #block evaluated across two #branch arms at the exact same physical
     // (frame_id, offset, field_path, target_shape, mutability) but different alloc_id
     // (arm 0 first allocates & drops a temporary slot, bumping next_alloc_id).
-    // Read-only ExprInfo::value must keep SymbolicSlot (alloc_id != 0) instead of pointer_shape.
+    // Per-frame frame_expr() must keep SymbolicSlot (alloc_id != 0) instead of pointer_shape.
     auto shared_blk = B(BuiltinKind::Block, {
         P(make_break(make_raw8(7))),
         make_raw1(0),
@@ -1194,11 +1194,36 @@ void test_summary_preserves_symbolic_slot_across_alloc_id() {
         make_break(make_raw8(0)),
     });
     auto an = Opt::analyze_ast(prog);
+    const auto* outer_fs = an.frame(std::get<BuiltinExpr>(prog->node).args[0].get());
+    assert(outer_fs != nullptr);
     const auto* ei = an.info(shared_blk.get());
     assert(ei && ei->frame && ei->frame->is_static_layout);
-    const auto* ss = std::get_if<Opt::SymbolicSlot>(&ei->value.data);
+    const auto* fav = an.frame_expr(outer_fs->frame_id, shared_blk.get());
+    assert(fav != nullptr);
+    const auto* ss = std::get_if<Opt::SymbolicSlot>(&fav->data);
     assert(ss != nullptr);
     assert(ss->alloc_id != 0);
+
+    // Same shared #this proto evaluated inside two distinct #block frames must stay isolated per frame_id.
+    auto shared_this = B(BuiltinKind::This, {});
+    auto shared_proto = AstValue(AstProtoVal{make_break(shared_this)});
+    auto call_shared = B(BuiltinKind::Proto, {make_expr<ValueExpr>(shared_proto)});
+    auto b1 = B(BuiltinKind::Block, {call_shared, make_raw1(0)});
+    auto b2 = B(BuiltinKind::Block, {call_shared, make_raw1(0)});
+    auto multi = RunBlk({b1, b2, make_break(make_raw8(0))});
+    auto man = Opt::analyze_ast(multi);
+    const auto* f1 = man.frame(b1.get());
+    const auto* f2 = man.frame(b2.get());
+    assert(f1 && f2 && f1->frame_id != f2->frame_id);
+    const auto* t1 = man.frame_expr(f1->frame_id, shared_this.get());
+    const auto* t2 = man.frame_expr(f2->frame_id, shared_this.get());
+    assert(t1 && t2);
+    const auto* sf1 = std::get_if<Opt::SymbolicFrame>(&t1->data);
+    const auto* sf2 = std::get_if<Opt::SymbolicFrame>(&t2->data);
+    assert(sf1 && sf2 && sf1->frame_id == f1->frame_id && sf2->frame_id == f2->frame_id);
+    // Cross-frame ExprInfo::value stays degraded to pointer_shape.
+    const auto* merged = man.info(shared_this.get());
+    assert(merged && std::holds_alternative<Opt::ShapedValue>(merged->value.data));
 }
 
 void test_loop_backedge_reallocated_slot_and_anon_temp_decoupling() {

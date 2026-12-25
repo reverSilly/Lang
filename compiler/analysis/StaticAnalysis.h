@@ -42,9 +42,9 @@ struct ExtractedFacts {
     std::vector<std::pair<int32_t, int32_t>> cp_branch_dead;
     std::vector<int32_t> cp_frame_layout_ok;
     std::vector<int32_t> cp_frame_has_closed_shape;
-    std::vector<std::pair<int32_t, int32_t>> cp_expr_ptr_frame;
-    std::vector<std::pair<int32_t, int32_t>> cp_expr_ptr_slot;
-    std::vector<int32_t> cp_expr_ptr_unknown;
+    std::vector<std::tuple<int32_t, int32_t, int32_t>> cp_frame_ptr_frame;
+    std::vector<std::tuple<int32_t, int32_t, int32_t>> cp_frame_ptr_slot;
+    std::vector<std::pair<int32_t, int32_t>> cp_frame_ptr_unknown;
 
     // Single source of truth for ExprId, ValueId (== ProtoId), ShapeId, and SymIdx.
     std::shared_ptr<AstIndex> index;

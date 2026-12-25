@@ -115,8 +115,9 @@ void test_coro_suspend_propagation_and_cross_frame_drop_guard() {
     auto drop_facts = Analysis::extract_facts(outer_drop_blk, drop_cp);
     const int32_t drop_arg_eid = *drop_facts.index->expr_id(drop_arg.get());
     const int32_t outer_eid = *drop_facts.index->expr_id(outer_drop_blk.get());
-    assert(std::any_of(drop_facts.cp_expr_ptr_slot.begin(), drop_facts.cp_expr_ptr_slot.end(),
-                     [&](const auto& r) { return r.first == drop_arg_eid && r.second == outer_eid; }));
+    const int32_t inner_eid = *drop_facts.index->expr_id(inner_drop_blk.get());
+    assert(std::any_of(drop_facts.cp_frame_ptr_slot.begin(), drop_facts.cp_frame_ptr_slot.end(),
+                     [&](const auto& r) { return std::get<0>(r) == inner_eid && std::get<1>(r) == drop_arg_eid && std::get<2>(r) == outer_eid; }));
 
     auto drop_res = Analysis::analyze_ast(outer_drop_blk, drop_cp);
     if (!Analysis::static_analysis_available()) return;

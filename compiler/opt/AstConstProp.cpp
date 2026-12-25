@@ -221,7 +221,7 @@ EvalRes Analyzer::eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth)
             },
             [&](const Ast::BuiltinExpr& b) -> EvalRes { return eval_builtin(expr, b, fs, depth); },
         }, expr->node);
-        record_expr(expr, res.val, res.pure);
+        record_expr(fs.cur().frame_id, expr, res.val, res.pure);
         return res;
     }
 
@@ -783,7 +783,7 @@ EvalRes Analyzer::eval_intrinsic_abs(const Ast::Expr* site, const IntrinsicSpec&
         const auto& cur = fs.cur();
         if (site && cur.is_closed_world()) {
             const ShapeLayout* sl = sl_of(cur.dyn.intern_open_shape(rt.shapes));
-            auto [it, ins] = intrinsic_frame_shapes.emplace(IntrinsicSiteKey{cur.frame_id, site}, sl);
+            auto [it, ins] = intrinsic_frame_shapes.emplace(FrameExprKey{cur.frame_id, site}, sl);
             if (!ins && it->second != sl) it->second = nullptr;
         }
         const auto sig = intrinsic_signature(spec);
@@ -942,6 +942,7 @@ ConstPropAnalysis analyze_ast(const Ast::ExprPtr& root, const ConstPropOptions& 
         fsum.frame_escaped = fsum.frame_escaped || analyzer.escape.is_frame_escaped(fsum.frame_id);
         res.exprs[blk].frame = std::move(fsum);
     }
+    res.frame_exprs = std::move(analyzer.frame_expr_vals);
     for (auto& [key, sl] : analyzer.intrinsic_frame_shapes) {
         if (sl) res.intrinsic_frames.emplace(key, sl);
     }

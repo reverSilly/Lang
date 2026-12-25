@@ -259,9 +259,9 @@ void dump_facts(const fs::path& dir,
     write_facts_2(dir, "cp_branch_dead", facts.cp_branch_dead);
     write_facts_1(dir, "cp_frame_layout_ok", facts.cp_frame_layout_ok);
     write_facts_1(dir, "cp_frame_has_closed_shape", facts.cp_frame_has_closed_shape);
-    write_facts_2(dir, "cp_expr_ptr_frame", facts.cp_expr_ptr_frame);
-    write_facts_2(dir, "cp_expr_ptr_slot", facts.cp_expr_ptr_slot);
-    write_facts_1(dir, "cp_expr_ptr_unknown", facts.cp_expr_ptr_unknown);
+    write_facts_3(dir, "cp_frame_ptr_frame", facts.cp_frame_ptr_frame);
+    write_facts_3(dir, "cp_frame_ptr_slot", facts.cp_frame_ptr_slot);
+    write_facts_2(dir, "cp_frame_ptr_unknown", facts.cp_frame_ptr_unknown);
 
     {
         std::ofstream f(dir / "sym_table.tsv");
