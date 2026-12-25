@@ -26,6 +26,8 @@ struct DynamicFrameData {
     std::vector<std::pair<uint64_t, size_t>> offset_to_idx; // sorted by offset for cache-friendly lookup & cheap copy
     std::vector<std::pair<uint64_t, uint64_t>> alloc_order; // monotonic (offset, end) stack for O(1) amortized Tail-Reclaim
     uint64_t peak_size = 0;
+    uint64_t fields_hash_sum = 0;
+    uint64_t fields_hash_xor = 0;
     uint32_t bound_count = 0;
     bool has_active_child = false;
     mutable uint64_t cached_open_shape_addr = 0;
@@ -73,8 +75,34 @@ struct DynamicFrame : DynamicFrameData {
     ~DynamicFrame() = default;
     DynamicFrame(const DynamicFrame& o) : DynamicFrameData(o) { rebind_views(); }
     DynamicFrame& operator=(const DynamicFrame& o) { if (this != &o) { DynamicFrameData::operator=(o); rebind_views(); } return *this; }
-    DynamicFrame(DynamicFrame&& o) noexcept : DynamicFrameData(std::move(o)) { rebind_views(); o.open_shape.fields = {}; o.bound_count = 0; o.has_active_child = false; o.invalidate_open_shape_cache(); }
-    DynamicFrame& operator=(DynamicFrame&& o) noexcept { if (this != &o) { DynamicFrameData::operator=(std::move(o)); rebind_views(); o.open_shape.fields = {}; o.bound_count = 0; o.has_active_child = false; o.invalidate_open_shape_cache(); } return *this; }
+    DynamicFrame(DynamicFrame&& o) noexcept : DynamicFrameData(std::move(o)) { rebind_views(); o.open_shape.fields = {}; o.fields_hash_sum = 0; o.fields_hash_xor = 0; o.bound_count = 0; o.has_active_child = false; o.invalidate_open_shape_cache(); }
+    DynamicFrame& operator=(DynamicFrame&& o) noexcept { if (this != &o) { DynamicFrameData::operator=(std::move(o)); rebind_views(); o.open_shape.fields = {}; o.fields_hash_sum = 0; o.fields_hash_xor = 0; o.bound_count = 0; o.has_active_child = false; o.invalidate_open_shape_cache(); } return *this; }
+
+    void hash_add_entry(const FieldEntry& e) noexcept {
+        const uint64_t eh = ShapeLayoutHash::hash_field(e);
+        fields_hash_sum += eh;
+        fields_hash_xor ^= eh;
+    }
+    void hash_remove_entry(const FieldEntry& e) noexcept {
+        const uint64_t eh = ShapeLayoutHash::hash_field(e);
+        fields_hash_sum -= eh;
+        fields_hash_xor ^= eh;
+    }
+    void reset() noexcept {
+        open_shape = ShapeLayout{};
+        open_shape.align = 1;
+        entries.clear();
+        buckets.clear();
+        offset_to_idx.clear();
+        alloc_order.clear();
+        peak_size = 0;
+        fields_hash_sum = 0;
+        fields_hash_xor = 0;
+        bound_count = 0;
+        has_active_child = false;
+        cached_open_shape_addr = 0;
+        cached_open_shape_arena = nullptr;
+    }
 
     void rebind_views() noexcept;
     void rebuild_fields();
@@ -103,7 +131,10 @@ struct DynamicFrame : DynamicFrameData {
         if (cached_open_shape_addr != 0 && cached_open_shape_arena == &shapes) {
             return cached_open_shape_addr;
         }
-        cached_open_shape_addr = shapes.intern_shape(open_shape);
+        const size_t h = ShapeLayoutHash::combine_layout_hash(
+            open_shape.size, open_shape.align, open_shape.fields.count,
+            fields_hash_sum, fields_hash_xor);
+        cached_open_shape_addr = shapes.intern_shape(open_shape, h);
         cached_open_shape_arena = &shapes;
         return cached_open_shape_addr;
     }
@@ -180,12 +211,16 @@ struct Coroutine {
         FieldEntry* entry = nullptr;
     };
 
+    static constexpr size_t kMaxPooledDynamicFrames = 32;
+    static constexpr size_t kMaxPooledFrameSlots = 64;
+
     uint64_t self_handle = 0;
     uint64_t caller_handle = 0;
     CoroutineState state = CoroutineState::Suspended;
     std::coroutine_handle<> resume_handle{};
     std::coroutine_handle<> root_handle{};
     std::vector<FrameDesc> frames;
+    std::vector<std::unique_ptr<DynamicFrame>> free_dynamic_frames;
     InSlot in_slot;
     Utility::VirtualStack frame_stack;
     Utility::VirtualStack scratch_stack;

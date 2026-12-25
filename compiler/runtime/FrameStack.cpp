@@ -84,6 +84,7 @@ const FieldEntry& DynamicFrame::append_slot(
         {},
         PointerLayout{offset, shape_addr, static_cast<uint8_t>(is_mut ? 1 : 0)},
     });
+    hash_add_entry(entries.back());
     set_offset_idx(offset, idx);
     alloc_order.emplace_back(offset, new_size);
     sync_fields_on_append();
@@ -102,7 +103,9 @@ bool DynamicFrame::bind(SymbolId sym, uint64_t offset, uint64_t expected_shape_a
     if (open_shape.fields.find(sym) != nullptr) return false;
 
     invalidate_open_shape_cache();
+    hash_remove_entry(entries[idx]);
     entries[idx].sym = sym;
+    hash_add_entry(entries[idx]);
     ++bound_count;
     if (open_shape.fields.buckets_ptr != 0) {
         if (bound_count * 2 > buckets.size()) {
@@ -127,7 +130,14 @@ const FieldEntry* DynamicFrame::find_direct_slot(uint64_t offset) const noexcept
     return idx ? &entries[*idx] : nullptr;
 }
 void DynamicFrame::mark_slot_live(uint64_t offset) noexcept {
-    if (FieldEntry* fe = find_direct_slot(offset)) { invalidate_open_shape_cache(); fe->state = static_cast<uint8_t>(SlotState::Live); }
+    if (FieldEntry* fe = find_direct_slot(offset)) {
+        if (fe->state != static_cast<uint8_t>(SlotState::Live)) {
+            hash_remove_entry(*fe);
+            fe->state = static_cast<uint8_t>(SlotState::Live);
+            hash_add_entry(*fe);
+            invalidate_open_shape_cache();
+        }
+    }
 }
 void DynamicFrame::touch(uint64_t offset, uint64_t expected_shape_addr) {
     FieldEntry* fe = find_direct_slot(offset);
@@ -135,8 +145,10 @@ void DynamicFrame::touch(uint64_t offset, uint64_t expected_shape_addr) {
         throw std::runtime_error("#touch: target is not a direct child slot of #this");
     if (fe->slot_state() != SlotState::Uninitialized)
         throw std::runtime_error("#touch: target slot is already Live");
-    invalidate_open_shape_cache();
+    hash_remove_entry(*fe);
     fe->state = static_cast<uint8_t>(SlotState::Live);
+    hash_add_entry(*fe);
+    invalidate_open_shape_cache();
 }
 
 bool DynamicFrame::drop_direct(uint64_t offset, uint64_t expected_shape_addr) {
@@ -148,6 +160,7 @@ bool DynamicFrame::drop_direct(uint64_t offset, uint64_t expected_shape_addr) {
     if (entries[idx].sub_shape_addr() != expected_shape_addr) {
         return false;
     }
+    hash_remove_entry(entries[idx]);
     const SymbolId sym = entries[idx].sym;
     erase_offset_idx(offset);
 
@@ -249,6 +262,7 @@ void FrameDesc::push_child_entry(uint64_t child_delta, uint64_t child_shape_addr
         {},
         PointerLayout{child_delta, child_shape_addr, 1},
     });
+    d->hash_add_entry(d->entries.back());
     d->has_active_child = true;
     d->sync_fields_on_append();
 }
@@ -257,6 +271,7 @@ void FrameDesc::pop_child_entry() {
     DynamicFrame* d = dynamic();
     if (!d || !d->has_active_child) return;
     d->has_active_child = false;
+    d->hash_remove_entry(d->entries.back());
     d->entries.pop_back();
     d->sync_fields_on_pop_tail();
 }
@@ -358,6 +373,7 @@ Coroutine::~Coroutine() {
 
 void Coroutine::release_resources() noexcept {
     frames.clear();
+    free_dynamic_frames.clear();
     if (root_handle) {
         root_handle.destroy();
         root_handle = {};
@@ -389,6 +405,17 @@ uint8_t* reserve_aligned_dst(
 }
 
 void pop_frame_and_reset(Coroutine& coro, uint8_t* new_sp) {
+    if (auto* dyn_ptr = std::get_if<std::unique_ptr<DynamicFrame>>(&coro.frames.back().meta)) {
+        std::unique_ptr<DynamicFrame>& dyn = *dyn_ptr;
+        if (dyn && coro.free_dynamic_frames.size() < Coroutine::kMaxPooledDynamicFrames &&
+            dyn->entries.capacity() <= Coroutine::kMaxPooledFrameSlots &&
+            dyn->buckets.capacity() <= Coroutine::kMaxPooledFrameSlots * 2 &&
+            dyn->offset_to_idx.capacity() <= Coroutine::kMaxPooledFrameSlots &&
+            dyn->alloc_order.capacity() <= Coroutine::kMaxPooledFrameSlots) {
+            dyn->reset();
+            coro.free_dynamic_frames.push_back(std::move(dyn));
+        }
+    }
     coro.frames.pop_back();
     if (!coro.frames.empty()) {
         coro.frames.back().pop_child_entry();
@@ -477,7 +504,13 @@ Value close_frame_two_pass(
 
 FrameDesc* Coroutine::push_frame() {
     uint8_t* sp = frame_stack.mark();
-    auto dyn = std::make_unique<DynamicFrame>();
+    std::unique_ptr<DynamicFrame> dyn;
+    if (!free_dynamic_frames.empty()) {
+        dyn = std::move(free_dynamic_frames.back());
+        free_dynamic_frames.pop_back();
+    } else {
+        dyn = std::make_unique<DynamicFrame>();
+    }
     dyn->open_shape.size = 0;
     dyn->open_shape.align = 1;
     const uint64_t child_shape_addr = reinterpret_cast<uint64_t>(&dyn->open_shape);
