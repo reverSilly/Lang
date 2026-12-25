@@ -57,11 +57,8 @@ op_raw := `(
 ) ;
 env_sym        := iops ;
 env_val        := $.lk_iops ;
-op_open        := $.F ;
-op_with_parent := $.T ;
-op_params      := #move(#block($.rt_struct, $.F, sym, #move({}), $.F, __op, #move({}), $.F)) ;
 fn_lookup_sym  := #evaluate($.wrap_env_op) ;
-#drop(.op_raw) ; #drop(.env_sym) ; #drop(.env_val) ; #drop(.op_open) ; #drop(.op_with_parent) ; #drop(.op_params) ;
+#drop(.op_raw) ; #drop(.env_sym) ; #drop(.env_val) ;
 
 ! --- 1b. Prototype-first Smart-Bind (`p_smart_bind`, pure Core hot-path) --- !
 sb_iops := #move(#block($.rt_struct, $.F,

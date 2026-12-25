@@ -48,14 +48,15 @@ mem_ops := {
 fn_recast := {
     __env  := $($#this.__parent).mem_ops ;
     __code := `(
-        p_in := $#this.__arg.\0 ;
-        s_in := $#this.__arg.\1 ;
+        #bind(__F, #allocate_val($#this.__fn_env.F, $#this.__fn_env.F)) ;
+        #bind(p_in, #allocate_val($#this.__arg.\0, $#this.__F)) ;
+        #bind(s_in, #allocate_val($#this.__arg.\1, $#this.__F)) ;
         #move(#block(^(
-            addr       := $($#this.__parent).p_in.addr ;
-            shape_ptr  := $($#this.__parent).s_in.addr ;
-            mutability := $($#this.__parent).p_in.mutability ;
-            __ptr_tag  := {}
-         ; #drop(#this.__parent)), $.F, __parent, #this, $.F))
+            #bind(addr, #allocate_val($($#this.__parent).p_in.addr, $($#this.__parent).__F)) ;
+            #bind(shape_ptr, #allocate_val($($#this.__parent).s_in.addr, $($#this.__parent).__F)) ;
+            #bind(mutability, #allocate_val($($#this.__parent).p_in.mutability, $($#this.__parent).__F)) ;
+            #bind(__ptr_tag, #allocate_val(#deref({}), $($#this.__parent).__F))
+         ; #drop(#this.__parent)), $#this.__F, __parent, #this, $#this.__F))
     )
 } ;
 
@@ -312,12 +313,13 @@ swap_env := {
 fn_swap := {
     __env  := $($#this.__parent).swap_env ;
     __code := `(
-        p1  := $#this.__arg.\0 ;
-        p2  := $#this.__arg.\1 ;
-        tmp := #allocate_val(#deref($.p1), $.F) ;
-        #write($.p1, #deref($.p2)) ;
-        #write($.p2, #deref(.tmp)) ;
-        #drop(.tmp)
+        #bind(__F, #allocate_val($#this.__fn_env.F, $#this.__fn_env.F)) ;
+        #bind(p1, #allocate_val($#this.__arg.\0, $#this.__F)) ;
+        #bind(p2, #allocate_val($#this.__arg.\1, $#this.__F)) ;
+        #bind(tmp, #allocate_val($$#this.p1, $#this.__F)) ;
+        #write($#this.p1, $$#this.p2) ;
+        #write($#this.p2, $#this.tmp) ;
+        #drop(#this.tmp)
     )
 } ;
 
@@ -334,24 +336,26 @@ clone_env := {
 fn_clone := {
     __env  := $($#this.__parent).clone_env ;
     __code := `(
-        ptr := $#this.__arg ;
-        cp  := ($.ptr).__clone ;
-        no_c := #block(^( #break(#evaluate(#proto($#this.__f))) ), $.F, __f, $.eq8, $.F, a, $#this.cp.shape_ptr, $.F, b, $.Z, $.F) ;
-        #branch($.no_c, ^(
-            s_ptr := #block(^(
-                addr       := $($#this.__parent).ptr.shape_ptr ;
-                shape_ptr  := $($#this.__parent).__fn_env.shape_meta.addr ;
-                mutability := $.F ;
-                __ptr_tag  := {}
-             ; #drop(#this.__parent)), $.F, __parent, #this, $.F) ;
-            pod_b := $.is_pod $.s_ptr ;
-            #branch(#deref((.pod_b).__raw), ^(
-                #deref($.ptr)
+        #bind(__F, #allocate_val($#this.__fn_env.F, $#this.__fn_env.F)) ;
+        #bind(__Z, #allocate_val($#this.__fn_env.Z, $#this.__F)) ;
+        #bind(ptr, #allocate_val($#this.__arg, $#this.__F)) ;
+        #bind(cp, #allocate_val(($#this.ptr).__clone, $#this.__F)) ;
+        #bind(no_c, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F, a, $#this.cp.shape_ptr, $#this.__F, b, $#this.__Z, $#this.__F)) ;
+        #branch($#this.no_c, ^(
+            #bind(s_ptr, #block(^(
+                #bind(addr, #allocate_val($($#this.__parent).ptr.shape_ptr, $($#this.__parent).__F)) ;
+                #bind(shape_ptr, #allocate_val($($#this.__parent).__fn_env.shape_meta.addr, $($#this.__parent).__F)) ;
+                #bind(mutability, #allocate_val($($#this.__parent).__F, $($#this.__parent).__F)) ;
+                #bind(__ptr_tag, #allocate_val(#deref({}), $($#this.__parent).__F))
+             ; #drop(#this.__parent)), $#this.__F, __parent, #this, $#this.__F)) ;
+            #bind(pod_b, #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __fn_env, $#this.__fn_env.is_pod.__env, $#this.__F, __code, $#this.__fn_env.is_pod.__code, $#this.__F, __arg, $#this.s_ptr, $#this.__F)) ;
+            #branch($#this.pod_b.__raw, ^(
+                $$#this.ptr
             ), ^(
                 $#this.mem_clone_unsupported_non_pod
             ))
         ), ^(
-            c_fn  := #deref($.cp) ;
+            c_fn := #deref($.cp) ;
             $.c_fn $.ptr
         ))
     )

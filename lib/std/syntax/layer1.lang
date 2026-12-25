@@ -29,19 +29,15 @@ wrap_env_op := ^(
         s2    := #move(#block($.rt_call, $.F, __op, $.c_ast.builtin,    $.F, arena, $.arena, $.F, kind, evaluate, $.F, 0, $.pr_r, $.F)) ;
         ast   := #move(#block($.rt_call, $.F, __op, $.c_ast.seq,        $.F, arena, $.arena, $.F, 0, $.s1, $.F, 1, $.s2, $.F)) ;
         p_out := #move(#block($.rt_call, $.F, __op, $.c_ast.proto_desc, $.F, ast, $.ast, $.F)) ;
-        #break(#move(#block($.rt_call, $.F, __op, $.opt_fn, $.F, proto, $.p_out, $.F, open_root, $.op_open, $.F, with_parent, $.op_with_parent, $.F, params, $.op_params, $.F)))
+        #break($.p_out)
     ), $.F,
         rt_call, $.rt_call, $.F,
         c_ast, $.c_ast, $.F,
         arena, $.arena, $.F,
-        opt_fn, $.caps.opt.optimize_proto, $.F,
         F, $.F, $.F,
         env_sym, $.env_sym, $.F,
         env_val, $.env_val, $.F,
-        op_raw, $.op_raw, $.F,
-        op_open, $.op_open, $.F,
-        op_with_parent, $.op_with_parent, $.F,
-        op_params, $.op_params, $.F
+        op_raw, $.op_raw, $.F
     ))
 ) ;
 

@@ -18,33 +18,27 @@ ast  := #evaluate($#this.c_syn.parse) ; #drop(#this.src) ;
 raii_mem_p := #proto(#evaluate($#this.c_ast.proto_desc)) ; #drop(#this.ast) ;
 raii_mem   := #block($#this.raii_mem_p, $#this.F, __parent, #this, $#this.F) ;
 
-! 2. Build pure stageable `raii_ops` table (zero host NativeProto) !
+! 2. Build minimal pure stageable env tables (zero unused mem.lang closures) !
 p_r_lt8 := #move(#block($#this.rt_call, $#this.F, __op, $#this.caps.intrinsics.lt_int, $#this.F, signed, $#this.F, $#this.F, width, $#this.W8, $#this.F, lhs, a, $#this.F, rhs, b, $#this.F)) ;
 
-raii_ops := #move(#block($#this.rt_struct, $#this.F,
-    F,                  $#this.F,                          $#this.F,
-    T,                  $#this.T,                          $#this.F,
-    Z,                  $#this.Z,                          $#this.F,
-    ONE,                $#this.ONE,                        $#this.F,
-    pointer_shape,      $#this.c_con.pointer_shape,        $#this.F,
-    fm_count,           $#this.caps.field_map.count,       $#this.F,
-    fm_at,              $#this.caps.field_map.at,          $#this.F,
-    shape_meta,         $#this.c_con.shape_meta,           $#this.F,
-    add8,               $#this.p_add_i64,                  $#this.F,
-    lt8,                $#this.p_r_lt8,                    $#this.F,
-    eq8,                $#this.p_eq_i64,                   $#this.F,
-    eq1,                $#this.p_eq_raw1,                  $#this.F,
-    is_pod,             $#this.raii_mem.is_pod,            $#this.F,
-    move_into,          $#this.raii_mem.move_into,         $#this.F,
-    cleanup_unbound,    $#this.raii_mem.cleanup_unbound,   $#this.F,
-    cleanup_all,        $#this.raii_mem.cleanup_all,       $#this.F,
-    cleanup_all_except, $#this.raii_mem.cleanup_all_except, $#this.F
+is_unb_env := #move(#block($#this.rt_struct, $#this.F,
+    F,          $#this.F,                    $#this.F,
+    T,          $#this.T,                    $#this.F,
+    Z,          $#this.Z,                    $#this.F,
+    ONE,        $#this.ONE,                  $#this.F,
+    fm_count,   $#this.caps.field_map.count, $#this.F,
+    fm_at,      $#this.caps.field_map.at,    $#this.F,
+    shape_meta, $#this.c_con.shape_meta,     $#this.F,
+    add8,       $#this.p_add_i64,            $#this.F,
+    lt8,        $#this.p_r_lt8,              $#this.F,
+    eq8,        $#this.p_eq_i64,             $#this.F,
+    eq1,        $#this.p_eq_raw1,            $#this.F
 )) ;
 
 ! Stageable helper closure: is_unbound_child(frame_ptr, cand_ptr) -> raw1 (1/0) !
 ! Hot-path: pure Core #bind/#field, zero smart_bind or fn_lookup_sym overhead. !
 fn_is_unbound_child := #move(#block($#this.rt_struct, $#this.F,
-    __env, $#this.raii_ops, $#this.F,
+    __env, $#this.is_unb_env, $#this.F,
     __code, `(
         #bind(__F, #allocate_val($#this.__fn_env.F, $#this.__fn_env.F)) ;
         #bind(__T, #allocate_val($#this.__fn_env.T, $#this.__F)) ;
@@ -99,31 +93,18 @@ fn_is_unbound_child := #move(#block($#this.rt_struct, $#this.F,
     ), $#this.F
 )) ;
 
-! Extend raii_ops with fn_is_unbound_child !
-raii_ops2 := #move(#block($#this.rt_struct, $#this.F,
-    F,                  $#this.F,                          $#this.F,
-    T,                  $#this.T,                          $#this.F,
-    Z,                  $#this.Z,                          $#this.F,
-    pointer_shape,      $#this.c_con.pointer_shape,        $#this.F,
-    shape_meta,         $#this.c_con.shape_meta,           $#this.F,
-    eq8,                $#this.p_eq_i64,                   $#this.F,
-    is_pod,             $#this.raii_mem.is_pod,            $#this.F,
-    move_into,          $#this.raii_mem.move_into,         $#this.F,
-    cleanup_unbound,    $#this.raii_mem.cleanup_unbound,   $#this.F,
-    cleanup_all,        $#this.raii_mem.cleanup_all,       $#this.F,
-    cleanup_all_except, $#this.raii_mem.cleanup_all_except, $#this.F,
-    is_unb,             $#this.fn_is_unbound_child,        $#this.F
-)) ;
-#drop(#this.raii_ops) ; raii_ops := $#this.raii_ops2 ;
-
 env_sym := __ro ;
-env_val := $#this.raii_ops ;
 
 ! ============================================================================ !
-! Runtime Runners (Prototype-first, 100% stageable)                            !
+! Runtime Runners (Prototype-first, 100% stageable, minimal per-runner env)    !
 ! ============================================================================ !
 
 ! 1. Deref runner (direct-seeded `ptr`, zero __parent, zero __cfg) !
+env_val := #move(#block($#this.rt_struct, $#this.F,
+    F,          $#this.F,               $#this.F,
+    shape_meta, $#this.c_con.shape_meta, $#this.F,
+    is_pod,     $#this.raii_mem.is_pod, $#this.F
+)) ;
 op_raw := `(
     #bind(__F, #allocate_val($#this.__ro.F, $#this.__ro.F)) ;
     #bind(s_ptr, #block(^( #bind(__ptr_tag, #allocate_val(#deref({}), $#this.mutability)) ), $#this.__F, addr, $#this.ptr.shape_ptr, $#this.__F, shape_ptr, $#this.__ro.shape_meta.addr, $#this.__F, mutability, $#this.__F, $#this.__F)) ;
@@ -134,10 +115,18 @@ op_raw := `(
         $#this.pod_gate_deref_non_pod
     ))
 ) ;
-op_open := $#this.F ; op_with_parent := $#this.F ; op_params := #move(#block($#this.rt_struct, $#this.F, ptr, #move({}), $#this.F)) ;
-p_raii_deref := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; #drop(#this.op_open) ; #drop(#this.op_with_parent) ; #drop(#this.op_params) ;
+p_raii_deref := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; #drop(#this.env_val) ;
 
 ! 2. Assign runner (direct-seeded `dst`, `rhs`, zero __cfg / caller temps) !
+env_val := #move(#block($#this.rt_struct, $#this.F,
+    F,             $#this.F,                     $#this.F,
+    T,             $#this.T,                     $#this.F,
+    pointer_shape, $#this.c_con.pointer_shape,   $#this.F,
+    eq8,           $#this.p_eq_i64,              $#this.F,
+    is_pod,        $#this.raii_mem.is_pod,       $#this.F,
+    move_into,     $#this.raii_mem.move_into,    $#this.F,
+    is_unb,        $#this.fn_is_unbound_child,   $#this.F
+)) ;
 op_raw := `(
     #bind(__F, #allocate_val($#this.__ro.F, $#this.__ro.F)) ;
     #bind(sh_r, #allocate_val(#shape($#this.rhs), $#this.__F)) ;
@@ -168,10 +157,16 @@ op_raw := `(
         ))
     ))
 ) ;
-op_open := $#this.F ; op_with_parent := $#this.T ; op_params := #move(#block($#this.rt_struct, $#this.F, dst, #move({}), $#this.F, rhs, #move({}), $#this.F)) ;
-p_raii_assign := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; #drop(#this.op_open) ; #drop(#this.op_with_parent) ; #drop(#this.op_params) ;
+p_raii_assign := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; #drop(#this.env_val) ;
 
 ! 3. Coro resume runner (direct-seeded `coro`, `rhs`, pure Core #this lookups) !
+env_val := #move(#block($#this.rt_struct, $#this.F,
+    F,             $#this.F,                   $#this.F,
+    pointer_shape, $#this.c_con.pointer_shape, $#this.F,
+    eq8,           $#this.p_eq_i64,            $#this.F,
+    is_pod,        $#this.raii_mem.is_pod,     $#this.F,
+    is_unb,        $#this.fn_is_unbound_child, $#this.F
+)) ;
 op_raw := `(
     #bind(__F, #allocate_val($#this.__ro.F, $#this.__ro.F)) ;
     #bind(sh_r, #allocate_val(#shape($#this.rhs), $#this.__F)) ;
@@ -197,18 +192,29 @@ op_raw := `(
         ))
     ))
 ) ;
-op_open := $#this.F ; op_with_parent := $#this.T ; op_params := #move(#block($#this.rt_struct, $#this.F, coro, #move({}), $#this.F, rhs, #move({}), $#this.F)) ;
-p_raii_resume := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; #drop(#this.op_open) ; #drop(#this.op_with_parent) ; #drop(#this.op_params) ;
+p_raii_resume := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; #drop(#this.env_val) ;
 
 ! 4. Block-close anonymous temp cleanup (hot-path: pure Core #bind/#field) !
+env_val := #move(#block($#this.rt_struct, $#this.F,
+    F,               $#this.F,                        $#this.F,
+    cleanup_unbound, $#this.raii_mem.cleanup_unbound, $#this.F
+)) ;
 op_raw := `(
     #move(#block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__ro.F, __parent, #this, $#this.__ro.F, __fn_env, $#this.__ro.cleanup_unbound.__env, $#this.__ro.F, __code, $#this.__ro.cleanup_unbound.__code, $#this.__ro.F, __arg, #this, $#this.__ro.F)) ;
     #drop(#this.__ro)
 ) ;
-op_open := $#this.T ; op_with_parent := $#this.F ; op_params := {} ;
-p_raii_cleanup_unbound := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; #drop(#this.op_open) ; #drop(#this.op_with_parent) ; #drop(#this.op_params) ;
+p_raii_cleanup_unbound := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; #drop(#this.env_val) ;
 
 ! 5. Unified break-prep runner (direct-seeded `rv`, zero __cfg / caller temp) !
+env_val := #move(#block($#this.rt_struct, $#this.F,
+    F,                  $#this.F,                           $#this.F,
+    pointer_shape,      $#this.c_con.pointer_shape,         $#this.F,
+    eq8,                $#this.p_eq_i64,                    $#this.F,
+    is_pod,             $#this.raii_mem.is_pod,             $#this.F,
+    cleanup_all,        $#this.raii_mem.cleanup_all,        $#this.F,
+    cleanup_all_except, $#this.raii_mem.cleanup_all_except, $#this.F,
+    is_unb,             $#this.fn_is_unbound_child,         $#this.F
+)) ;
 op_raw := `(
     #bind(__F, #allocate_val($#this.__ro.F, $#this.__ro.F)) ;
     #bind(sh_r, #allocate_val(#shape($#this.rv), $#this.__F)) ;
@@ -234,10 +240,15 @@ op_raw := `(
         ))
     ))
 ) ;
-op_open := $#this.F ; op_with_parent := $#this.T ; op_params := #move(#block($#this.rt_struct, $#this.F, rv, #move({}), $#this.F)) ;
-p_raii_break_prep := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; #drop(#this.op_open) ; #drop(#this.op_with_parent) ; #drop(#this.op_params) ;
+p_raii_break_prep := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; #drop(#this.env_val) ;
 
 ! 5b. RAII-aware function call body (hot-path: pure Core #bind/#field) !
+env_val := #move(#block($#this.rt_struct, $#this.F,
+    F,             $#this.F,                   $#this.F,
+    pointer_shape, $#this.c_con.pointer_shape, $#this.F,
+    eq8,           $#this.p_eq_i64,            $#this.F,
+    is_unb,        $#this.fn_is_unbound_child, $#this.F
+)) ;
 op_raw := `(
     #bind(__F, #allocate_val($#this.__ro.F, $#this.__ro.F)) ;
     ! Unpack helper: if __v is a pointer to an unbound temp in __parent, move-deref & drop it !
@@ -266,9 +277,8 @@ op_raw := `(
     #drop(#this.__fn) ;
     #break(#move(#block(#proto($#this.__ap_cfg.p_brk), $#this.__F, rv, #evaluate(#proto($#this.__code)), $#this.__F, __parent, #this, $#this.__F)))
 ) ;
-op_open := $#this.F ; op_with_parent := $#this.T ; op_params := #move(#block($#this.rt_struct, $#this.F, __fn_in, #move({}), $#this.F, __arg_in, #move({}), $#this.F, __ap_cfg, #move({}), $#this.F)) ;
-p_raii_apply_body := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; #drop(#this.op_open) ; #drop(#this.op_with_parent) ; #drop(#this.op_params) ;
-#drop(#this.env_sym) ; #drop(#this.env_val) ;
+p_raii_apply_body := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ;
+#drop(#this.env_sym) ; #drop(#this.env_val) ; #drop(#this.is_unb_env) ;
 
 ! ============================================================================ !
 ! Thin AST Builders & Rule Registrations                                       !
