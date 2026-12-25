@@ -82,12 +82,12 @@ void Analyzer::run(const Ast::ExprPtr& root) {
                 root_env.invalidate_shape_cache();
             }
             if (opts.open_root || root_env.has_untracked_binds) escape.mark_frame_escaped(root_env.frame_id);
-            fs.frames.push_back(std::move(root_env));
+            fs.push_frame(std::move(root_env));
             EvalRes root_res = eval_expr(root.get(), fs, 0);
             escape.mark_value_escaped(root_res.val);
             if (!fs.frames.empty() &&
-                (opts.open_root || fs.frames[0].has_untracked_binds || fs.frames[0].flow == FlowState::Unreachable)) {
-                escape.mark_frame_escaped(fs.frames[0].frame_id);
+                (opts.open_root || fs.frame(0).has_untracked_binds || fs.frame(0).flow == FlowState::Unreachable)) {
+                escape.mark_frame_escaped(fs.frame(0).frame_id);
             }
         }
         std::vector<const Ast::Expr*> protos;
@@ -112,7 +112,7 @@ void Analyzer::run(const Ast::ExprPtr& root) {
                 env.has_untracked_layout = true;
                 env.has_untracked_binds = true;
                 escape.mark_frame_escaped(env.frame_id);
-                fs.frames.push_back(std::move(env));
+                fs.push_frame(std::move(env));
                 eval_expr(body, fs, 1);
             }
             in_escaped_pass_ = false;
@@ -123,7 +123,7 @@ void Analyzer::run(const Ast::ExprPtr& root) {
 EvalRes Analyzer::trap(const Ast::Expr* e, Diagnostic::Kind kind, std::string msg, FrameStack& fs, size_t depth) {
         if (e) records[e].may_trap_self = true;
         fs.mark_external_effect();
-        fs.cur().flow = FlowState::Unreachable;
+        fs.cur_mut().flow = FlowState::Unreachable;
         if (opts.trap_policy != TrapPolicy::PreserveRuntimeTrap) {
             const bool hi = (kind == Diagnostic::Kind::DivByZero ||
                              kind == Diagnostic::Kind::WriteToImmutable ||
@@ -147,19 +147,44 @@ EvalRes Analyzer::trap(const Ast::Expr* e, Diagnostic::Kind kind, std::string ms
     }
 
 
-Analyzer::ResolvedSlot Analyzer::resolve_slot(const Ast::Expr* e, const SymbolicSlot& ss, FrameStack& fs,
-                              size_t depth, bool require_cur_frame, bool require_direct) {
+Analyzer::ConstResolvedSlot Analyzer::resolve_slot_read(const Ast::Expr* e, const SymbolicSlot& ss, FrameStack& fs,
+                                                        size_t depth, bool require_cur_frame, bool require_direct) {
         assert(ss.alloc_id != 0 && "SymbolicSlot must never carry alloc_id == 0");
         if ((require_cur_frame && ss.frame_id != fs.cur().frame_id) ||
             (require_direct && !ss.field_path.empty())) {
             trap(e, Diagnostic::Kind::DerefUninitOrDropped, "invalid slot target", fs, depth);
             return {nullptr, nullptr, nullptr, true};
         }
-        FrameEnv* f = fs.find(ss.frame_id);
+        const FrameEnv* f = fs.find(ss.frame_id);
         if (!f) {
             trap(e, Diagnostic::Kind::DerefUninitOrDropped, "access to dead frame slot", fs, depth);
             return {nullptr, nullptr, nullptr, true};
         }
+        if (const FieldEntry* fe = f->dyn.find_direct_slot(ss.offset)) {
+            const AbstractSlot& slot = f->slot_for(*fe);
+            if (slot.alloc_id == ss.alloc_id) return {f, fe, &slot, false};
+        }
+        if (f->is_closed_world()) {
+            trap(e, Diagnostic::Kind::DerefUninitOrDropped, "access to dropped slot", fs, depth);
+            return {f, nullptr, nullptr, true};
+        }
+        return {f, nullptr, nullptr, false};
+    }
+
+
+Analyzer::ResolvedSlot Analyzer::resolve_slot_mut(const Ast::Expr* e, const SymbolicSlot& ss, FrameStack& fs,
+                                                  size_t depth, bool require_cur_frame, bool require_direct) {
+        assert(ss.alloc_id != 0 && "SymbolicSlot must never carry alloc_id == 0");
+        if ((require_cur_frame && ss.frame_id != fs.cur().frame_id) ||
+            (require_direct && !ss.field_path.empty())) {
+            trap(e, Diagnostic::Kind::DerefUninitOrDropped, "invalid slot target", fs, depth);
+            return {nullptr, nullptr, nullptr, true};
+        }
+        if (!fs.find(ss.frame_id)) {
+            trap(e, Diagnostic::Kind::DerefUninitOrDropped, "access to dead frame slot", fs, depth);
+            return {nullptr, nullptr, nullptr, true};
+        }
+        FrameEnv* f = fs.find_mut(ss.frame_id);
         if (FieldEntry* fe = f->dyn.find_direct_slot(ss.offset)) {
             AbstractSlot& slot = f->slot_for(*fe);
             if (slot.alloc_id == ss.alloc_id) return {f, fe, &slot, false};
@@ -275,7 +300,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
             for (size_t i = 2; i < args.size(); i += 3) escape.mark_value_escaped(args[i + 1].val);
             escape.mark_frame_escaped(child_fid);
             fs.clobber_escaped_frames(rt.shapes, &escape);
-            fs.cur().alloc_unknown_placeholder();
+            fs.cur_mut().alloc_unknown_placeholder();
             record_frame_summary(block_expr, FrameSummary{block_expr, child_fid, false, 0, 1, nullptr, {}, {}, {}, nullptr, true});
             return {AbstractValue::shaped(ptr_sl), false};
         }
@@ -378,34 +403,33 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
                 fs.weaken_all_mut(rt.shapes, &escape);
                 uint32_t aid = 0;
                 const uint8_t mut_b = is_mut ? static_cast<uint8_t>(*is_mut != 0) : 1;
-                const uint64_t off = fs.cur().alloc_slot(0, SlotState::Live, mut_b != 0, AbstractValue::top(), aid);
-                fs.cur().has_untracked_layout = true;
-                escape.mark_frame_escaped(fs.cur().frame_id);
-                return {AbstractValue::sym_slot({fs.cur().frame_id, off, aid, {}, nullptr, mut_b}), false};
+                FrameEnv& cur = fs.cur_mut();
+                const uint64_t off = cur.alloc_slot(0, SlotState::Live, mut_b != 0, AbstractValue::top(), aid);
+                cur.has_untracked_layout = true;
+                escape.mark_frame_escaped(cur.frame_id);
+                return {AbstractValue::sym_slot({cur.frame_id, off, aid, {}, nullptr, mut_b}), false};
             }
         }
 
         FrameStack saved_fs;
         if (is_outermost) saved_fs = fs;
-        fs.frames.push_back(make_child(false, nullptr));
+        fs.push_frame(make_child(false, nullptr));
         active_protos_.push_back(ActiveProto{body, true, false, false, false, dynamic_branch_depth_, 0,
                                              fs.cur().frame_id, fs.frames.size(), std::nullopt, std::nullopt});
         eval_expr(body, fs, is_outermost ? depth : depth + 1);
         ActiveProto blk_act = std::move(active_protos_.back());
         active_protos_.pop_back();
-        FrameEnv done = std::move(fs.frames.back());
-        fs.frames.pop_back();
+        FrameEnv done = fs.pop_frame();
 
         if (is_outermost && blk_act.hit_rec) {
             fs = std::move(saved_fs);
             fs.weaken_all_mut(rt.shapes, &escape);
-            fs.frames.push_back(make_child(true, blk_act.rec_call_frame ? &*blk_act.rec_call_frame : nullptr));
+            fs.push_frame(make_child(true, blk_act.rec_call_frame ? &*blk_act.rec_call_frame : nullptr));
             active_protos_.push_back(ActiveProto{body, true, false, false, true, dynamic_branch_depth_, 0,
                                                  fs.cur().frame_id, fs.frames.size(), std::nullopt, std::nullopt});
             eval_expr(body, fs, depth);
             active_protos_.pop_back();
-            done = std::move(fs.frames.back());
-            fs.frames.pop_back();
+            done = fs.pop_frame();
             done.has_external_effect = true;
         }
 
@@ -427,7 +451,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
             fsum.frame_escaped = true;
             record_frame_summary(block_expr, std::move(fsum));
             fs.mark_external_effect();
-            fs.cur().flow = FlowState::Unreachable;
+            fs.cur_mut().flow = FlowState::Unreachable;
             return {AbstractValue::bottom(), false};
         }
 
@@ -494,18 +518,20 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
 
         if (const ShapeLayout* res_sl = bval.shape_layout(rt.shapes); res_sl && is_mut) {
             uint32_t aid = 0;
-            const uint64_t off = fs.cur().alloc_slot(addr_of(res_sl), SlotState::Live, *is_mut != 0, bval, aid);
-            escape.record_store(make_slot_key(fs.cur().frame_id, aid), bval);
-            return {AbstractValue::sym_slot({fs.cur().frame_id, off, aid, {}, res_sl, static_cast<uint8_t>(*is_mut != 0)}), false};
+            FrameEnv& cur = fs.cur_mut();
+            const uint64_t off = cur.alloc_slot(addr_of(res_sl), SlotState::Live, *is_mut != 0, bval, aid);
+            escape.record_store(make_slot_key(cur.frame_id, aid), bval);
+            return {AbstractValue::sym_slot({cur.frame_id, off, aid, {}, res_sl, static_cast<uint8_t>(*is_mut != 0)}), false};
         }
         fs.mark_external_effect();
         escape.mark_value_escaped(bval);
         uint32_t aid = 0;
         const uint8_t mut_b = is_mut ? static_cast<uint8_t>(*is_mut != 0) : 1;
-        const uint64_t off = fs.cur().alloc_slot(0, SlotState::Live, mut_b != 0, AbstractValue::top(), aid);
-        fs.cur().has_untracked_layout = true;
-        escape.mark_frame_escaped(fs.cur().frame_id);
-        return {AbstractValue::sym_slot({fs.cur().frame_id, off, aid, {}, nullptr, mut_b}), false};
+        FrameEnv& cur = fs.cur_mut();
+        const uint64_t off = cur.alloc_slot(0, SlotState::Live, mut_b != 0, AbstractValue::top(), aid);
+        cur.has_untracked_layout = true;
+        escape.mark_frame_escaped(cur.frame_id);
+        return {AbstractValue::sym_slot({cur.frame_id, off, aid, {}, nullptr, mut_b}), false};
     }
 
 
@@ -596,8 +622,8 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
                     outer_act->hit_rec = true;
                     fs.mark_external_effect();
                     fs.weaken_all_mut(rt.shapes, &escape);
-                    clobber_current_frame(fs.cur());
-                    fs.cur().break_acc = AbstractValue::top();
+                    clobber_current_frame(fs.cur_mut());
+                    fs.cur_mut().break_acc = AbstractValue::top();
                     return {AbstractValue::top(), false};
                 }
                 // Cross-frame recursion of an #evaluate'd proto (entered via a nested #block):
@@ -611,8 +637,8 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
                 }
                 fs.mark_external_effect();
                 fs.weaken_all_mut(rt.shapes, &escape);
-                clobber_current_frame(fs.cur());
-                fs.cur().break_acc = AbstractValue::top();
+                clobber_current_frame(fs.cur_mut());
+                fs.cur_mut().break_acc = AbstractValue::top();
                 return {AbstractValue::top(), false};
             }
             active_protos_.push_back(ActiveProto{body, false, false, false, false, dynamic_branch_depth_, 0,
@@ -634,14 +660,15 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
             if (act.hit_cross_frame_rec) {
                 FrameStack widened_fs = iter_in;
                 widened_fs.weaken_all_mut(rt.shapes, &escape);
-                widen_frame_slots_for_recursion(widened_fs.cur(), act.rec_call_frame ? &*act.rec_call_frame : nullptr);
+                widen_frame_slots_for_recursion(widened_fs.cur_mut(), act.rec_call_frame ? &*act.rec_call_frame : nullptr);
                 active_protos_.push_back(ActiveProto{body, false, false, false, true, dynamic_branch_depth_, 0,
                                                      widened_fs.cur().frame_id, widened_fs.frames.size(), std::nullopt, std::nullopt});
                 EvalRes rw = eval_expr(body, widened_fs, depth);
                 active_protos_.pop_back();
                 cur_fs.weaken_all_mut(rt.shapes, &escape);
-                cur_fs.cur().break_acc = join_values(rt.shapes, opts, cur_fs.cur().break_acc,
-                                                     widened_fs.cur().break_acc, 0, &escape);
+                const AbstractValue w_brk = widened_fs.cur().break_acc;
+                FrameEnv& ccf = cur_fs.cur_mut();
+                ccf.break_acc = join_values(rt.shapes, opts, ccf.break_acc, w_brk, 0, &escape);
                 r.val = join_values(rt.shapes, opts, r.val, rw.val, 0, &escape);
                 fs = std::move(cur_fs);
                 fs.mark_external_effect();
@@ -682,19 +709,20 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
         }
         if (!converged) {
             iter_in.weaken_all_mut(rt.shapes, &escape);
-            clobber_current_frame(iter_in.cur());
-            cur_fs = std::move(iter_in);
+            clobber_current_frame(iter_in.cur_mut());
+            cur_fs = iter_in;
             active_protos_.push_back(ActiveProto{body, false, false, false, true, dynamic_branch_depth_, 0,
                                                  cur_fs.cur().frame_id, cur_fs.frames.size(), std::nullopt, std::nullopt, AbstractValue::top()});
             r = eval_expr(body, cur_fs, depth);
             active_protos_.pop_back();
         }
         if (!same_complete_frame_shape(cur_fs.cur(), iter_in.cur())) {
-            cur_fs.cur().has_untracked_layout = true;
-            if (!same_bound_frame_shape(cur_fs.cur(), iter_in.cur())) {
-                cur_fs.cur().has_untracked_binds = true;
+            FrameEnv& ccf = cur_fs.cur_mut();
+            ccf.has_untracked_layout = true;
+            if (!same_bound_frame_shape(ccf, iter_in.cur())) {
+                ccf.has_untracked_binds = true;
             }
-            cur_fs.cur().invalidate_shape_cache();
+            ccf.invalidate_shape_cache();
         }
         fs = std::move(cur_fs);
         fs.mark_external_effect();

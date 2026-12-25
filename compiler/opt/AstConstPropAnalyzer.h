@@ -77,6 +77,7 @@ public:
     void run(const Ast::ExprPtr& root);
 
     struct ResolvedSlot { FrameEnv* frame = nullptr; Runtime::FieldEntry* fe = nullptr; AbstractSlot* slot = nullptr; bool trapped = false; };
+    struct ConstResolvedSlot { const FrameEnv* frame = nullptr; const Runtime::FieldEntry* fe = nullptr; const AbstractSlot* slot = nullptr; bool trapped = false; };
 
 private:
     static constexpr size_t kMaxConstUnroll = 8;
@@ -209,8 +210,10 @@ private:
     }
 
     EvalRes trap(const Ast::Expr* e, Diagnostic::Kind kind, std::string msg, FrameStack& fs, size_t depth);
-    ResolvedSlot resolve_slot(const Ast::Expr* e, const SymbolicSlot& ss, FrameStack& fs,
-                              size_t depth, bool require_cur_frame, bool require_direct);
+    ConstResolvedSlot resolve_slot_read(const Ast::Expr* e, const SymbolicSlot& ss, FrameStack& fs,
+                                        size_t depth, bool require_cur_frame, bool require_direct);
+    ResolvedSlot resolve_slot_mut(const Ast::Expr* e, const SymbolicSlot& ss, FrameStack& fs,
+                                  size_t depth, bool require_cur_frame, bool require_direct);
     EvalRes eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth);
     EvalRes eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, FrameStack& fs, size_t depth);
     EvalRes eval_branch(const Ast::Expr* expr, std::span<const EvalRes> args,

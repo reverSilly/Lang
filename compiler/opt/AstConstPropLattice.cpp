@@ -590,6 +590,26 @@ void FrameEnv::clobber_all(EscapeSink* sink) {
     invalidate_shape_cache();
 }
 
+bool FrameEnv::needs_weaken_mut() const noexcept {
+    for (size_t i = 0; i < dyn.entries.size(); ++i) {
+        const FieldEntry& fe = dyn.entries[i];
+        if (!fe.mutability() && fe.slot_state() == SlotState::Live) continue;
+        if (fe.slot_state() == SlotState::Uninitialized && !has_untracked_layout) return true;
+        const ShapeLayout* sl = sl_of(fe.sub_shape_addr());
+        const AbstractValue& v = slot_vals[i].value;
+        if (!sl) {
+            if (!v.is_top()) return true;
+        } else if (sl->size == 0) {
+            const auto* cv = std::get_if<Value>(&v.data);
+            if (!cv || cv->shape_addr != addr_of(sl) || cv->ptr != nullptr) return true;
+        } else {
+            const auto* sv = std::get_if<ShapedValue>(&v.data);
+            if (!sv || sv->layout != sl || !sv->known_fields.empty()) return true;
+        }
+    }
+    return false;
+}
+
 void FrameEnv::weaken_mut_slots(const ShapeArena&, EscapeSink* sink) {
     for (size_t i = 0; i < dyn.entries.size(); ++i) {
         const FieldEntry& fe = dyn.entries[i];
@@ -665,20 +685,26 @@ AbstractValue merge_branch_stacks(ShapeArena& shapes, const ConstPropOptions& op
 
     // 1. Merge ancestor frames frames[0..n-2] orthogonally to top-frame fallthrough.
     for (size_t fi = 0; fi + 1 < n; ++fi) {
-        const uint32_t pre_alloc_id = dst.frames[fi].next_alloc_id;
+        const auto& tfp = t_fs.frames[fi];
+        const auto& efp = e_fs.frames[fi];
+        if (tfp.get() == efp.get()) {
+            dst.frames[fi] = tfp;
+            continue;
+        }
+        const uint32_t pre_alloc_id = dst.frames[fi]->next_alloc_id;
         if (t_exits_to_parent && e_exits_to_parent) {
-            dst.frames[fi] = join_frame_env(shapes, opts, pre_alloc_id,
-                                            t_fs.frames[fi], e_fs.frames[fi],
-                                            false, merged_brk, bad_new_slots, sink);
+            dst.frames[fi] = std::make_shared<FrameEnv>(
+                join_frame_env(shapes, opts, pre_alloc_id, *tfp, *efp,
+                               false, merged_brk, bad_new_slots, sink));
         } else if (t_exits_to_parent) {
-            dst.frames[fi] = t_fs.frames[fi];
-            merge_frame_meta(dst.frames[fi], e_fs.frames[fi]);
+            dst.frames[fi] = tfp;
+            if (frame_meta_would_change(*dst.frames[fi], *efp)) merge_frame_meta(dst.frame_mut(fi), *efp);
         } else if (e_exits_to_parent) {
-            dst.frames[fi] = e_fs.frames[fi];
-            merge_frame_meta(dst.frames[fi], t_fs.frames[fi]);
+            dst.frames[fi] = efp;
+            if (frame_meta_would_change(*dst.frames[fi], *tfp)) merge_frame_meta(dst.frame_mut(fi), *tfp);
         } else {
-            merge_frame_meta(dst.frames[fi], t_fs.frames[fi]);
-            merge_frame_meta(dst.frames[fi], e_fs.frames[fi]);
+            if (frame_meta_would_change(*dst.frames[fi], *tfp)) merge_frame_meta(dst.frame_mut(fi), *tfp);
+            if (frame_meta_would_change(*dst.frames[fi], *efp)) merge_frame_meta(dst.frame_mut(fi), *efp);
         }
     }
 
@@ -693,35 +719,58 @@ AbstractValue merge_branch_stacks(ShapeArena& shapes, const ConstPropOptions& op
 
     // 2. Merge top frame frames[n-1] according to (tf_flow, ef_flow).
     const size_t top = n - 1;
+    const auto& ttop = t_fs.frames[top];
+    const auto& etop = e_fs.frames[top];
     if (tf_flow == FlowState::Normal && ef_flow == FlowState::Normal) {
-        const uint32_t pre_alloc_id = dst.frames[top].next_alloc_id;
-        dst.frames[top] = join_frame_env(shapes, opts, pre_alloc_id,
-                                         t_fs.frames[top], e_fs.frames[top],
+        if (ttop.get() == etop.get()) {
+            dst.frames[top] = ttop;
+            return sanitize_ret(join_values(shapes, opts, t_val, e_val, 0, sink));
+        }
+        const uint32_t pre_alloc_id = dst.frames[top]->next_alloc_id;
+        FrameEnv joined = join_frame_env(shapes, opts, pre_alloc_id, *ttop, *etop,
                                          true, merged_brk, bad_new_slots, sink);
-        dst.frames[top].flow = FlowState::Normal;
+        joined.flow = FlowState::Normal;
+        dst.frames[top] = std::make_shared<FrameEnv>(std::move(joined));
         return sanitize_ret(join_values(shapes, opts, t_val, e_val, 0, sink));
     }
     if (tf_flow == FlowState::Normal) {
-        dst.frames[top] = t_fs.frames[top];
-        merge_frame_meta(dst.frames[top], e_fs.frames[top]);
-        dst.frames[top].break_acc = std::move(merged_brk);
-        dst.frames[top].flow = FlowState::Normal;
+        dst.frames[top] = ttop;
+        if (frame_meta_would_change(*dst.frames[top], *etop) ||
+            !abstract_values_equal(shapes, dst.frames[top]->break_acc, merged_brk) ||
+            dst.frames[top]->flow != FlowState::Normal) {
+            FrameEnv& df = dst.frame_mut(top);
+            if (frame_meta_would_change(df, *etop)) merge_frame_meta(df, *etop);
+            df.break_acc = std::move(merged_brk);
+            df.flow = FlowState::Normal;
+        }
         return sanitize_ret(t_val);
     }
     if (ef_flow == FlowState::Normal) {
-        dst.frames[top] = e_fs.frames[top];
-        merge_frame_meta(dst.frames[top], t_fs.frames[top]);
-        dst.frames[top].break_acc = std::move(merged_brk);
-        dst.frames[top].flow = FlowState::Normal;
+        dst.frames[top] = etop;
+        if (frame_meta_would_change(*dst.frames[top], *ttop) ||
+            !abstract_values_equal(shapes, dst.frames[top]->break_acc, merged_brk) ||
+            dst.frames[top]->flow != FlowState::Normal) {
+            FrameEnv& df = dst.frame_mut(top);
+            if (frame_meta_would_change(df, *ttop)) merge_frame_meta(df, *ttop);
+            df.break_acc = std::move(merged_brk);
+            df.flow = FlowState::Normal;
+        }
         return sanitize_ret(e_val);
     }
     // Neither arm falls through (Broke/Unreachable combinations).
-    merge_frame_meta(dst.frames[top], t_fs.frames[top]);
-    merge_frame_meta(dst.frames[top], e_fs.frames[top]);
-    dst.frames[top].break_acc = std::move(merged_brk);
-    dst.frames[top].flow = (tf_flow == FlowState::Broke || ef_flow == FlowState::Broke)
-                               ? FlowState::Broke
-                               : FlowState::Unreachable;
+    const FlowState next_flow = (tf_flow == FlowState::Broke || ef_flow == FlowState::Broke)
+                                    ? FlowState::Broke
+                                    : FlowState::Unreachable;
+    if (frame_meta_would_change(*dst.frames[top], *ttop) ||
+        frame_meta_would_change(*dst.frames[top], *etop) ||
+        !abstract_values_equal(shapes, dst.frames[top]->break_acc, merged_brk) ||
+        dst.frames[top]->flow != next_flow) {
+        FrameEnv& df = dst.frame_mut(top);
+        if (frame_meta_would_change(df, *ttop)) merge_frame_meta(df, *ttop);
+        if (frame_meta_would_change(df, *etop)) merge_frame_meta(df, *etop);
+        df.break_acc = std::move(merged_brk);
+        df.flow = next_flow;
+    }
     return AbstractValue::bottom();
 }
 
@@ -766,7 +815,8 @@ bool abstract_values_equal(const ShapeArena& shapes, const AbstractValue& a, con
 bool frame_stacks_equal(const ShapeArena& shapes, const FrameStack& a, const FrameStack& b) noexcept {
     if (a.frames.size() != b.frames.size()) return false;
     for (size_t fi = 0; fi < a.frames.size(); ++fi) {
-        const FrameEnv &fa = a.frames[fi], &fb = b.frames[fi];
+        if (a.frames[fi].get() == b.frames[fi].get()) continue;
+        const FrameEnv &fa = *a.frames[fi], &fb = *b.frames[fi];
         if (fa.frame_id != fb.frame_id ||
             fa.has_untracked_layout != fb.has_untracked_layout ||
             fa.has_untracked_binds != fb.has_untracked_binds ||
@@ -799,8 +849,9 @@ void join_loop_stacks(ShapeArena& shapes, const ConstPropOptions& opts,
                       EscapeSink* sink) {
     const size_t n = std::min(dst.frames.size(), back.frames.size());
     for (size_t fi = 0; fi < n; ++fi) {
-        FrameEnv& df = dst.frames[fi];
-        const FrameEnv& bf = back.frames[fi];
+        if (dst.frames[fi].get() == back.frames[fi].get()) continue;
+        FrameEnv& df = dst.frame_mut(fi);
+        const FrameEnv& bf = *back.frames[fi];
         df.break_acc = join_values(shapes, opts, df.break_acc, bf.break_acc, 0, sink);
         merge_frame_env_slots(shapes, opts, df, bf, widen, /*pre_alloc_id=*/0, /*bad_new_slots=*/nullptr, sink);
     }
