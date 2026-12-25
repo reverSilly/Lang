@@ -84,7 +84,7 @@ const FieldEntry& DynamicFrame::append_slot(
         {},
         PointerLayout{offset, shape_addr, static_cast<uint8_t>(is_mut ? 1 : 0)},
     });
-    offset_to_idx.emplace(offset, idx);
+    set_offset_idx(offset, idx);
     alloc_order.emplace_back(offset, new_size);
     sync_fields_on_append();
     open_shape.size = new_size;
@@ -94,9 +94,9 @@ const FieldEntry& DynamicFrame::append_slot(
 }
 
 bool DynamicFrame::bind(SymbolId sym, uint64_t offset, uint64_t expected_shape_addr) {
-    auto it = offset_to_idx.find(offset);
-    if (it == offset_to_idx.end()) return false;
-    const size_t idx = it->second;
+    auto found = find_offset_idx(offset);
+    if (!found) return false;
+    const size_t idx = *found;
     if (entries[idx].sub_shape_addr() != expected_shape_addr) return false;
     if (entries[idx].is_bound()) return false;
     if (open_shape.fields.find(sym) != nullptr) return false;
@@ -119,12 +119,12 @@ bool DynamicFrame::bind(SymbolId sym, uint64_t offset, uint64_t expected_shape_a
 }
 
 FieldEntry* DynamicFrame::find_direct_slot(uint64_t offset) noexcept {
-    auto it = offset_to_idx.find(offset);
-    return it == offset_to_idx.end() ? nullptr : &entries[it->second];
+    auto idx = find_offset_idx(offset);
+    return idx ? &entries[*idx] : nullptr;
 }
 const FieldEntry* DynamicFrame::find_direct_slot(uint64_t offset) const noexcept {
-    auto it = offset_to_idx.find(offset);
-    return it == offset_to_idx.end() ? nullptr : &entries[it->second];
+    auto idx = find_offset_idx(offset);
+    return idx ? &entries[*idx] : nullptr;
 }
 void DynamicFrame::mark_slot_live(uint64_t offset) noexcept {
     if (FieldEntry* fe = find_direct_slot(offset)) { invalidate_open_shape_cache(); fe->state = static_cast<uint8_t>(SlotState::Live); }
@@ -140,16 +140,16 @@ void DynamicFrame::touch(uint64_t offset, uint64_t expected_shape_addr) {
 }
 
 bool DynamicFrame::drop_direct(uint64_t offset, uint64_t expected_shape_addr) {
-    auto it = offset_to_idx.find(offset);
-    if (it == offset_to_idx.end()) {
+    auto found = find_offset_idx(offset);
+    if (!found) {
         return false;
     }
-    const size_t idx = it->second;
+    const size_t idx = *found;
     if (entries[idx].sub_shape_addr() != expected_shape_addr) {
         return false;
     }
     const SymbolId sym = entries[idx].sym;
-    offset_to_idx.erase(it);
+    erase_offset_idx(offset);
 
     if (sym != 0) {
         --bound_count;
@@ -162,7 +162,7 @@ bool DynamicFrame::drop_direct(uint64_t offset, uint64_t expected_shape_addr) {
     if (idx != last_slot) {
         entries[idx] = entries[last_slot];
         const FieldEntry& moved = entries[idx];
-        offset_to_idx[moved.offset()] = idx;
+        set_offset_idx(moved.offset(), idx);
         if (moved.is_bound() && open_shape.fields.buckets_ptr != 0) {
             bucket_update_index(
                 *this, moved.sym, static_cast<uint32_t>(last_slot), static_cast<uint32_t>(idx));
@@ -175,7 +175,7 @@ bool DynamicFrame::drop_direct(uint64_t offset, uint64_t expected_shape_addr) {
     sync_fields_on_pop_tail();
 
     // O(1) amortized Tail-Reclaim via monotonic alloc_order stack.
-    while (!alloc_order.empty() && !offset_to_idx.contains(alloc_order.back().first)) {
+    while (!alloc_order.empty() && !find_offset_idx(alloc_order.back().first).has_value()) {
         alloc_order.pop_back();
     }
     if (!has_active_child) {

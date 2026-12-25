@@ -112,12 +112,12 @@ struct FrameEnv : AbstractFrameShape {
     mutable std::shared_ptr<const AbstractFrameShape> cached_shape_;
 
     AbstractSlot* find_slot_val(uint64_t offset) noexcept {
-        auto it = dyn.offset_to_idx.find(offset);
-        return it == dyn.offset_to_idx.end() ? nullptr : &slot_vals[it->second];
+        auto idx = dyn.find_offset_idx(offset);
+        return idx ? &slot_vals[*idx] : nullptr;
     }
     const AbstractSlot* find_slot_val(uint64_t offset) const noexcept {
-        auto it = dyn.offset_to_idx.find(offset);
-        return it == dyn.offset_to_idx.end() ? nullptr : &slot_vals[it->second];
+        auto idx = dyn.find_offset_idx(offset);
+        return idx ? &slot_vals[*idx] : nullptr;
     }
     AbstractSlot& slot_for(const Runtime::FieldEntry& fe) noexcept {
         return slot_vals[static_cast<size_t>(&fe - dyn.entries.data())];

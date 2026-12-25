@@ -4,12 +4,13 @@
 #include "../utility/SymbolPool.h"
 #include "../utility/VirtualStack.h"
 
+#include <algorithm>
 #include <coroutine>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <span>
-#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -22,13 +23,44 @@ struct DynamicFrameData {
     ShapeLayout open_shape{};
     std::vector<FieldEntry> entries;
     std::vector<uint32_t> buckets;
-    std::unordered_map<uint64_t, size_t> offset_to_idx;
+    std::vector<std::pair<uint64_t, size_t>> offset_to_idx; // sorted by offset for cache-friendly lookup & cheap copy
     std::vector<std::pair<uint64_t, uint64_t>> alloc_order; // monotonic (offset, end) stack for O(1) amortized Tail-Reclaim
     uint64_t peak_size = 0;
     uint32_t bound_count = 0;
     bool has_active_child = false;
     mutable uint64_t cached_open_shape_addr = 0;
     mutable const ShapeArena* cached_open_shape_arena = nullptr;
+
+    std::optional<size_t> find_offset_idx(uint64_t offset) const noexcept {
+        auto it = std::lower_bound(
+            offset_to_idx.begin(), offset_to_idx.end(), offset,
+            [](const auto& p, uint64_t off) { return p.first < off; });
+        if (it == offset_to_idx.end() || it->first != offset) return std::nullopt;
+        return it->second;
+    }
+    void set_offset_idx(uint64_t offset, size_t idx) {
+        if (offset_to_idx.empty() || offset_to_idx.back().first < offset) {
+            offset_to_idx.emplace_back(offset, idx);
+            return;
+        }
+        auto it = std::lower_bound(
+            offset_to_idx.begin(), offset_to_idx.end(), offset,
+            [](const auto& p, uint64_t off) { return p.first < off; });
+        if (it != offset_to_idx.end() && it->first == offset) it->second = idx;
+        else offset_to_idx.emplace(it, offset, idx);
+    }
+    bool erase_offset_idx(uint64_t offset) {
+        if (!offset_to_idx.empty() && offset_to_idx.back().first == offset) {
+            offset_to_idx.pop_back();
+            return true;
+        }
+        auto it = std::lower_bound(
+            offset_to_idx.begin(), offset_to_idx.end(), offset,
+            [](const auto& p, uint64_t off) { return p.first < off; });
+        if (it == offset_to_idx.end() || it->first != offset) return false;
+        offset_to_idx.erase(it);
+        return true;
+    }
 };
 
 struct DynamicFrame : DynamicFrameData {

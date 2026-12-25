@@ -856,29 +856,51 @@ ConstPropAnalysis analyze_ast(const Ast::ExprPtr& root, const ConstPropOptions& 
     // and execute on ALL its target slots — so all target slots of that site must be
     // kept alive too.
     {
-        bool progress = true;
-        auto propagate = [&](const ExprRecord::SlotTargetSet& ts, bool may_trap) {
-            if (ts.slots.empty()) return;
-            bool keep = ts.unknown || may_trap;
-            if (!keep) {
-                for (SlotKey k : ts.slots) {
-                    if (!analyzer.escape.is_slot_dead(k)) { keep = true; break; }
-                }
+        struct SiteRef {
+            const ExprRecord::SlotTargetSet* ts = nullptr;
+            bool may_trap = false;
+        };
+        std::vector<SiteRef> sites;
+        sites.reserve(analyzer.records.size());
+        for (const auto& [e, rec] : analyzer.records) {
+            if (!rec.visited) continue;
+            if (!rec.targets.slots.empty()) sites.push_back({&rec.targets, rec.may_trap_self});
+            for (const auto& ss : rec.seed_sites) {
+                if (!ss.slots.empty()) sites.push_back({&ss, rec.may_trap_self});
             }
-            if (!keep) return;
-            for (SlotKey k : ts.slots) {
+        }
+        std::unordered_map<SlotKey, std::vector<size_t>> slot_to_sites;
+        std::vector<uint8_t> site_kept(sites.size(), 0);
+        std::vector<SlotKey> wl;
+        auto keep_site = [&](size_t si) {
+            if (site_kept[si]) return;
+            site_kept[si] = 1;
+            for (SlotKey k : sites[si].ts->slots) {
                 if (analyzer.escape.is_slot_dead(k)) {
                     analyzer.escape.mark_slot_live(k);
-                    progress = true;
+                    wl.push_back(k);
                 }
             }
         };
-        while (progress) {
-            progress = false;
-            for (const auto& [e, rec] : analyzer.records) {
-                if (!rec.visited) continue;
-                propagate(rec.targets, rec.may_trap_self);
-                for (const auto& ss : rec.seed_sites) propagate(ss, rec.may_trap_self);
+        for (size_t si = 0; si < sites.size(); ++si) {
+            const SiteRef& s = sites[si];
+            bool keep = s.ts->unknown || s.may_trap;
+            if (!keep) {
+                for (SlotKey k : s.ts->slots) {
+                    if (!analyzer.escape.is_slot_dead(k)) { keep = true; break; }
+                }
+            }
+            if (keep) {
+                keep_site(si);
+            } else {
+                for (SlotKey k : s.ts->slots) slot_to_sites[k].push_back(si);
+            }
+        }
+        while (!wl.empty()) {
+            const SlotKey k = wl.back();
+            wl.pop_back();
+            if (auto it = slot_to_sites.find(k); it != slot_to_sites.end()) {
+                for (size_t si : it->second) keep_site(si);
             }
         }
     }

@@ -3,6 +3,7 @@
 
 #include "../runtime/AstValueBridge.h"
 
+#include <optional>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -156,14 +157,16 @@ public:
                 if (nb.get() != ap->ast.get()) { vc = true; return Ast::AstValue(Ast::AstProtoVal{std::move(nb), ap->origin_id}); }
             }
         } else if (const auto* sv = std::get_if<Ast::StructVal>(&av.data)) {
-            Ast::StructVal out = *sv;
-            bool any = false;
-            for (auto& f : out.fields) {
+            std::optional<Ast::StructVal> out;
+            for (size_t i = 0; i < sv->fields.size(); ++i) {
                 bool fc = false;
-                Ast::AstValue nv = rewrite_val(f.value, fc);
-                if (fc) { f.value = std::move(nv); any = true; }
+                Ast::AstValue nv = rewrite_val(sv->fields[i].value, fc);
+                if (fc) {
+                    if (!out) out.emplace(*sv);
+                    out->fields[i].value = std::move(nv);
+                }
             }
-            if (any) { vc = true; return Ast::AstValue(std::move(out)); }
+            if (out) { vc = true; return Ast::AstValue(std::move(*out)); }
         }
         return av;
     }

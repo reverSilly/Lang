@@ -45,6 +45,18 @@ Value slice_field(Value base, const FieldEntry& fe) noexcept {
 
 namespace {
 
+bool has_value_targets(const AbstractValue& v) noexcept {
+    if (std::holds_alternative<SymbolicFrame>(v.data) || std::holds_alternative<SymbolicSlot>(v.data)) {
+        return true;
+    }
+    if (const auto* sv = std::get_if<ShapedValue>(&v.data)) {
+        for (const auto& [_, fv] : sv->known_fields) {
+            if (has_value_targets(fv)) return true;
+        }
+    }
+    return false;
+}
+
 void collect_value_targets(const AbstractValue& v, std::vector<SlotKey>& out) {
     if (const auto* sf = std::get_if<SymbolicFrame>(&v.data)) {
         out.push_back(make_frame_key(sf->frame_id));
@@ -85,9 +97,9 @@ void EscapeSink::mark_slot_escaped(SlotKey k) {
 }
 
 void EscapeSink::record_store(SlotKey dst, const AbstractValue& val) {
+    if (!has_value_targets(val)) return;
     std::vector<SlotKey> targets;
     collect_value_targets(val, targets);
-    if (targets.empty()) return;
     if (is_slot_escaped(dst)) {
         drain_escape_worklist(*this, targets);
         return;
@@ -543,9 +555,9 @@ void FrameEnv::alloc_unknown_placeholder() {
 }
 
 bool FrameEnv::drop_slot(uint64_t offset, uint64_t expected_shape_addr) {
-    auto idx_it = dyn.offset_to_idx.find(offset);
-    if (idx_it == dyn.offset_to_idx.end()) return false;
-    const size_t idx = idx_it->second;
+    auto found = dyn.find_offset_idx(offset);
+    if (!found) return false;
+    const size_t idx = *found;
     const size_t last_slot = dyn.has_active_child ? (dyn.entries.size() - 2) : (dyn.entries.size() - 1);
     const uint64_t saved_size = dyn.open_shape.size;
     if (!dyn.drop_direct(offset, expected_shape_addr)) return false;
