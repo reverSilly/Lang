@@ -108,16 +108,6 @@ void lang_rt_write(
 uint64_t lang_rt_proto_from_desc_addr(LangRtCtx* ctx, uint64_t desc_addr);
 reverSilly::Lang::Runtime::Value lang_rt_make_proto(
     LangRtCtx* ctx, reverSilly::Lang::Runtime::Value desc_val);
-reverSilly::Lang::Runtime::Value lang_rt_eval_proto(
-    LangRtCtx* ctx, reverSilly::Lang::Runtime::Value proto_val, uint8_t* out_is_break);
-reverSilly::Lang::Runtime::Value lang_rt_block(
-    LangRtCtx* ctx,
-    reverSilly::Lang::Runtime::Value proto_val,
-    uint32_t seed_count,
-    const uint64_t* seed_syms,
-    const reverSilly::Lang::Runtime::Value* seed_vals,
-    const uint8_t* seed_muts,
-    uint8_t* dst_ptr);
 reverSilly::Lang::Runtime::Value lang_rt_block_fn(
     LangRtCtx* ctx,
     LangAotProtoFn fn,

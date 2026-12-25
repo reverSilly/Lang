@@ -28,6 +28,7 @@ struct ProtoClosureEntry {
     ffi_closure* closure = nullptr;
     void* code = nullptr;
     uint64_t proto_addr = 0;
+    bool returns_proto = false;
 };
 
 struct LangRtCtx {
@@ -372,6 +373,8 @@ struct ProtoClosureCif {
     }
 };
 
+uint64_t make_proto_closure(LangRtCtx* ctx, uint64_t proto_addr, bool returns_proto = false);
+
 void proto_closure_trampoline(ffi_cif*, void* ret, void** args, void* user_data) {
     const auto* entry = static_cast<const ProtoClosureEntry*>(user_data);
     auto* ctx = *static_cast<LangRtCtx**>(args[0]);
@@ -379,14 +382,20 @@ void proto_closure_trampoline(ffi_cif*, void* ret, void** args, void* user_data)
     Value out_val{};
     aot_try([&] {
         EvalOutcome out = eval_sync_proto(ctx->rt, entry->proto_addr);
-        if (out_is_break) *out_is_break = out.is_break ? 1 : 0;
         out_val = out.value;
+        // Stage 2 of FfiBindPtrProto returns a PrototypeArena handle; adapt it to LangAotProtoFn for AOT.
+        if (entry->returns_proto && out_val.shape_addr == ctx->rt.shapes.prototype_shape) {
+            const uint64_t inner_proto = ctx->rt.as<uint64_t>(out_val);
+            const uint64_t inner_fn = make_proto_closure(ctx, inner_proto, false);
+            std::memcpy(out_val.ptr, &inner_fn, sizeof(inner_fn));
+        }
+        if (out_is_break) *out_is_break = out.is_break ? 1 : 0;
         return 0;
     });
     std::memcpy(ret, &out_val, sizeof(Value));
 }
 
-uint64_t make_proto_closure(LangRtCtx* ctx, uint64_t proto_addr) {
+uint64_t make_proto_closure(LangRtCtx* ctx, uint64_t proto_addr, bool returns_proto) {
     static const ProtoClosureCif kCif;
     if (!kCif.ok) {
         throw std::runtime_error("#proto: failed to prepare libffi closure CIF");
@@ -397,7 +406,7 @@ uint64_t make_proto_closure(LangRtCtx* ctx, uint64_t proto_addr) {
         if (closure) ffi_closure_free(closure);
         throw std::runtime_error("#proto: ffi_closure_alloc failed");
     }
-    ctx->proto_closures.push_back(ProtoClosureEntry{closure, code, proto_addr});
+    ctx->proto_closures.push_back(ProtoClosureEntry{closure, code, proto_addr, returns_proto});
     ProtoClosureEntry& entry = ctx->proto_closures.back();
     if (ffi_prep_closure_loc(
             closure, const_cast<ffi_cif*>(&kCif.cif), &proto_closure_trampoline, &entry, code) != FFI_OK) {
@@ -439,7 +448,8 @@ uint64_t lang_rt_proto_from_desc_addr(LangRtCtx* ctx, uint64_t desc_addr) {
                 return make_proto_closure(ctx, ctx->rt.prototypes.create_native(std::move(label), std::move(fn)));
             },
             [&](const FfiBindPtrDesc& fb) -> uint64_t {
-                return make_proto_closure(ctx, ctx->rt.prototypes.create_ffi_bind_ptr(fb.spec));
+                return make_proto_closure(
+                    ctx, ctx->rt.prototypes.create_ffi_bind_ptr(fb.spec), /*returns_proto=*/true);
             },
             [&](const AstProtoDesc&) -> uint64_t {
                 throw std::runtime_error("#proto: AstProtoDesc cannot be instantiated in AOT runtime");
@@ -457,27 +467,6 @@ Value lang_rt_make_proto(LangRtCtx* ctx, Value desc_val) {
     const uint64_t desc_addr = unbox<uint64_t>(
         ctx, desc_val, ctx->rt.shapes.proto_desc_shape, "#proto: argument must be a ProtoDesc");
     return ctx->rt.make_proto(lang_rt_proto_from_desc_addr(ctx, desc_addr));
-}
-
-Value lang_rt_eval_proto(LangRtCtx* ctx, Value proto_val, uint8_t* out_is_break) {
-    const auto fn = reinterpret_cast<LangAotProtoFn>(
-        unbox<uint64_t>(ctx, proto_val, ctx->rt.shapes.prototype_shape, "#evaluate: argument must be a Prototype"));
-    if (!fn) fatal_error("#evaluate: null Prototype function pointer");
-    return fn(ctx, out_is_break);
-}
-
-Value lang_rt_block(
-    LangRtCtx* ctx,
-    Value proto_val,
-    uint32_t seed_count,
-    const uint64_t* seed_syms,
-    const Value* seed_vals,
-    const uint8_t* seed_muts,
-    uint8_t* dst_ptr) {
-    const auto fn = reinterpret_cast<LangAotProtoFn>(
-        unbox<uint64_t>(ctx, proto_val, ctx->rt.shapes.prototype_shape, "#block: first argument must be a Prototype"));
-    if (!fn) fatal_error("#block: null Prototype function pointer");
-    return lang_rt_block_fn(ctx, fn, seed_count, seed_syms, seed_vals, seed_muts, dst_ptr);
 }
 
 Value lang_rt_block_fn(
