@@ -320,7 +320,7 @@ fn_swap := {
 } ;
 
 ! ---------------------------------------------------------------------------- !
-! 8. clone(ptr) -> Pointer  (__clone hook, or bitwise copy if POD, else abort) !
+! 8. clone(ptr) -> Value  (__clone hook, or bitwise copy if POD, else abort)   !
 ! ---------------------------------------------------------------------------- !
 clone_env := {
     F         := $.F ;
@@ -352,7 +352,7 @@ fn_clone := {
             ))
         ), ^(
             c_fn := #deref($.cp) ;
-            $.c_fn $.ptr
+            #move($.c_fn $.ptr)
         ))
     )
 } ;

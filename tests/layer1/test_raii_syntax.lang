@@ -101,8 +101,8 @@ cond := $.log == 6 ; #evaluate($.assert_true) ; #drop(.cond) ;
 .log = 0 ;
 box := {
     keep := $.make_res (1, .log) ;
-    $.make_res (7, .log) ;
-    $.make_res (8, .log) ;
+    #allocate_val($.make_res (7, .log), $.F) ;
+    #allocate_val($.make_res (8, .log), $.F) ;
     tag := 100
 } ;
 ! Anonymous temps (8 then 7) destroyed automatically on block close; keep(1) stays live !

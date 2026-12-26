@@ -124,6 +124,7 @@ cond := $.make_adder2 10 32 == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 ! Ordinary stdlib `box(val)` function: returns val by value !
 box := v -> $.v ;
-cond := ($.box (15, 27)).\0 + ($.box (15, 27)).\1 == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
+bx := $.box (15, 27) ;
+cond := $.bx.\0 + $.bx.\1 == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 functions_tests_passed ; ${}

@@ -189,7 +189,7 @@ cond := $.log == 56 ; #evaluate($.assert_true) ; #drop(.cond) ;
 #block(^(
     named := $#deref(#field(#this, __parent)).make_res (1, #deref(#field(#this, __parent)).log) ;
     ! Anonymous unbound temp slot !
-    $#deref(#field(#this, __parent)).make_res (8, #deref(#field(#this, __parent)).log) ;
+    #allocate_val($#deref(#field(#this, __parent)).make_res (8, #deref(#field(#this, __parent)).log), $#deref(#field(#this, __parent)).F) ;
     ! cleanup_unbound destroys ONLY the anonymous temp (8), leaves `named` (1) live !
     $#deref(#field(#this, __parent)).mem.cleanup_unbound (#this) ;
     ! Now cleanup_all destroys remaining `named` (1) !
