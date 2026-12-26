@@ -5,10 +5,11 @@
 ! Stages `lib/std/mem.lang` at compile time and embeds pure stageable RAII     !
 ! Prototypes directly into generated ASTs (zero runtime `$.mem` dependency):   !
 !   1. Deref (`$ptr`)          — POD Gate (`pod_gate_deref_non_pod`)           !
-!   2. AssignInfix (`dst = r`) — Unbound-slot `move_into` or POD `#write`      !
-!   3. CoroExpr (`c @ r`)      — Unbound-slot move-resume or POD `#resume`     !
-!   4. NonEmptyBlock (`{ E }`) — `cleanup_unbound(#this)` before closing       !
+!   2. AssignInfix (`dst = r`) — `move_into` for non-POD value, else `#write`  !
+!   3. CoroExpr (`c @ r`)      — direct `#resume`                              !
+!   4. NonEmptyBlock (`{ E }`) — `cleanup_unbound(#this)` + `#move` return     !
 !   5. BreakExpr (`break E`) & ApplyExpr (`p_raii_apply_body`) — `cleanup_all` !
+!      + `#move` return (zero `fn_is_unbound_child` / `__p_unp` indirection)   !
 ! ============================================================================ !
 
 ! 1. Stage lib/std/mem.lang BEFORE installing RAII syntax hooks on `fe` !
@@ -17,81 +18,6 @@ src  := #evaluate($#this.c_io.read_file) ; #drop(#this.path) ;
 ast  := #evaluate($#this.c_syn.parse) ; #drop(#this.src) ;
 raii_mem_p := #proto(#evaluate($#this.c_ast.proto_desc)) ; #drop(#this.ast) ;
 raii_mem   := #block($#this.raii_mem_p, $#this.F, __parent, #this, $#this.F) ;
-
-! 2. Build minimal pure stageable env tables (zero unused mem.lang closures) !
-p_r_lt8 := #move(#block($#this.rt_call, $#this.F, __op, $#this.caps.intrinsics.lt_int, $#this.F, signed, $#this.F, $#this.F, width, $#this.W8, $#this.F, lhs, a, $#this.F, rhs, b, $#this.F)) ;
-
-is_unb_env := #move(#block($#this.rt_struct, $#this.F,
-    F,          $#this.F,                    $#this.F,
-    T,          $#this.T,                    $#this.F,
-    Z,          $#this.Z,                    $#this.F,
-    ONE,        $#this.ONE,                  $#this.F,
-    fm_count,   $#this.caps.field_map.count, $#this.F,
-    fm_at,      $#this.caps.field_map.at,    $#this.F,
-    shape_meta, $#this.c_con.shape_meta,     $#this.F,
-    add8,       $#this.p_add_i64,            $#this.F,
-    lt8,        $#this.p_r_lt8,              $#this.F,
-    eq8,        $#this.p_eq_i64,             $#this.F,
-    eq1,        $#this.p_eq_raw1,            $#this.F
-)) ;
-
-! Stageable helper closure: is_unbound_child(frame_ptr, cand_ptr) -> raw1 (1/0) !
-! Hot-path: pure Core #bind/#field, zero smart_bind or fn_lookup_sym overhead. !
-fn_is_unbound_child := #move(#block($#this.rt_struct, $#this.F,
-    __env, $#this.is_unb_env, $#this.F,
-    __code, `(
-        #bind(__F, #allocate_val($#this.__fn_env.F, $#this.__fn_env.F)) ;
-        #bind(__T, #allocate_val($#this.__fn_env.T, $#this.__F)) ;
-        #bind(__Z, #allocate_val($#this.__fn_env.Z, $#this.__F)) ;
-        #bind(fp, #allocate_val($#this.__arg.\0, $#this.__F)) ;
-        #bind(cp, #allocate_val($#this.__arg.\1, $#this.__F)) ;
-        #bind(f_sh, #block(^( #bind(__ptr_tag, #allocate_val(#deref({}), $#this.mutability)) ), $#this.__F, addr, $#this.fp.shape_ptr, $#this.__F, shape_ptr, $#this.__fn_env.shape_meta.addr, $#this.__F, mutability, $#this.__F, $#this.__F)) ;
-        #bind(f_fields, #allocate_val($($#this.f_sh).fields, $#this.__F)) ;
-        #bind(cnt, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, map, $#this.f_fields, $#this.__F, __f, $#this.__fn_env.fm_count, $#this.__F)) ;
-        #bind(res_slot, #allocate_val($#this.__F, $#this.__T)) ;
-        #bind(i_slot, #allocate_val($#this.__Z, $#this.__T)) ;
-        #bind(loop_p, #allocate_val(^(
-            #bind(not_yet, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.res_slot, $#this.__F, b, $#this.__F, $#this.__F, __f, $#this.__fn_env.eq1, $#this.__F)) ;
-            #bind(in_rng, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.i_slot, $#this.__F, b, $#this.cnt, $#this.__F, __f, $#this.__fn_env.lt8, $#this.__F)) ;
-            #branch($#this.not_yet, ^(
-                #branch($#this.in_rng, ^(
-                    #bind(fe, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, map, $#this.f_fields, $#this.__F, index, $#this.i_slot, $#this.__F, __f, $#this.__fn_env.fm_at, $#this.__F)) ;
-                    #bind(is_live, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.fe.state, $#this.__F, b, $#this.__T, $#this.__F, __f, $#this.__fn_env.eq1, $#this.__F)) ;
-                    #bind(is_anon, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.fe.sym.__raw, $#this.__F, b, $#this.__fn_env.Z, $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F)) ;
-                    #branch($#this.is_live, ^(
-                        #branch($#this.is_anon, ^(
-                            #bind(abs_a, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.fp.addr, $#this.__F, b, $#this.fe.ptr.addr, $#this.__F, __f, $#this.__fn_env.add8, $#this.__F)) ;
-                            #bind(same_a, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.abs_a, $#this.__F, b, $#this.cp.addr, $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F)) ;
-                            #bind(same_s, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.fe.ptr.shape_ptr, $#this.__F, b, $#this.cp.shape_ptr, $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F)) ;
-                            #branch($#this.same_a, ^(
-                                #branch($#this.same_s, ^(
-                                    #bind(par, #allocate_val(($#this.cp).__parent, $#this.__F)) ;
-                                    #bind(not_ch, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.par.shape_ptr, $#this.__F, b, $#this.__Z, $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F)) ;
-                                    #branch($#this.not_ch, ^(
-                                        #write(#this.res_slot, $#this.__T)
-                                    ), ^( {} )) ;
-                                    #drop(#this.par) ; #drop(#this.not_ch)
-                                ), ^( {} ))
-                            ), ^( {} )) ;
-                            #drop(#this.abs_a) ; #drop(#this.same_a) ; #drop(#this.same_s)
-                        ), ^( {} ))
-                    ), ^( {} )) ;
-                    #bind(ni, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.i_slot, $#this.__F, b, $#this.__fn_env.ONE, $#this.__F, __f, $#this.__fn_env.add8, $#this.__F)) ;
-                    #write(#this.i_slot, $#this.ni) ;
-                    #drop(#this.fe) ; #drop(#this.is_live) ; #drop(#this.is_anon) ; #drop(#this.ni) ;
-                    #drop(#this.not_yet) ; #drop(#this.in_rng) ;
-                    #evaluate($#this.loop_p)
-                ), ^(
-                    #drop(#this.not_yet) ; #drop(#this.in_rng) ; {}
-                ))
-            ), ^(
-                #drop(#this.not_yet) ; #drop(#this.in_rng) ; {}
-            ))
-        ), $#this.__F)) ;
-        #evaluate($#this.loop_p) ;
-        $#this.res_slot
-    ), $#this.F
-)) ;
 
 env_sym := __ro ;
 
@@ -120,77 +46,38 @@ p_raii_deref := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; #drop(#thi
 ! 2. Assign runner (direct-seeded `dst`, `rhs`, zero __cfg / caller temps) !
 env_val := #move(#block($#this.rt_struct, $#this.F,
     F,             $#this.F,                     $#this.F,
-    T,             $#this.T,                     $#this.F,
     pointer_shape, $#this.c_con.pointer_shape,   $#this.F,
     eq8,           $#this.p_eq_i64,              $#this.F,
     is_pod,        $#this.raii_mem.is_pod,       $#this.F,
-    move_into,     $#this.raii_mem.move_into,    $#this.F,
-    is_unb,        $#this.fn_is_unbound_child,   $#this.F
+    move_into,     $#this.raii_mem.move_into,    $#this.F
 )) ;
 op_raw := `(
     #bind(__F, #allocate_val($#this.__ro.F, $#this.__ro.F)) ;
     #bind(sh_r, #allocate_val(#shape($#this.rhs), $#this.__F)) ;
     #bind(is_p, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.sh_r.addr, $#this.__F, b, $#this.__ro.pointer_shape.addr, $#this.__F, __f, $#this.__ro.eq8, $#this.__F)) ;
-    #bind(unb, #allocate_val($#this.__F, $#this.__ro.T)) ;
-    #bind(same_t, #allocate_val($#this.__F, $#this.__ro.T)) ;
     #branch($#this.is_p, ^(
-        #write(#this.unb, #move(#block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __fn_env, $#this.__ro.is_unb.__env, $#this.__F, __code, $#this.__ro.is_unb.__code, $#this.__F, __arg, #move(#block(^( #this ), $#this.__F, \0, $#this.__parent, $#this.__F, \1, $#this.rhs, $#this.__F)), $#this.__F))) ;
-        #branch($#this.unb, ^(
-            #write(#this.same_t, #move(#block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.dst.shape_ptr, $#this.__F, b, $#this.rhs.shape_ptr, $#this.__F, __f, $#this.__ro.eq8, $#this.__F))) ;
-            #branch($#this.same_t, ^(
-                #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __parent, #this, $#this.__F, __fn_env, $#this.__ro.move_into.__env, $#this.__F, __code, $#this.__ro.move_into.__code, $#this.__F, __arg, #move(#block(^( #this ), $#this.__F, \0, $#this.dst, $#this.__F, \1, $#this.rhs, $#this.__F)), $#this.__F) ;
-                #break(#deref({}))
-            ), ^(
-                #write($#this.dst, $#this.rhs) ;
-                #break(#deref({}))
-            ))
-        ), ^(
-            #write($#this.dst, $#this.rhs) ;
-            #break(#deref({}))
-        ))
+        #write($#this.dst, $#this.rhs) ;
+        #break(#deref({}))
     ), ^(
         #branch(#deref((#block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __fn_env, $#this.__ro.is_pod.__env, $#this.__F, __code, $#this.__ro.is_pod.__code, $#this.__F, __arg, $#this.sh_r, $#this.__F)).__raw), ^(
             #write($#this.dst, $#this.rhs) ;
             #break(#deref({}))
         ), ^(
-            $#this.pod_gate_assign_non_pod
+            #bind(tmp, #allocate_val($#this.rhs, $#this.__F)) ;
+            #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __parent, #this, $#this.__F, __fn_env, $#this.__ro.move_into.__env, $#this.__F, __code, $#this.__ro.move_into.__code, $#this.__F, __arg, #move(#block(^( #this ), $#this.__F, \0, $#this.dst, $#this.__F, \1, #field(#this, tmp), $#this.__F)), $#this.__F) ;
+            #break(#deref({}))
         ))
     ))
 ) ;
 p_raii_assign := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; #drop(#this.env_val) ;
 
-! 3. Coro resume runner (direct-seeded `coro`, `rhs`, pure Core #this lookups) !
+! 3. Coro resume runner (direct-seeded `coro`, `rhs`) !
 env_val := #move(#block($#this.rt_struct, $#this.F,
-    F,             $#this.F,                   $#this.F,
-    pointer_shape, $#this.c_con.pointer_shape, $#this.F,
-    eq8,           $#this.p_eq_i64,            $#this.F,
-    is_pod,        $#this.raii_mem.is_pod,     $#this.F,
-    is_unb,        $#this.fn_is_unbound_child, $#this.F
+    F, $#this.F, $#this.F
 )) ;
 op_raw := `(
-    #bind(__F, #allocate_val($#this.__ro.F, $#this.__ro.F)) ;
-    #bind(sh_r, #allocate_val(#shape($#this.rhs), $#this.__F)) ;
-    #bind(is_p, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, __f, $#this.__ro.eq8, $#this.__F, a, $#this.sh_r.addr, $#this.__F, b, $#this.__ro.pointer_shape.addr, $#this.__F)) ;
-    #branch($#this.is_p, ^(
-        #bind(unb, #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __fn_env, $#this.__ro.is_unb.__env, $#this.__F, __code, $#this.__ro.is_unb.__code, $#this.__F, __arg, #move(#block(^( #this ), $#this.__F, \0, $#this.__parent, $#this.__F, \1, $#this.rhs, $#this.__F)), $#this.__F)) ;
-        #branch($#this.unb, ^(
-            #bind(v, #allocate_val($$#this.rhs, $#this.__F)) ;
-            #drop($#this.rhs) ;
-            #resume($#this.coro, $#this.v) ;
-            #break(#deref({}))
-        ), ^(
-            #resume($#this.coro, $#this.rhs) ;
-            #break(#deref({}))
-        ))
-    ), ^(
-        #bind(pod_b, #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __fn_env, $#this.__ro.is_pod.__env, $#this.__F, __code, $#this.__ro.is_pod.__code, $#this.__F, __arg, $#this.sh_r, $#this.__F)) ;
-        #branch($#this.pod_b.__raw, ^(
-            #resume($#this.coro, $#this.rhs) ;
-            #break(#deref({}))
-        ), ^(
-            $#this.pod_gate_resume_non_pod
-        ))
-    ))
+    #resume($#this.coro, $#this.rhs) ;
+    #break(#deref({}))
 ) ;
 p_raii_resume := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; #drop(#this.env_val) ;
 
@@ -207,78 +94,31 @@ p_raii_cleanup_unbound := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; 
 
 ! 5. Unified break-prep runner (direct-seeded `rv`, zero __cfg / caller temp) !
 env_val := #move(#block($#this.rt_struct, $#this.F,
-    F,                  $#this.F,                           $#this.F,
-    pointer_shape,      $#this.c_con.pointer_shape,         $#this.F,
-    eq8,                $#this.p_eq_i64,                    $#this.F,
-    is_pod,             $#this.raii_mem.is_pod,             $#this.F,
-    cleanup_all,        $#this.raii_mem.cleanup_all,        $#this.F,
-    cleanup_all_except, $#this.raii_mem.cleanup_all_except, $#this.F,
-    is_unb,             $#this.fn_is_unbound_child,         $#this.F
+    F,           $#this.F,                    $#this.F,
+    cleanup_all, $#this.raii_mem.cleanup_all, $#this.F
 )) ;
 op_raw := `(
     #bind(__F, #allocate_val($#this.__ro.F, $#this.__ro.F)) ;
-    #bind(sh_r, #allocate_val(#shape($#this.rv), $#this.__F)) ;
-    #bind(is_p, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.sh_r.addr, $#this.__F, b, $#this.__ro.pointer_shape.addr, $#this.__F, __f, $#this.__ro.eq8, $#this.__F)) ;
-    #branch($#this.is_p, ^(
-        #bind(unb, #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __fn_env, $#this.__ro.is_unb.__env, $#this.__F, __code, $#this.__ro.is_unb.__code, $#this.__F, __arg, #move(#block(^( #this ), $#this.__F, \0, $#this.__parent, $#this.__F, \1, $#this.rv, $#this.__F)), $#this.__F)) ;
-        #branch($#this.unb, ^(
-            #bind(val, #allocate_val($$#this.rv, $#this.__F)) ;
-            #drop($#this.rv) ;
-            #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __parent, #this, $#this.__F, __fn_env, $#this.__ro.cleanup_all_except.__env, $#this.__F, __code, $#this.__ro.cleanup_all_except.__code, $#this.__F, __arg, #move(#block(^( #this ), $#this.__F, \0, $#this.__parent, $#this.__F, \1, $#this.rv.addr, $#this.__F)), $#this.__F) ;
-            #break($#this.val)
-        ), ^(
-            #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __parent, #this, $#this.__F, __fn_env, $#this.__ro.cleanup_all.__env, $#this.__F, __code, $#this.__ro.cleanup_all.__code, $#this.__F, __arg, $#this.__parent, $#this.__F) ;
-            #break($#this.rv)
-        ))
-    ), ^(
-        #bind(pod_b, #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __fn_env, $#this.__ro.is_pod.__env, $#this.__F, __code, $#this.__ro.is_pod.__code, $#this.__F, __arg, $#this.sh_r, $#this.__F)) ;
-        #branch($#this.pod_b.__raw, ^(
-            #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __parent, #this, $#this.__F, __fn_env, $#this.__ro.cleanup_all.__env, $#this.__F, __code, $#this.__ro.cleanup_all.__code, $#this.__F, __arg, $#this.__parent, $#this.__F) ;
-            #break($#this.rv)
-        ), ^(
-            $#this.pod_gate_break_non_pod
-        ))
-    ))
+    #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __parent, #this, $#this.__F, __fn_env, $#this.__ro.cleanup_all.__env, $#this.__F, __code, $#this.__ro.cleanup_all.__code, $#this.__F, __arg, $#this.__parent, $#this.__F) ;
+    #break($#this.rv)
 ) ;
 p_raii_break_prep := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ; #drop(#this.env_val) ;
 
-! 5b. RAII-aware function call body (hot-path: pure Core #bind/#field) !
+! 5b. RAII-aware function call body (by-value args/results, zero __p_unp) !
 env_val := #move(#block($#this.rt_struct, $#this.F,
-    F,             $#this.F,                   $#this.F,
-    pointer_shape, $#this.c_con.pointer_shape, $#this.F,
-    eq8,           $#this.p_eq_i64,            $#this.F,
-    is_unb,        $#this.fn_is_unbound_child, $#this.F
+    F, $#this.F, $#this.F
 )) ;
 op_raw := `(
     #bind(__F, #allocate_val($#this.__ro.F, $#this.__ro.F)) ;
-    ! Unpack helper: if __v is a pointer to an unbound temp in __parent, move-deref & drop it !
-    #bind(__p_unp, #allocate_val(^(
-        #bind(__sh, #allocate_val(#shape($#this.__v), $#this.__F)) ;
-        #bind(__ip, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.__sh.addr, $#this.__F, b, $#this.__ro.pointer_shape.addr, $#this.__F, __f, $#this.__ro.eq8, $#this.__F)) ;
-        #branch($#this.__ip, ^(
-            #bind(__iu, #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __fn_env, $#this.__ro.is_unb.__env, $#this.__F, __code, $#this.__ro.is_unb.__code, $#this.__F, __arg, #move(#block(^( #this ), $#this.__F, \0, $#this.__parent, $#this.__F, \1, $#this.__v, $#this.__F)), $#this.__F)) ;
-            #branch($#this.__iu, ^(
-                #bind(__res, #allocate_val($$#this.__v, $#this.__F)) ;
-                #drop($#this.__v) ;
-                #break($#this.__res)
-            ), ^(
-                #break($#this.__v)
-            ))
-        ), ^(
-            #break($#this.__v)
-        ))
-    ), $#this.__F)) ;
-    #bind(__fn, #block($#this.__p_unp, $#this.__F, __F, $#this.__F, $#this.__F, __ro, $#this.__ro, $#this.__F, __parent, $#this.__parent, $#this.__F, __v, $#this.__fn_in, $#this.__F)) ;
-    #bind(__arg, #block($#this.__p_unp, $#this.__F, __F, $#this.__F, $#this.__F, __ro, $#this.__ro, $#this.__F, __parent, $#this.__parent, $#this.__F, __v, $#this.__arg_in, $#this.__F)) ;
-    #drop(#this.__p_unp) ; #drop(#this.__fn_in) ; #drop(#this.__arg_in) ;
+    #bind(__fn_env, #allocate_val($#this.__fn_in.__env, $#this.__F)) ;
+    #bind(__code, #allocate_val($#this.__fn_in.__code, $#this.__F)) ;
+    #bind(__arg, #allocate_val($#this.__arg_in, $#this.__F)) ;
+    #drop(#this.__fn_in) ; #drop(#this.__arg_in) ;
     #drop(#this.__ro) ;
-    #bind(__fn_env, #allocate_val($#this.__fn.__env, $#this.__F)) ;
-    #bind(__code, #allocate_val($#this.__fn.__code, $#this.__F)) ;
-    #drop(#this.__fn) ;
     #break(#move(#block(#proto($#this.__ap_cfg.p_brk), $#this.__F, rv, #evaluate(#proto($#this.__code)), $#this.__F, __parent, #this, $#this.__F)))
 ) ;
 p_raii_apply_body := #evaluate($#this.wrap_env_op) ; #drop(#this.op_raw) ;
-#drop(#this.env_sym) ; #drop(#this.env_val) ; #drop(#this.is_unb_env) ;
+#drop(#this.env_sym) ; #drop(#this.env_val) ;
 
 ! ============================================================================ !
 ! Thin AST Builders & Rule Registrations                                       !
@@ -394,7 +234,8 @@ raw_h := `(
     v_p   := #move(#block($#this.p_call, $#this.F, __op, $#this.caps.ast.proto,   $#this.F, arena, $#this.arena, $#this.F, ast, $#this.full, $#this.F)) ;
     pr_p  := #move(#block($#this.p_call, $#this.F, __op, $#this.caps.ast.builtin, $#this.F, arena, $#this.arena, $#this.F, kind, proto, $#this.F, \0, $#this.v_p, $#this.F)) ;
     n_F   := #move(#block($#this.p_call, $#this.F, __op, $#this.caps.ast.value,   $#this.F, arena, $#this.arena, $#this.F, val, $#this.F, $#this.F)) ;
-    #move(#block($#this.p_call, $#this.F, __op, $#this.caps.ast.builtin, $#this.F, arena, $#this.arena, $#this.F, kind, block, $#this.F, \0, $#this.pr_p, $#this.F, \1, $#this.n_F, $#this.F, \2, $#this.w_par, $#this.F, \3, $#this.a_th, $#this.F, \4, $#this.n_F, $#this.F))
+    blk_p := #move(#block($#this.p_call, $#this.F, __op, $#this.caps.ast.builtin, $#this.F, arena, $#this.arena, $#this.F, kind, block, $#this.F, \0, $#this.pr_p, $#this.F, \1, $#this.n_F, $#this.F, \2, $#this.w_par, $#this.F, \3, $#this.a_th, $#this.F, \4, $#this.n_F, $#this.F)) ;
+    #move(#block($#this.p_call, $#this.F, __op, $#this.caps.ast.builtin, $#this.F, arena, $#this.arena, $#this.F, kind, move, $#this.F, \0, $#this.blk_p, $#this.F))
 ) ;
 h_raii_blk := #evaluate($#this.wrap_h_with) ; #drop(#this.raw_h) ;
 #block($#this.rt_call, $#this.F, __op, $#this.c_syn.set_rule, $#this.F, fe, $#this.fe, $#this.F, name, NonEmptyBlock, $#this.F, expr, $#this.e_blk, $#this.F, hidden, $#this.F, $#this.F, handler, $#this.h_raii_blk, $#this.F) ;
@@ -470,9 +311,10 @@ raw_h := `(
             a_fn  := $#this.acc ;
             a_arg := #move(#block($#this.p_call, $#this.F, __op, $#this.caps.syntax.cst_eval_child, $#this.F, arena, $#this.arena, $#this.F, node, $#this.node, $#this.F, index, $#this.i, $#this.F)) ;
             blk_p := #move(#block($#this.p_call, $#this.F, __op, $#this.caps.ast.builtin, $#this.F, arena, $#this.arena, $#this.F, kind, block, $#this.F, \0, $#this.pr_ip, $#this.F, \1, $#this.n_F, $#this.F, \2, $#this.w_fn, $#this.F, \3, $#this.a_fn, $#this.F, \4, $#this.n_F, $#this.F, \5, $#this.w_arg, $#this.F, \6, $#this.a_arg, $#this.F, \7, $#this.n_F, $#this.F, \8, $#this.w_par, $#this.F, \9, $#this.a_th, $#this.F, \10, $#this.n_F, $#this.F)) ;
-            #this.acc = $#this.blk_p ;
+            mv_p  := #move(#block($#this.p_call, $#this.F, __op, $#this.caps.ast.builtin, $#this.F, arena, $#this.arena, $#this.F, kind, move, $#this.F, \0, $#this.blk_p, $#this.F)) ;
+            #this.acc = $#this.mv_p ;
             #this.i   = #move(#block(#proto($#this.p_op), $#this.F, __op, $#this.env.iops.add_i64, $#this.F, a, $#this.i, $#this.F, b, $#this.ONE, $#this.F)) ;
-            #drop(#this.a_fn) ; #drop(#this.a_arg) ; #drop(#this.blk_p)
+            #drop(#this.a_fn) ; #drop(#this.a_arg) ; #drop(#this.blk_p) ; #drop(#this.mv_p)
         ) while ($#this.i < $#this.cnt) ;
         $#this.acc
     )

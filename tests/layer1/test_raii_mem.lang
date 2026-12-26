@@ -29,18 +29,18 @@ make_res := p -> {
 ! ---------------------------------------------------------------------------- !
 ! 1. is_pod: primitives, plain structs, offset-0 __destroy, nested non-POD     !
 ! ---------------------------------------------------------------------------- !
-cond := $($.mem.is_pod (#shape(42))) ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := $.mem.is_pod (#shape(42)) ; #evaluate($.assert_true) ; #drop(.cond) ;
 plain := { x := 1 ; y := 2 } ;
-cond := $($.mem.is_pod (#shape($.plain))) ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := $.mem.is_pod (#shape($.plain)) ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 ! __destroy at offset 0 (verifies shape_ptr ~= 0 check, not addr ~= 0) !
 d_at_zero := { __destroy := self -> {} ; tag := 1 } ;
-cond := ~($($.mem.is_pod (#shape(#deref(.d_at_zero))))) ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := ~($.mem.is_pod (#shape(#deref(.d_at_zero)))) ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 ! Nested struct containing a non-POD child !
 r_tmp := $.make_res (1, .log) ;
 nested_check := { a := 10 ; inner := $.mem.move (.r_tmp) } ;
-cond := ~($($.mem.is_pod (#shape(#deref(.nested_check))))) ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := ~($.mem.is_pod (#shape(#deref(.nested_check)))) ; #evaluate($.assert_true) ; #drop(.cond) ;
 $.mem.drop (.nested_check) ;
 cond := $.log == 1 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
@@ -89,7 +89,7 @@ owned_buf := {
         )
     }
 } ;
-cond := ~($($.mem.is_pod (#shape(#deref(.owned_buf))))) ; #evaluate($.assert_true) ; #drop(.cond) ;
+cond := ~($.mem.is_pod (#shape(#deref(.owned_buf)))) ; #evaluate($.assert_true) ; #drop(.cond) ;
 $.mem.drop (.owned_buf) ;
 
 ! ---------------------------------------------------------------------------- !

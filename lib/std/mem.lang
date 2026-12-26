@@ -196,19 +196,15 @@ fn_drop := {
 } ;
 
 ! ---------------------------------------------------------------------------- !
-! 5. move(ptr) -> Pointer  (destructive move into caller's fresh unbound slot) !
+! 5. move(ptr) -> Value  (destructive move-out: deref + drop source slot)        !
 ! ---------------------------------------------------------------------------- !
-move_env := { F := $.F ; T := $.T } ;
+move_env := { F := $.F } ;
 fn_move := {
     __env  := $($#this.__parent).move_env ;
     __code := `(
         #bind(__F, #allocate_val($#this.__fn_env.F, $#this.__fn_env.F)) ;
-        #bind(__T, #allocate_val($#this.__fn_env.T, $#this.__F)) ;
         #bind(src, #allocate_val($#this.__arg, $#this.__F)) ;
-        #bind(p_out, #allocate_val($#this.src, $#this.__T)) ;
-        #write(#this.p_out, #allocate_val($$#this.src, $#this.__F)) ;
-        #drop($#this.src) ;
-        $#this.p_out
+        #move($#this.src)
     )
 } ;
 

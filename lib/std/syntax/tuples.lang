@@ -142,7 +142,8 @@ raw_h := `(
         v_in  := #move(#block($#this.p_call, $#this.F, __op, $#this.caps.ast.proto,   $#this.F, arena, $#this.arena, $#this.F, ast, $#this.in_cl, $#this.F)) ;
         pr_in := #move(#block($#this.p_call, $#this.F, __op, $#this.caps.ast.builtin, $#this.F, arena, $#this.arena, $#this.F, kind, proto, $#this.F, \0, $#this.v_in, $#this.F)) ;
         blk_t := #move(#block($#this.p_call, $#this.F, __op, $#this.caps.ast.builtin, $#this.F, arena, $#this.arena, $#this.F, kind, block, $#this.F, \0, $#this.pr_in, $#this.F, \1, $#this.n_F, $#this.F, \2, $#this.w_par, $#this.F, \3, $#this.a_this, $#this.F, \4, $#this.n_F, $#this.F)) ;
-        #move(#block($#this.p_call, $#this.F, __op, $#this.caps.ast.seq, $#this.F, arena, $#this.arena, $#this.F, \0, $#this.outer_acc, $#this.F, \1, $#this.blk_t, $#this.F))
+        mv_t  := #move(#block($#this.p_call, $#this.F, __op, $#this.caps.ast.builtin, $#this.F, arena, $#this.arena, $#this.F, kind, move, $#this.F, \0, $#this.blk_t, $#this.F)) ;
+        #move(#block($#this.p_call, $#this.F, __op, $#this.caps.ast.seq, $#this.F, arena, $#this.arena, $#this.F, \0, $#this.outer_acc, $#this.F, \1, $#this.mv_t, $#this.F))
     )
 ) ;
 h_tuple := #evaluate($#this.wrap_h_with) ; #drop(#this.raw_h) ;
