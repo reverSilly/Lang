@@ -5,7 +5,7 @@
 ## 1. 设计原则与 SSOT 单向流水线（RFC-006）
 
 ```text
-Standalone Core AST (3 Expr / 8 AstValue / 20 Builtin)
+Standalone Core AST (3 Expr / 8 AstValue / 22 Builtin)
    │
    ▼
 [AstInline]                   — 内联小原型、拆分共享零参 Builtin（#this/#caller/#in）并隔离嵌套原型 clone_map
@@ -78,29 +78,25 @@ Standalone Core AST (3 Expr / 8 AstValue / 20 Builtin)
 1. **单态调用**：`monomorphic_block(b, p)`、`monomorphic_eval(ev, p)`、`monomorphic_branch(br, idx, p)`。
 2. **必 `#break`**：`frame_always_breaks(f) :- is_block_frame(f), monomorphic_block(f, p), !proto_may_fallthrough(p, f).`
 3. **静态帧准入（`static_frame(f)`）**：当且仅当 `is_block_frame(f)` 且不满足以下任一 `frame_disqualified(f)` 条件：
-   - `!cp_frame_layout_ok(f)`（`AstConstProp` 检测到未追踪布局或未追踪绑定）；
-   - `active_builtin(f, t, K_THIS), (cp_expr_ptr_unknown(t) ; cp_expr_ptr_frame(t, tf), tf != f)`（帧内 `#this` 无法确定唯一且匹配的 `SymbolicFrame`）；
+   - `!cp_frame_layout_ok(f)`（开放帧存在未追踪布局、动态符号绑定或递归增槽）；
    - `frame_escapes(f)` 或 `frame_may_suspend(f)`；
-   - `frame_has_non_mono_call(f)`（本帧就地 `#evaluate` / `#branch` 存在非单态调用）；
-   - `!monomorphic_block(f, _)` 或目标非 AST 原型；
-   - **跨帧 `#drop` 守卫**：后代帧 `#drop` 指向本帧槽位（`cp_expr_ptr_slot(ptr_e, target_f), target_f != f`）或未知指针（`cp_expr_ptr_unknown(ptr_e)` 连坐祖先帧）。本帧内静态 `#drop` 及同名换类型重绑**完全允许**静态帧化。
+   - `frame_has_unknown_call(f)`（帧内存在未解析目标的 `#evaluate` 或活分支 `#branch`）；
+   - `frame_may_be_dropped_by_dynamic(f)`（某动态子帧或未知目标 `#drop` 可能跨帧删除该静态帧的槽位）；
+   - 非单态 `#block` 目标或目标原型不是 `AstProto`。
 
 ---
 
-## 5. 统一 `frame_stack` 静态帧 ABI 与 `#this` 惰性物化（RFC-002 + RFC-006）
+## 5. 统一静态帧 ABI（RFC-002 + RFC-006）
 
-1. **统一 `frame_stack` 压帧/退帧**：进入静态帧调用 `lang_rt_push_static_frame(ctx, body_size, body_align, nullptr)`，参数直接取自 `cp_.frame_summaries[block_expr]`；入帧不生成“开放并集 `open_shape`”，运行期 `#allocate` / `#bind` / `#drop` 零 shape 更新。
-2. **按需 `#this` 快照物化**：`StaticPlace` 直接持有 `const Opt::AbstractFrameShape*`。对 `#field(#this, sym)` 直接查询 `frame_shape->dyn.field(sym)` 发射静态 `GEP`（支持部分快照交集）；仅当裸 `#this` 逃逸到运行期 `PointerLayout` 时，才对完整快照调用 `intern_open_shape` 并发射去重 `.rodata` `ShapeLayout`。
-3. **单参数 `@lang_sf_proto_<N>` 与两阶段闭合**：签名统一为 `(ptr %ctx, ptr %out_is_break, [ptr %out_val], ptr %this_sf)`；fallthrough 闭合直接消费 `FrameSummary::{closed_shape, closed_src_offsets}` 调用 `lang_rt_finish_static_frame_close`，若 `frame_always_breaks`（已接入 `cp_branch_dead`）则直接消除 fallthrough 分支。
+- **分配位置**：所有静态帧均在 `Coroutine::frame_stack` 上通过 `lang_rt_push_static_frame(rt, body_size, align, frame_id)` 分配，返回指向槽位 0 的裸指针 `%this_sf`（`-24B` 处为动态 `FrameDesc` 链表头，用于跨帧 `#drop` 与调试反射）；退帧由 `lang_rt_pop_frame(rt)` 完成。
+- **惰性 `#this` 指针物化**：仅在静态帧内实际出现 `#this` 表达式时，按 `AstConstProp` 预计算的该表达式点快照布局（`ShapeLayout` 置于 `.rodata`）构造 `{ %this_sf, @.lang.sf_shape.xxx, 0 }` 胖指针，零运行期 `FieldMap` 构建与哈希。
+- **槽位访问**：静态帧内 `#allocate` / `#allocate_val` / `#field(#this, sym)` / `#deref` / `#write` 直接通过 `getelementptr` 寻址固定偏移；`#bind` 降级为常量 `raw1(1)`，`#drop` 降级为 no-op。
+- **统一返回协议**：静态帧与动态帧共用 `LangAotProtoFn` 签名（`(rt, this_frame, out_val_ptr, out_is_break)`），支持动态父帧无缝调用静态子帧、静态父帧无缝调用动态子帧。
 
 ---
 
-## 6. IDB 输出表与下游消费映射（共 5 张 `.output`）
+## 6. 健全性保证与边界
 
-| IDB `.output` 关系 | 供 `LlvmBackend` / `LlvmStaticFrame` 驱动的优化 |
-| :--- | :--- |
-| `static_frame(f)` | 启用统一 `frame_stack` 静态帧，布局/槽偏移/闭合信息直接读 `cp_.frame_summaries` 与 `cp_.expr_summaries` |
-| `frame_always_breaks(f)` | 消除不可达 fallthrough 闭合分支 |
-| `monomorphic_block(b, p)` | `#block` 去虚化直调 `@lang_rt_block_fn` 或静态帧入口 `@lang_sf_proto_<N>` |
-| `monomorphic_eval(ev, p)` | `#evaluate` 去虚化直调、静态帧内联原生 Intrinsic 与 `@lang_sf_proto_<N>` |
-| `monomorphic_branch(br, idx, p)` | `#branch` 分支去虚化直调、死分支直跳与同质 `TypedVal` 合并 |
+1. **禁止跨阶段污点**：`ShapeLayout` 的静态开放帧快照绝不进入 `ShapeArena`（避免与闭合结构体 `shape_ptr` 碰撞）。
+2. **动态 `#drop` 隔离**：一旦存在未解析 `#drop` 或指向静态帧槽位的动态 `#drop`，该静态帧自动降级回 `DynamicFrame`。
+3. **0-CFA 精度边界**：同一 `Prototype` 在多处多态调用点复用且未被 `AstInline` 克隆拆分时，多目标合并会触发 `frame_disqualified` 并安全回退到 Hybrid 路径（1-CFA / 函数特化见 Issue #75）。

@@ -19,8 +19,8 @@ Lang is a self-hosted minimal language built on a standalone Core AST, a Souffl�
 ```
 compiler/
   utility/    Shared primitives (SymbolPool, VirtualStack, Overloaded) — leaf module
-  ast/        Core AST nodes, AstKey, AstCodec, AstPrinter
-  runtime/    Unified evaluation substrate (CoreAbi, PureOps, FieldMap, Shape, FrameStack, Prototype, FfiDispatch, Runtime, CliArgs, AstValueBridge)
+  ast/        Core AST nodes, AstKey, AstCodec, AstPrinter, PackFormat
+  runtime/    Unified evaluation substrate (CoreAbi, PureOps, FieldMap, Shape, FrameStack, ProtoDesc, Prototype, FfiDispatch, Runtime, CliArgs, AstValueBridge)
   parser/     PEG parser & Layer 0 frontend
   eval/       Pure Core tree-walking Evaluator
   opt/        Core AST partial-evaluation & optimization passes (AstInline, AstConstProp)
@@ -51,7 +51,7 @@ scripts/      Repository guardrails, benchmark & CI verification scripts
    - `compiler/parser/` and `compiler/runtime/` depend only on `{ast, utility}` — `runtime/` never depends on `eval/`, `aot/`, `opt/`, `analysis/`, `backend/`, or `caps/`.
    - `compiler/eval/`, `compiler/opt/`, `compiler/analysis/`, and `compiler/aot/` depend only on `{ast, runtime, utility}` (with `analysis/` allowed to read `opt/`).
    - `compiler/backend/` depends only on `{analysis, aot, ast, opt, runtime, utility}`.
-   - `compiler/caps/` is the top-level host compile-time assembly layer.
+   - `compiler/caps/` is the top-level host compile-time assembly layer (depends on `{ast, backend, eval, opt, parser, runtime, utility}`).
 
 4. **Static-frame & ShapeArena invariant.**
    Static open-frame `ShapeLayout`s (which carry a leading `-24B` parent fatptr header) must **never** be interned/deduplicated into `ShapeArena` with closed structs—doing so would collide `shape_ptr` addresses and break `#parent(closed_struct_ptr)`.
@@ -72,7 +72,7 @@ scripts/      Repository guardrails, benchmark & CI verification scripts
 
 ## Build & Verification
 
-Run the architecture guardrail and both feature-flag presets before opening a PR:
+Run the architecture guardrail and feature-flag presets before opening a PR (see `.github/workflows/ci.yaml` for the full CI matrix, including `jscpd` and `clang-tidy-diff`):
 
 ```bash
 # 1. Architecture, sync & size guardrails
@@ -81,10 +81,15 @@ python3 scripts/check_arch.py
 # 2. Core build (LLVM & Soufflé OFF)
 cmake -S compiler --preset core
 cmake --build build -j
-ctest --test-dir build --output-on-failure
+ctest --test-dir build --output-on-failure -j
 
 # 3. Full AOT build (LLVM & Soufflé ON)
 cmake -S compiler --preset llvm
 cmake --build build-llvm -j
-ctest --test-dir build-llvm --output-on-failure
+ctest --test-dir build-llvm --output-on-failure -j
+
+# 4. ASan / UBSan build (LLVM & Soufflé OFF)
+cmake -S compiler --preset asan -DCMAKE_CXX_COMPILER=clang++-18
+cmake --build build-asan -j
+ctest --test-dir build-asan --output-on-failure -j
 ```
