@@ -14,22 +14,43 @@
 
 namespace reverSilly::Lang::Runtime {
 
-struct ShapeLayoutHash {
-    using is_transparent = void;
+struct HashedShapeKey {
+    const ShapeLayout* layout = nullptr;
+    size_t hash = 0;
+};
 
+struct ShapeLayoutHash {
+    static constexpr uint64_t splitmix64(uint64_t x) noexcept {
+        x += 0x9e3779b97f4a7c15ULL;
+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+        return x ^ (x >> 31);
+    }
+    static uint64_t hash_field(const FieldEntry& e) noexcept {
+        uint64_t h = splitmix64(e.offset());
+        h ^= splitmix64(e.sym ^ 0x517cc1b727220a95ULL);
+        h ^= splitmix64(e.sub_shape_addr() ^ 0x2545f4914f6cdd1dULL);
+        h ^= splitmix64((static_cast<uint64_t>(e.state) << 8) | static_cast<uint64_t>(e.mutability()));
+        return splitmix64(h);
+    }
+    static constexpr size_t combine_layout_hash(
+        uint64_t size, uint64_t align, uint32_t count,
+        uint64_t fields_sum, uint64_t fields_xor) noexcept {
+        uint64_t h = splitmix64(size) ^ splitmix64(align ^ 0x9e3779b97f4a7c15ULL);
+        h ^= splitmix64(count);
+        h ^= splitmix64(fields_sum);
+        h ^= splitmix64(fields_xor ^ 0xd6e8feb86659fd93ULL);
+        return static_cast<size_t>(h);
+    }
     static size_t hash_layout(const ShapeLayout& sl) noexcept;
-    size_t operator()(const ShapeLayout* sl) const noexcept { return hash_layout(*sl); }
-    size_t operator()(const ShapeLayout& sl) const noexcept { return hash_layout(sl); }
+    size_t operator()(const HashedShapeKey& k) const noexcept { return k.hash; }
 };
 
 struct ShapeLayoutEq {
-    using is_transparent = void;
-
     static bool layout_eq(const ShapeLayout& a, const ShapeLayout& b) noexcept;
-    bool operator()(const ShapeLayout* a, const ShapeLayout* b) const noexcept { return layout_eq(*a, *b); }
-    bool operator()(const ShapeLayout* a, const ShapeLayout& b) const noexcept { return layout_eq(*a, b); }
-    bool operator()(const ShapeLayout& a, const ShapeLayout* b) const noexcept { return layout_eq(a, *b); }
-    bool operator()(const ShapeLayout& a, const ShapeLayout& b) const noexcept { return layout_eq(a, b); }
+    bool operator()(const HashedShapeKey& a, const HashedShapeKey& b) const noexcept {
+        return a.hash == b.hash && layout_eq(*a.layout, *b.layout);
+    }
 };
 
 uint64_t align_up(uint64_t value, uint64_t alignment) noexcept;
@@ -37,7 +58,7 @@ uint64_t align_up(uint64_t value, uint64_t alignment) noexcept;
 class ShapeArena {
 private:
     std::vector<std::unique_ptr<ShapeLayout>> shapes_;
-    std::unordered_set<const ShapeLayout*, ShapeLayoutHash, ShapeLayoutEq> intern_table_;
+    std::unordered_set<HashedShapeKey, ShapeLayoutHash, ShapeLayoutEq> intern_table_;
     std::unordered_set<uint64_t> owned_addrs_;
 
     void bootstrap(SymbolPool& syms);
@@ -74,7 +95,8 @@ public:
     uint64_t register_static_shape(const ShapeLayout* layout);
 
     // Zero-copy order-independent interning directly from a ShapeLayout view.
-    uint64_t intern_shape(const ShapeLayout& sl);
+    uint64_t intern_shape(const ShapeLayout& sl, size_t precomputed_hash);
+    uint64_t intern_shape(const ShapeLayout& sl) { return intern_shape(sl, ShapeLayoutHash::hash_layout(sl)); }
     uint64_t intern_leaf(uint64_t size, uint64_t align);
     uint64_t intern_struct(std::span<const FieldEntry> entries, uint64_t size, uint64_t align);
     uint64_t intern_struct(std::initializer_list<FieldEntry> entries, uint64_t size, uint64_t align) {

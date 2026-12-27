@@ -92,6 +92,7 @@ private:
         uint32_t cur_sf_cp_fid = 0;
         llvm::Value* cur_sf_ptr = nullptr;   // this.addr (flat 0-offset open frame)
         const Runtime::ShapeLayout* cur_intr_shape = nullptr;
+        bool omit_break_store = false;       // true for always-breaking #block bodies (caller ignores out_is_break)
     };
 
     struct FnScopeGuard {
@@ -190,8 +191,9 @@ private:
     llvm::Function* get_or_emit_ast_proto_fn(const Ast::ExprPtr& ast);
     llvm::Function* resolve_direct_proto_fn(int32_t proto_id);
     LoweredVal emit_check_sub_break(LoweredVal res);
+    llvm::Value* emit_unbox_proto_fn(const LoweredVal& lv, const char* trap_msg);
     LoweredVal emit_direct_proto_and_check_break(llvm::Function* fn);
-    LoweredVal emit_eval_proto_and_check_break(llvm::Value* proto_val);
+    LoweredVal emit_eval_proto_and_check_break(llvm::Value* fn_ptr);
     llvm::Function* try_monomorphic_target(const Ast::Expr* expr, int branch_idx = 0);
     bool emit_proto_expr_side_effects(const Ast::ExprPtr& proto_expr);
     std::optional<LoweredVal> emit_eval_proto_expr(
@@ -241,8 +243,14 @@ private:
     void finalize_const_table_and_emit_init();
 
     // Native LLVM intrinsic lowering (LlvmIntrinsics.cpp)
+    static bool is_pure_scalar_intrinsic(const Ast::IntrinsicVal& iv) noexcept;
     LoweredVal emit_intrinsic_body(const Ast::IntrinsicVal& iv);
+    std::optional<LoweredVal> try_emit_direct_intrinsic_block(
+        const Ast::BuiltinExpr& b,
+        int32_t proto_pid,
+        llvm::ArrayRef<LoweredVal> seed_args);
     llvm::Function* get_or_emit_intrinsic_fn(const Ast::IntrinsicVal& iv);
+    std::optional<int32_t> try_syntactic_proto_id(const Ast::Expr* proto_expr) const;
 
     // Unified static-frame proto lowering, StaticPlace & sret (LlvmStaticFrame.cpp)
     const Opt::AbstractValue* cp_expr_summary(const Ast::Expr* expr) const;
@@ -260,24 +268,31 @@ private:
     llvm::Value* emit_read_slot_data_ptr(std::string_view slot_name);
     llvm::Value* emit_read_slot_dyn_val(std::string_view slot_name);
     const Ast::AstValue* lookup_proto_val(int32_t proto_id) const;
+    void emit_alloca_frame_close(
+        llvm::Value* this_sf, const Opt::FrameSummary& fsum, llvm::Value* dst_ptr);
     llvm::Function* get_or_emit_sf_proto_fn(
         int32_t frame_id,
         const Ast::Expr* block_expr,
         uint32_t cp_fid,
         const Ast::ExprPtr& body,
         int32_t sret_shape_id,
-        bool is_block_body = false);
+        bool is_block_body = false,
+        bool omit_break_flag = false);
     LoweredVal emit_call_sf_proto(
         llvm::Function* sf_fn,
         int32_t sret_shape_id,
         llvm::Value* this_sf_ptr,
-        bool propagate_break);
+        bool propagate_break,
+        bool omit_break_arg = false);
     llvm::Value* emit_static_block_placed(
         const Ast::BuiltinExpr& b,
         const Ast::Expr* block_expr,
         const Ast::ExprPtr& body,
         llvm::ArrayRef<LoweredVal> seed_args,
         llvm::Value* dst_ptr,
+        int32_t parent_target_shape_id,
+        bool use_alloca,
+        llvm::Value* dyn_is_mut = nullptr,
         ScratchScope* args_sc = nullptr);
     std::optional<LoweredVal> emit_block_unified(
         const Ast::BuiltinExpr& b,

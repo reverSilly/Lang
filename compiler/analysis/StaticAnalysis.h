@@ -22,10 +22,11 @@ struct ExtractedFacts {
     std::vector<std::pair<int32_t, int32_t>> proto_root;
     std::vector<std::pair<int32_t, int32_t>> expr_builtin;
     std::vector<std::tuple<int32_t, int32_t, int32_t>> expr_arg;
-    std::vector<std::tuple<int32_t, int32_t, int32_t>> expr_seq_item;
-    std::vector<std::pair<int32_t, int32_t>> expr_seq_len;
-    std::vector<std::pair<int32_t, int32_t>> expr_arg_count;
-    std::vector<int32_t> expr_is_value;
+    std::vector<std::tuple<int32_t, int32_t, int32_t>> proto_call_site;
+    std::vector<int32_t> expr_always_ft;
+    std::vector<std::pair<int32_t, int32_t>> expr_cf_1;
+    std::vector<std::pair<int32_t, int32_t>> expr_cf_len;
+    std::vector<std::tuple<int32_t, int32_t, int32_t>> expr_cf_child;
 
     std::vector<int32_t> is_ast_proto;
     std::vector<int32_t> is_non_ast_proto;
@@ -40,9 +41,10 @@ struct ExtractedFacts {
     std::vector<std::pair<int32_t, int32_t>> cp_branch_unknown;
     std::vector<std::pair<int32_t, int32_t>> cp_branch_dead;
     std::vector<int32_t> cp_frame_layout_ok;
-    std::vector<std::pair<int32_t, int32_t>> cp_expr_ptr_frame;
-    std::vector<std::pair<int32_t, int32_t>> cp_expr_ptr_slot;
-    std::vector<int32_t> cp_expr_ptr_unknown;
+    std::vector<int32_t> cp_frame_has_closed_shape;
+    std::vector<std::tuple<int32_t, int32_t, int32_t>> cp_frame_ptr_frame;
+    std::vector<std::tuple<int32_t, int32_t, int32_t>> cp_frame_ptr_slot;
+    std::vector<std::pair<int32_t, int32_t>> cp_frame_ptr_unknown;
 
     // Single source of truth for ExprId, ValueId (== ProtoId), ShapeId, and SymIdx.
     std::shared_ptr<AstIndex> index;
@@ -70,6 +72,7 @@ struct AnalysisResult {
     std::shared_ptr<AstIndex> index;
 
     std::unordered_set<int32_t> static_frames;
+    std::unordered_set<int32_t> static_frame_allocas;
     std::unordered_set<int32_t> frame_always_breaks;
     std::unordered_map<int32_t, int32_t> monomorphic_evals;       // expr_id -> proto_id
     std::unordered_map<int32_t, int32_t> monomorphic_blocks;      // expr_id -> proto_id
@@ -77,6 +80,7 @@ struct AnalysisResult {
     std::unordered_map<int32_t, int32_t> monomorphic_branch_else; // branch_expr_id -> proto_id (arg 2)
 
     bool is_static_frame(const Ast::Expr* block_expr) const;
+    bool is_static_frame_alloca_by_id(int32_t frame_id) const;
     bool frame_always_breaks_by_id(int32_t frame_id) const;
     std::optional<int32_t> monomorphic_eval_proto(const Ast::Expr* eval_expr) const;
     std::optional<int32_t> monomorphic_block_proto(const Ast::Expr* block_expr) const;

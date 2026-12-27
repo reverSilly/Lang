@@ -18,21 +18,6 @@ FieldEntry make_static_fe(std::string_view name, uint64_t offset, const ShapeLay
     };
 }
 
-inline uint64_t splitmix64(uint64_t x) noexcept {
-    x += 0x9e3779b97f4a7c15ULL;
-    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-    return x ^ (x >> 31);
-}
-
-inline uint64_t hash_field_entry(const FieldEntry& e) noexcept {
-    uint64_t h = splitmix64(e.offset());
-    h ^= splitmix64(e.sym ^ 0x517cc1b727220a95ULL);
-    h ^= splitmix64(e.sub_shape_addr() ^ 0x2545f4914f6cdd1dULL);
-    h ^= splitmix64((static_cast<uint64_t>(e.state) << 8) | static_cast<uint64_t>(e.mutability()));
-    return splitmix64(h);
-}
-
 inline bool entry_eq(const FieldEntry& a, const FieldEntry& b) noexcept {
     return a.sym == b.sym &&
            a.state == b.state &&
@@ -133,19 +118,15 @@ const reverSilly::Lang::Runtime::ShapeLayout lang_builtin_shape_handle{
 namespace reverSilly::Lang::Runtime {
 
 size_t ShapeLayoutHash::hash_layout(const ShapeLayout& sl) noexcept {
-    uint64_t h = splitmix64(sl.size) ^ splitmix64(sl.align ^ 0x9e3779b97f4a7c15ULL);
-    h ^= splitmix64(sl.fields.count);
     uint64_t sum = 0;
     uint64_t xor_acc = 0;
     const FieldEntry* arr = sl.fields.entries_begin();
     for (uint32_t i = 0; i < sl.fields.count; ++i) {
-        const uint64_t eh = hash_field_entry(arr[i]);
+        const uint64_t eh = hash_field(arr[i]);
         sum += eh;
         xor_acc ^= eh;
     }
-    h ^= splitmix64(sum);
-    h ^= splitmix64(xor_acc ^ 0xd6e8feb86659fd93ULL);
-    return static_cast<size_t>(h);
+    return combine_layout_hash(sl.size, sl.align, sl.fields.count, sum, xor_acc);
 }
 
 bool ShapeLayoutEq::layout_eq(const ShapeLayout& a, const ShapeLayout& b) noexcept {
@@ -204,14 +185,14 @@ uint64_t ShapeArena::register_static_shape(const ShapeLayout* layout) {
     if (owned_addrs_.contains(addr)) {
         return addr;
     }
-    auto [it, inserted] = intern_table_.insert(layout);
+    auto [it, inserted] = intern_table_.insert(HashedShapeKey{layout, ShapeLayoutHash::hash_layout(*layout)});
     owned_addrs_.insert(addr);
-    return reinterpret_cast<uint64_t>(*it);
+    return reinterpret_cast<uint64_t>(it->layout);
 }
 
-uint64_t ShapeArena::intern_shape(const ShapeLayout& sl) {
-    if (auto it = intern_table_.find(sl); it != intern_table_.end()) {
-        return reinterpret_cast<uint64_t>(*it);
+uint64_t ShapeArena::intern_shape(const ShapeLayout& sl, size_t precomputed_hash) {
+    if (auto it = intern_table_.find(HashedShapeKey{&sl, precomputed_hash}); it != intern_table_.end()) {
+        return reinterpret_cast<uint64_t>(it->layout);
     }
     auto s = std::make_unique<ShapeLayout>();
     s->size = sl.size;
@@ -222,7 +203,7 @@ uint64_t ShapeArena::intern_shape(const ShapeLayout& sl) {
     const ShapeLayout* raw = s.get();
     const uint64_t addr = reinterpret_cast<uint64_t>(raw);
     shapes_.push_back(std::move(s));
-    intern_table_.insert(raw);
+    intern_table_.insert(HashedShapeKey{raw, precomputed_hash});
     owned_addrs_.insert(addr);
     return addr;
 }

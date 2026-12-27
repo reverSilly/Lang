@@ -171,7 +171,6 @@ struct ExprInfo {
     AbstractValue value = AbstractValue::bottom();
     bool is_pure = false;
     std::optional<FrameSummary> frame;
-    const Runtime::ShapeLayout* intrinsic_frame = nullptr;
 };
 
 struct Diagnostic {
@@ -204,6 +203,20 @@ struct ConstPropStats {
     size_t eliminated_dead_writes = 0;
 };
 
+struct FrameExprKey {
+    uint32_t frame_id = 0;
+    const Ast::Expr* expr = nullptr;
+    bool operator==(const FrameExprKey&) const noexcept = default;
+};
+
+struct FrameExprKeyHash {
+    size_t operator()(const FrameExprKey& k) const noexcept {
+        const size_t h1 = std::hash<uint32_t>{}(k.frame_id);
+        const size_t h2 = std::hash<const Ast::Expr*>{}(k.expr);
+        return h1 ^ (h2 + 0x9e3779b97f4a7c15ULL + (h1 << 6) + (h1 >> 2));
+    }
+};
+
 // Immutable analysis product keyed strictly by pointers within `analyzed_root` (RFC-010 §5.1).
 // Consumed directly by `rewrite_ast`, `Analysis::analyze_ast`, and `Backend::emit_llvm`.
 struct ConstPropAnalysis {
@@ -213,6 +226,8 @@ struct ConstPropAnalysis {
     std::shared_ptr<Runtime::RuntimeContext> rt;
     std::shared_ptr<Utility::VirtualStack> const_pool;
     std::unordered_map<const Ast::Expr*, ExprInfo> exprs;
+    std::unordered_map<FrameExprKey, AbstractValue, FrameExprKeyHash> frame_exprs;
+    std::unordered_map<FrameExprKey, const Runtime::ShapeLayout*, FrameExprKeyHash> intrinsic_frames;
     std::shared_ptr<const Detail::RewritePlan> rewrite_plan;
 
     const ExprInfo* info(const Ast::Expr* e) const noexcept {
@@ -221,9 +236,21 @@ struct ConstPropAnalysis {
         return it != exprs.end() ? &it->second : nullptr;
     }
 
+    const AbstractValue* frame_expr(uint32_t frame_id, const Ast::Expr* e) const noexcept {
+        if (!e) return nullptr;
+        auto it = frame_exprs.find(FrameExprKey{frame_id, e});
+        return it != frame_exprs.end() ? &it->second : nullptr;
+    }
+
     const FrameSummary* frame(const Ast::Expr* blk) const noexcept {
         const ExprInfo* ei = info(blk);
         return (ei && ei->frame) ? &*ei->frame : nullptr;
+    }
+
+    const Runtime::ShapeLayout* intrinsic_frame(uint32_t frame_id, const Ast::Expr* site) const noexcept {
+        if (!site || frame_id == 0) return nullptr;
+        auto it = intrinsic_frames.find(FrameExprKey{frame_id, site});
+        return it != intrinsic_frames.end() ? it->second : nullptr;
     }
 
     std::optional<Runtime::Value> const_value(const Ast::Expr* e) const noexcept {

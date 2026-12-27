@@ -45,6 +45,18 @@ Value slice_field(Value base, const FieldEntry& fe) noexcept {
 
 namespace {
 
+bool has_value_targets(const AbstractValue& v) noexcept {
+    if (std::holds_alternative<SymbolicFrame>(v.data) || std::holds_alternative<SymbolicSlot>(v.data)) {
+        return true;
+    }
+    if (const auto* sv = std::get_if<ShapedValue>(&v.data)) {
+        for (const auto& [_, fv] : sv->known_fields) {
+            if (has_value_targets(fv)) return true;
+        }
+    }
+    return false;
+}
+
 void collect_value_targets(const AbstractValue& v, std::vector<SlotKey>& out) {
     if (const auto* sf = std::get_if<SymbolicFrame>(&v.data)) {
         out.push_back(make_frame_key(sf->frame_id));
@@ -85,9 +97,9 @@ void EscapeSink::mark_slot_escaped(SlotKey k) {
 }
 
 void EscapeSink::record_store(SlotKey dst, const AbstractValue& val) {
+    if (!has_value_targets(val)) return;
     std::vector<SlotKey> targets;
     collect_value_targets(val, targets);
-    if (targets.empty()) return;
     if (is_slot_escaped(dst)) {
         drain_escape_worklist(*this, targets);
         return;
@@ -193,69 +205,90 @@ void merge_frame_meta(FrameEnv& d, const FrameEnv& o) {
     d.invalidate_shape_cache();
 }
 
+void merge_frame_env_slots(ShapeArena& shapes, const ConstPropOptions& opts,
+                           FrameEnv& dst, const FrameEnv& other,
+                           bool widen, uint32_t pre_alloc_id,
+                           std::unordered_set<uint64_t>* bad_new_slots,
+                           EscapeSink* sink) {
+    dst.next_alloc_id = std::max(dst.next_alloc_id, other.next_alloc_id);
+    dst.has_untracked_layout |= other.has_untracked_layout;
+    dst.has_untracked_binds |= other.has_untracked_binds;
+    dst.has_external_effect |= other.has_external_effect;
+    dst.dyn.open_shape.size = std::max(dst.dyn.open_shape.size, other.dyn.open_shape.size);
+    dst.dyn.peak_size = std::max(dst.dyn.peak_size, other.dyn.peak_size);
+    dst.dyn.open_shape.align = std::max(dst.dyn.open_shape.align, other.dyn.open_shape.align);
+    dst.dyn.invalidate_open_shape_cache();
+    dst.invalidate_shape_cache();
+
+    // Defer drops so index i stays aligned between dst.dyn.entries and dst.slot_vals during iteration.
+    std::vector<std::pair<uint64_t, uint64_t>> to_drop;
+    for (size_t di = 0; di < dst.dyn.entries.size(); ++di) {
+        const FieldEntry& dfe = dst.dyn.entries[di];
+        const uint64_t off = dfe.offset();
+        const FieldEntry* ofe = other.dyn.find_direct_slot(off);
+        AbstractSlot& ds = dst.slot_vals[di];
+        const AbstractSlot* os = ofe ? &other.slot_for(*ofe) : nullptr;
+        if (ofe && os &&
+            dfe.sym == ofe->sym && dfe.state == ofe->state &&
+            dfe.sub_shape_addr() == ofe->sub_shape_addr() && dfe.mutability() == ofe->mutability()) {
+            if (ds.alloc_id != os->alloc_id && sink) {
+                sink->mark_slot_escaped(make_slot_key(dst.frame_id, ds.alloc_id));
+                sink->mark_slot_escaped(make_slot_key(dst.frame_id, os->alloc_id));
+            }
+            AbstractValue joined = join_values(shapes, opts, ds.value, os->value, 0, sink);
+            if (widen && !abstract_values_equal(shapes, ds.value, joined)) {
+                if (sink) sink->mark_value_escaped(joined);
+                const ShapeLayout* sl = joined.shape_layout(shapes);
+                if (!sl) joined = AbstractValue::top();
+                else if (sl->size > 0) joined = AbstractValue::shaped(sl);
+            }
+            ds = {std::min(ds.alloc_id, os->alloc_id), std::move(joined)};
+        } else {
+            dst.has_untracked_layout = true;
+            if (dfe.sym != 0 || (ofe && ofe->sym != 0)) dst.has_untracked_binds = true;
+            if (sink) {
+                sink->mark_slot_escaped(make_slot_key(dst.frame_id, ds.alloc_id));
+                sink->mark_value_escaped(ds.value);
+                if (os) {
+                    sink->mark_slot_escaped(make_slot_key(dst.frame_id, os->alloc_id));
+                    sink->mark_value_escaped(os->value);
+                }
+            }
+            to_drop.emplace_back(off, dfe.sub_shape_addr());
+            if (bad_new_slots) {
+                if (ds.alloc_id >= pre_alloc_id)
+                    bad_new_slots->insert((uint64_t(dst.frame_id) << 32) | ds.alloc_id);
+                if (os && os->alloc_id >= pre_alloc_id)
+                    bad_new_slots->insert((uint64_t(dst.frame_id) << 32) | os->alloc_id);
+            }
+        }
+    }
+    for (auto [off, sh] : to_drop) {
+        dst.drop_slot(off, sh);
+    }
+    for (size_t oi = 0; oi < other.dyn.entries.size(); ++oi) {
+        const FieldEntry& ofe = other.dyn.entries[oi];
+        if (dst.dyn.find_direct_slot(ofe.offset())) continue;
+        dst.has_untracked_layout = true;
+        if (ofe.sym != 0) dst.has_untracked_binds = true;
+        const AbstractSlot& os = other.slot_vals[oi];
+        if (sink) {
+            sink->mark_slot_escaped(make_slot_key(dst.frame_id, os.alloc_id));
+            sink->mark_value_escaped(os.value);
+        }
+        if (bad_new_slots && os.alloc_id >= pre_alloc_id)
+            bad_new_slots->insert((uint64_t(dst.frame_id) << 32) | os.alloc_id);
+    }
+}
+
 FrameEnv join_frame_env(ShapeArena& shapes, const ConstPropOptions& opts,
                         uint32_t pre_alloc_id, const FrameEnv& tf, const FrameEnv& ef,
                         bool is_top_frame, const AbstractValue& top_merged_brk,
                         std::unordered_set<uint64_t>& bad_new_slots, EscapeSink* sink) {
     FrameEnv out = tf;
-    out.next_alloc_id = std::max(tf.next_alloc_id, ef.next_alloc_id);
-    out.has_untracked_layout |= ef.has_untracked_layout;
-    out.has_untracked_binds |= ef.has_untracked_binds;
-    out.has_external_effect |= ef.has_external_effect;
-    out.dyn.open_shape.size = std::max(tf.dyn.open_shape.size, ef.dyn.open_shape.size);
-    out.dyn.peak_size = std::max(tf.dyn.peak_size, ef.dyn.peak_size);
-    out.dyn.open_shape.align = std::max(tf.dyn.open_shape.align, ef.dyn.open_shape.align);
-    out.dyn.invalidate_open_shape_cache();
-    out.invalidate_shape_cache();
     out.break_acc = is_top_frame ? top_merged_brk
                                  : join_values(shapes, opts, tf.break_acc, ef.break_acc, 0, sink);
-
-    for (const FieldEntry& tfe : tf.dyn.entries) {
-        const uint64_t off = tfe.offset();
-        const FieldEntry* efe = ef.dyn.find_direct_slot(off);
-        auto ts = tf.slot_vals.find(off), es = ef.slot_vals.find(off);
-        if (efe && ts != tf.slot_vals.end() && es != ef.slot_vals.end() &&
-            tfe.sym == efe->sym && tfe.state == efe->state &&
-            tfe.sub_shape_addr() == efe->sub_shape_addr() && tfe.mutability() == efe->mutability()) {
-            if (ts->second.alloc_id != es->second.alloc_id && sink) {
-                sink->mark_slot_escaped(make_slot_key(out.frame_id, ts->second.alloc_id));
-                sink->mark_slot_escaped(make_slot_key(out.frame_id, es->second.alloc_id));
-            }
-            out.slot_vals[off] = {std::min(ts->second.alloc_id, es->second.alloc_id),
-                                  join_values(shapes, opts, ts->second.value, es->second.value, 0, sink)};
-        } else {
-            out.has_untracked_layout = true;
-            if (tfe.sym != 0 || (efe && efe->sym != 0)) out.has_untracked_binds = true;
-            if (sink) {
-                if (ts != tf.slot_vals.end()) {
-                    sink->mark_slot_escaped(make_slot_key(out.frame_id, ts->second.alloc_id));
-                    sink->mark_value_escaped(ts->second.value);
-                }
-                if (es != ef.slot_vals.end()) {
-                    sink->mark_slot_escaped(make_slot_key(out.frame_id, es->second.alloc_id));
-                    sink->mark_value_escaped(es->second.value);
-                }
-            }
-            out.drop_slot(off, tfe.sub_shape_addr());
-            if (ts != tf.slot_vals.end() && ts->second.alloc_id >= pre_alloc_id)
-                bad_new_slots.insert((uint64_t(out.frame_id) << 32) | ts->second.alloc_id);
-            if (es != ef.slot_vals.end() && es->second.alloc_id >= pre_alloc_id)
-                bad_new_slots.insert((uint64_t(out.frame_id) << 32) | es->second.alloc_id);
-        }
-    }
-    for (const FieldEntry& efe : ef.dyn.entries) {
-        if (tf.dyn.find_direct_slot(efe.offset())) continue;
-        out.has_untracked_layout = true;
-        if (efe.sym != 0) out.has_untracked_binds = true;
-        if (auto es = ef.slot_vals.find(efe.offset()); es != ef.slot_vals.end()) {
-            if (sink) {
-                sink->mark_slot_escaped(make_slot_key(out.frame_id, es->second.alloc_id));
-                sink->mark_value_escaped(es->second.value);
-            }
-            if (es->second.alloc_id >= pre_alloc_id)
-                bad_new_slots.insert((uint64_t(out.frame_id) << 32) | es->second.alloc_id);
-        }
-    }
+    merge_frame_env_slots(shapes, opts, out, ef, /*widen=*/false, pre_alloc_id, &bad_new_slots, sink);
     return out;
 }
 
@@ -354,6 +387,18 @@ bool same_complete_frame_shape(const AbstractFrameShape& sa, const AbstractFrame
     for (const FieldEntry& fe : sa.dyn.entries) {
         const FieldEntry* oe = sb.dyn.find_direct_slot(fe.offset());
         if (!oe || oe->sym != fe.sym || oe->state != fe.state ||
+            oe->sub_shape_addr() != fe.sub_shape_addr() || oe->mutability() != fe.mutability()) return false;
+    }
+    return true;
+}
+
+bool same_bound_frame_shape(const AbstractFrameShape& sa, const AbstractFrameShape& sb) noexcept {
+    if (sa.has_untracked_binds || sb.has_untracked_binds) return false;
+    if (sa.dyn.bound_count != sb.dyn.bound_count) return false;
+    for (const FieldEntry& fe : sa.dyn.entries) {
+        if (!fe.is_bound()) continue;
+        const FieldEntry* oe = sb.dyn.field(fe.sym);
+        if (!oe || oe->offset() != fe.offset() || oe->state != fe.state ||
             oe->sub_shape_addr() != fe.sub_shape_addr() || oe->mutability() != fe.mutability()) return false;
     }
     return true;
@@ -494,7 +539,9 @@ uint64_t FrameEnv::alloc_slot(uint64_t shape_addr, SlotState state, bool is_mut,
     const uint64_t off = align_up(dyn.open_shape.size, al);
     dyn.append_slot(off, shape_addr, al, off + ((s && s->size) ? s->size : 1), state, is_mut);
     out_alloc_id = next_alloc_id++;
-    slot_vals.insert_or_assign(off, AbstractSlot{out_alloc_id, std::move(val)});
+    AbstractSlot& slot = slot_vals.emplace_back();
+    slot.alloc_id = out_alloc_id;
+    slot.value = std::move(val);
     invalidate_shape_cache();
     return off;
 }
@@ -508,13 +555,23 @@ void FrameEnv::alloc_unknown_placeholder() {
 }
 
 bool FrameEnv::drop_slot(uint64_t offset, uint64_t expected_shape_addr) {
+    auto found = dyn.find_offset_idx(offset);
+    if (!found) return false;
+    const size_t idx = *found;
+    const size_t last_slot = dyn.has_active_child ? (dyn.entries.size() - 2) : (dyn.entries.size() - 1);
     const uint64_t saved_size = dyn.open_shape.size;
     if (!dyn.drop_direct(offset, expected_shape_addr)) return false;
     if (has_untracked_layout && dyn.open_shape.size < saved_size) {
         dyn.open_shape.size = saved_size;
         dyn.invalidate_open_shape_cache();
     }
-    slot_vals.erase(offset);
+    if (idx != last_slot) {
+        slot_vals[idx] = std::move(slot_vals[last_slot]);
+    }
+    if (dyn.has_active_child) {
+        slot_vals[last_slot] = std::move(slot_vals.back());
+    }
+    slot_vals.pop_back();
     invalidate_shape_cache();
     return true;
 }
@@ -523,7 +580,7 @@ void FrameEnv::clobber_all(EscapeSink* sink) {
     has_untracked_layout = has_untracked_binds = true;
     if (sink) {
         sink->mark_frame_escaped(frame_id);
-        for (const auto& [_, slot] : slot_vals) sink->mark_value_escaped(slot.value);
+        for (const auto& slot : slot_vals) sink->mark_value_escaped(slot.value);
     }
     const uint64_t sz = dyn.open_shape.size, pk = dyn.peak_size, al = dyn.open_shape.align;
     dyn = DynamicFrame{};
@@ -533,20 +590,40 @@ void FrameEnv::clobber_all(EscapeSink* sink) {
     invalidate_shape_cache();
 }
 
+bool FrameEnv::needs_weaken_mut() const noexcept {
+    for (size_t i = 0; i < dyn.entries.size(); ++i) {
+        const FieldEntry& fe = dyn.entries[i];
+        if (!fe.mutability() && fe.slot_state() == SlotState::Live) continue;
+        if (fe.slot_state() == SlotState::Uninitialized && !has_untracked_layout) return true;
+        const ShapeLayout* sl = sl_of(fe.sub_shape_addr());
+        const AbstractValue& v = slot_vals[i].value;
+        if (!sl) {
+            if (!v.is_top()) return true;
+        } else if (sl->size == 0) {
+            const auto* cv = std::get_if<Value>(&v.data);
+            if (!cv || cv->shape_addr != addr_of(sl) || cv->ptr != nullptr) return true;
+        } else {
+            const auto* sv = std::get_if<ShapedValue>(&v.data);
+            if (!sv || sv->layout != sl || !sv->known_fields.empty()) return true;
+        }
+    }
+    return false;
+}
+
 void FrameEnv::weaken_mut_slots(const ShapeArena&, EscapeSink* sink) {
-    for (const FieldEntry& fe : dyn.entries) {
+    for (size_t i = 0; i < dyn.entries.size(); ++i) {
+        const FieldEntry& fe = dyn.entries[i];
         if (!fe.mutability() && fe.slot_state() == SlotState::Live) continue;
         if (fe.slot_state() == SlotState::Uninitialized) {
             has_untracked_layout = true;
             invalidate_shape_cache();
         }
-        auto it = slot_vals.find(fe.offset());
-        if (it == slot_vals.end()) continue;
-        if (sink) sink->mark_value_escaped(it->second.value);
+        AbstractSlot& slot = slot_vals[i];
+        if (sink) sink->mark_value_escaped(slot.value);
         const ShapeLayout* sl = sl_of(fe.sub_shape_addr());
-        it->second.value = !sl ? AbstractValue::top()
-                               : (sl->size == 0 ? AbstractValue::constant(Value{addr_of(sl), nullptr})
-                                                : AbstractValue::shaped(sl));
+        slot.value = !sl ? AbstractValue::top()
+                         : (sl->size == 0 ? AbstractValue::constant(Value{addr_of(sl), nullptr})
+                                          : AbstractValue::shaped(sl));
     }
 }
 
@@ -564,10 +641,10 @@ CloseOutcome close_static_frame(RuntimeContext& rt, Utility::VirtualStack& pool,
     std::vector<const AbstractValue*> live_vals;
     live_vals.reserve(n);
     for (size_t i = 0; i < n; ++i) {
-        auto it = frame.slot_vals.find(cl.src_offsets[i]);
-        if (it == frame.slot_vals.end()) return {};
-        live_vals.push_back(&it->second.value);
-        all_const = all_const && it->second.value.is_const();
+        const AbstractSlot* slot = frame.find_slot_val(cl.src_offsets[i]);
+        if (!slot) return {};
+        live_vals.push_back(&slot->value);
+        all_const = all_const && slot->value.is_const();
     }
 
     if (all_const) {
@@ -608,20 +685,26 @@ AbstractValue merge_branch_stacks(ShapeArena& shapes, const ConstPropOptions& op
 
     // 1. Merge ancestor frames frames[0..n-2] orthogonally to top-frame fallthrough.
     for (size_t fi = 0; fi + 1 < n; ++fi) {
-        const uint32_t pre_alloc_id = dst.frames[fi].next_alloc_id;
+        const auto& tfp = t_fs.frames[fi];
+        const auto& efp = e_fs.frames[fi];
+        if (tfp.get() == efp.get()) {
+            dst.frames[fi] = tfp;
+            continue;
+        }
+        const uint32_t pre_alloc_id = dst.frames[fi]->next_alloc_id;
         if (t_exits_to_parent && e_exits_to_parent) {
-            dst.frames[fi] = join_frame_env(shapes, opts, pre_alloc_id,
-                                            t_fs.frames[fi], e_fs.frames[fi],
-                                            false, merged_brk, bad_new_slots, sink);
+            dst.frames[fi] = std::make_shared<FrameEnv>(
+                join_frame_env(shapes, opts, pre_alloc_id, *tfp, *efp,
+                               false, merged_brk, bad_new_slots, sink));
         } else if (t_exits_to_parent) {
-            dst.frames[fi] = t_fs.frames[fi];
-            merge_frame_meta(dst.frames[fi], e_fs.frames[fi]);
+            dst.frames[fi] = tfp;
+            if (frame_meta_would_change(*dst.frames[fi], *efp)) merge_frame_meta(dst.frame_mut(fi), *efp);
         } else if (e_exits_to_parent) {
-            dst.frames[fi] = e_fs.frames[fi];
-            merge_frame_meta(dst.frames[fi], t_fs.frames[fi]);
+            dst.frames[fi] = efp;
+            if (frame_meta_would_change(*dst.frames[fi], *tfp)) merge_frame_meta(dst.frame_mut(fi), *tfp);
         } else {
-            merge_frame_meta(dst.frames[fi], t_fs.frames[fi]);
-            merge_frame_meta(dst.frames[fi], e_fs.frames[fi]);
+            if (frame_meta_would_change(*dst.frames[fi], *tfp)) merge_frame_meta(dst.frame_mut(fi), *tfp);
+            if (frame_meta_would_change(*dst.frames[fi], *efp)) merge_frame_meta(dst.frame_mut(fi), *efp);
         }
     }
 
@@ -636,35 +719,58 @@ AbstractValue merge_branch_stacks(ShapeArena& shapes, const ConstPropOptions& op
 
     // 2. Merge top frame frames[n-1] according to (tf_flow, ef_flow).
     const size_t top = n - 1;
+    const auto& ttop = t_fs.frames[top];
+    const auto& etop = e_fs.frames[top];
     if (tf_flow == FlowState::Normal && ef_flow == FlowState::Normal) {
-        const uint32_t pre_alloc_id = dst.frames[top].next_alloc_id;
-        dst.frames[top] = join_frame_env(shapes, opts, pre_alloc_id,
-                                         t_fs.frames[top], e_fs.frames[top],
+        if (ttop.get() == etop.get()) {
+            dst.frames[top] = ttop;
+            return sanitize_ret(join_values(shapes, opts, t_val, e_val, 0, sink));
+        }
+        const uint32_t pre_alloc_id = dst.frames[top]->next_alloc_id;
+        FrameEnv joined = join_frame_env(shapes, opts, pre_alloc_id, *ttop, *etop,
                                          true, merged_brk, bad_new_slots, sink);
-        dst.frames[top].flow = FlowState::Normal;
+        joined.flow = FlowState::Normal;
+        dst.frames[top] = std::make_shared<FrameEnv>(std::move(joined));
         return sanitize_ret(join_values(shapes, opts, t_val, e_val, 0, sink));
     }
     if (tf_flow == FlowState::Normal) {
-        dst.frames[top] = t_fs.frames[top];
-        merge_frame_meta(dst.frames[top], e_fs.frames[top]);
-        dst.frames[top].break_acc = std::move(merged_brk);
-        dst.frames[top].flow = FlowState::Normal;
+        dst.frames[top] = ttop;
+        if (frame_meta_would_change(*dst.frames[top], *etop) ||
+            !abstract_values_equal(shapes, dst.frames[top]->break_acc, merged_brk) ||
+            dst.frames[top]->flow != FlowState::Normal) {
+            FrameEnv& df = dst.frame_mut(top);
+            if (frame_meta_would_change(df, *etop)) merge_frame_meta(df, *etop);
+            df.break_acc = std::move(merged_brk);
+            df.flow = FlowState::Normal;
+        }
         return sanitize_ret(t_val);
     }
     if (ef_flow == FlowState::Normal) {
-        dst.frames[top] = e_fs.frames[top];
-        merge_frame_meta(dst.frames[top], t_fs.frames[top]);
-        dst.frames[top].break_acc = std::move(merged_brk);
-        dst.frames[top].flow = FlowState::Normal;
+        dst.frames[top] = etop;
+        if (frame_meta_would_change(*dst.frames[top], *ttop) ||
+            !abstract_values_equal(shapes, dst.frames[top]->break_acc, merged_brk) ||
+            dst.frames[top]->flow != FlowState::Normal) {
+            FrameEnv& df = dst.frame_mut(top);
+            if (frame_meta_would_change(df, *ttop)) merge_frame_meta(df, *ttop);
+            df.break_acc = std::move(merged_brk);
+            df.flow = FlowState::Normal;
+        }
         return sanitize_ret(e_val);
     }
     // Neither arm falls through (Broke/Unreachable combinations).
-    merge_frame_meta(dst.frames[top], t_fs.frames[top]);
-    merge_frame_meta(dst.frames[top], e_fs.frames[top]);
-    dst.frames[top].break_acc = std::move(merged_brk);
-    dst.frames[top].flow = (tf_flow == FlowState::Broke || ef_flow == FlowState::Broke)
-                               ? FlowState::Broke
-                               : FlowState::Unreachable;
+    const FlowState next_flow = (tf_flow == FlowState::Broke || ef_flow == FlowState::Broke)
+                                    ? FlowState::Broke
+                                    : FlowState::Unreachable;
+    if (frame_meta_would_change(*dst.frames[top], *ttop) ||
+        frame_meta_would_change(*dst.frames[top], *etop) ||
+        !abstract_values_equal(shapes, dst.frames[top]->break_acc, merged_brk) ||
+        dst.frames[top]->flow != next_flow) {
+        FrameEnv& df = dst.frame_mut(top);
+        if (frame_meta_would_change(df, *ttop)) merge_frame_meta(df, *ttop);
+        if (frame_meta_would_change(df, *etop)) merge_frame_meta(df, *etop);
+        df.break_acc = std::move(merged_brk);
+        df.flow = next_flow;
+    }
     return AbstractValue::bottom();
 }
 
@@ -709,7 +815,8 @@ bool abstract_values_equal(const ShapeArena& shapes, const AbstractValue& a, con
 bool frame_stacks_equal(const ShapeArena& shapes, const FrameStack& a, const FrameStack& b) noexcept {
     if (a.frames.size() != b.frames.size()) return false;
     for (size_t fi = 0; fi < a.frames.size(); ++fi) {
-        const FrameEnv &fa = a.frames[fi], &fb = b.frames[fi];
+        if (a.frames[fi].get() == b.frames[fi].get()) continue;
+        const FrameEnv &fa = *a.frames[fi], &fb = *b.frames[fi];
         if (fa.frame_id != fb.frame_id ||
             fa.has_untracked_layout != fb.has_untracked_layout ||
             fa.has_untracked_binds != fb.has_untracked_binds ||
@@ -722,15 +829,14 @@ bool frame_stacks_equal(const ShapeArena& shapes, const FrameStack& a, const Fra
             !abstract_values_equal(shapes, fa.break_acc, fb.break_acc)) {
             return false;
         }
-        for (const FieldEntry& fea : fa.dyn.entries) {
+        for (size_t i = 0; i < fa.dyn.entries.size(); ++i) {
+            const FieldEntry& fea = fa.dyn.entries[i];
             const FieldEntry* feb = fb.dyn.find_direct_slot(fea.offset());
             if (!feb || fea.sym != feb->sym || fea.state != feb->state ||
                 fea.sub_shape_addr() != feb->sub_shape_addr() || fea.mutability() != feb->mutability()) {
                 return false;
             }
-            auto sa = fa.slot_vals.find(fea.offset()), sb = fb.slot_vals.find(fea.offset());
-            if ((sa == fa.slot_vals.end()) != (sb == fb.slot_vals.end())) return false;
-            if (sa != fa.slot_vals.end() && !abstract_values_equal(shapes, sa->second.value, sb->second.value)) {
+            if (!abstract_values_equal(shapes, fa.slot_vals[i].value, fb.slot_for(*feb).value)) {
                 return false;
             }
         }
@@ -743,60 +849,11 @@ void join_loop_stacks(ShapeArena& shapes, const ConstPropOptions& opts,
                       EscapeSink* sink) {
     const size_t n = std::min(dst.frames.size(), back.frames.size());
     for (size_t fi = 0; fi < n; ++fi) {
-        FrameEnv& df = dst.frames[fi];
-        const FrameEnv& bf = back.frames[fi];
-        df.next_alloc_id = std::max(df.next_alloc_id, bf.next_alloc_id);
-        df.has_untracked_layout |= bf.has_untracked_layout;
-        df.has_untracked_binds |= bf.has_untracked_binds;
-        df.has_external_effect |= bf.has_external_effect;
-        df.dyn.open_shape.size = std::max(df.dyn.open_shape.size, bf.dyn.open_shape.size);
-        df.dyn.peak_size = std::max(df.dyn.peak_size, bf.dyn.peak_size);
-        df.dyn.open_shape.align = std::max(df.dyn.open_shape.align, bf.dyn.open_shape.align);
-        df.dyn.invalidate_open_shape_cache();
-        df.invalidate_shape_cache();
+        if (dst.frames[fi].get() == back.frames[fi].get()) continue;
+        FrameEnv& df = dst.frame_mut(fi);
+        const FrameEnv& bf = *back.frames[fi];
         df.break_acc = join_values(shapes, opts, df.break_acc, bf.break_acc, 0, sink);
-
-        std::vector<std::pair<uint64_t, uint64_t>> to_drop;
-        for (const FieldEntry& dfe : df.dyn.entries) {
-            const uint64_t off = dfe.offset();
-            const FieldEntry* bfe = bf.dyn.find_direct_slot(off);
-            auto ds = df.slot_vals.find(off); auto bs = bf.slot_vals.find(off);
-            if (bfe && ds != df.slot_vals.end() && bs != bf.slot_vals.end() &&
-                ds->second.alloc_id == bs->second.alloc_id &&
-                dfe.sym == bfe->sym && dfe.state == bfe->state &&
-                dfe.sub_shape_addr() == bfe->sub_shape_addr() && dfe.mutability() == bfe->mutability()) {
-                AbstractValue joined = join_values(shapes, opts, ds->second.value, bs->second.value, 0, sink);
-                if (widen && !abstract_values_equal(shapes, ds->second.value, joined)) {
-                    if (sink) sink->mark_value_escaped(joined);
-                    const ShapeLayout* sl = joined.shape_layout(shapes);
-                    if (!sl) joined = AbstractValue::top();
-                    else if (sl->size > 0) joined = AbstractValue::shaped(sl);
-                }
-                ds->second.value = std::move(joined);
-            } else {
-                df.has_untracked_layout = true;
-                if (dfe.sym != 0 || (bfe && bfe->sym != 0)) df.has_untracked_binds = true;
-                if (sink) {
-                    if (ds != df.slot_vals.end()) sink->mark_value_escaped(ds->second.value);
-                    if (bs != bf.slot_vals.end()) sink->mark_value_escaped(bs->second.value);
-                }
-                to_drop.emplace_back(off, dfe.sub_shape_addr());
-            }
-        }
-        for (auto [off, sh] : to_drop) {
-            df.drop_slot(off, sh);
-        }
-        for (const FieldEntry& bfe : bf.dyn.entries) {
-            if (!df.dyn.find_direct_slot(bfe.offset())) {
-                df.has_untracked_layout = true;
-                if (bfe.sym != 0) df.has_untracked_binds = true;
-                if (sink) {
-                    if (auto bs = bf.slot_vals.find(bfe.offset()); bs != bf.slot_vals.end()) {
-                        sink->mark_value_escaped(bs->second.value);
-                    }
-                }
-            }
-        }
+        merge_frame_env_slots(shapes, opts, df, bf, widen, /*pre_alloc_id=*/0, /*bad_new_slots=*/nullptr, sink);
     }
 }
 

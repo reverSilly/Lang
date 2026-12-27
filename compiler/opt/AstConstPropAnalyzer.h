@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstring>
 #include <optional>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -66,7 +67,8 @@ public:
     std::unordered_map<DiagKey, size_t, DiagKeyHash> diag_index_;
     std::unordered_map<const Ast::Expr*, ExprRecord> records;
     std::unordered_map<const Ast::Expr*, FrameSummary> frame_summaries;
-    std::unordered_map<const Ast::Expr*, const Runtime::ShapeLayout*> intrinsic_frame_shapes;
+    std::unordered_map<FrameExprKey, AbstractValue, FrameExprKeyHash> frame_expr_vals;
+    std::unordered_map<FrameExprKey, const Runtime::ShapeLayout*, FrameExprKeyHash> intrinsic_frame_shapes;
     EscapeSink escape;
 
     Analyzer(Runtime::RuntimeContext& r, Utility::VirtualStack& p, const ConstPropOptions& o,
@@ -76,6 +78,7 @@ public:
     void run(const Ast::ExprPtr& root);
 
     struct ResolvedSlot { FrameEnv* frame = nullptr; Runtime::FieldEntry* fe = nullptr; AbstractSlot* slot = nullptr; bool trapped = false; };
+    struct ConstResolvedSlot { const FrameEnv* frame = nullptr; const Runtime::FieldEntry* fe = nullptr; const AbstractSlot* slot = nullptr; bool trapped = false; };
 
 private:
     static constexpr size_t kMaxConstUnroll = 8;
@@ -115,6 +118,7 @@ private:
     uint32_t next_block_frame_id_ = 1;
     uint32_t dynamic_branch_depth_ = 0;
     bool has_unknown_call_ = false;
+    bool in_escaped_pass_ = false;
 
     uint32_t frame_id_for_block(const Ast::Expr* block_expr, const FrameStack& fs) {
         auto it = frame_summaries.find(block_expr);
@@ -123,7 +127,7 @@ private:
     }
 
     void record_frame_summary(const Ast::Expr* block_expr, FrameSummary s) {
-        auto [it, ins] = frame_summaries.emplace(block_expr, std::move(s));
+        auto [it, ins] = frame_summaries.try_emplace(block_expr, std::move(s));
         if (ins) return;
         FrameSummary& c = it->second;
         c.frame_escaped = c.frame_escaped || s.frame_escaped;
@@ -176,10 +180,34 @@ private:
 
     AbstractValue unit_val() const noexcept { return AbstractValue::constant(Runtime::Value{rt.shapes.unit_shape, nullptr}); }
 
-    void record_expr(const Ast::Expr* e, const AbstractValue& val, bool pure) {
+    void record_frame_expr(uint32_t frame_id, const Ast::Expr* e, const AbstractValue& val) {
+        if (std::holds_alternative<Ast::ValueExpr>(e->node)) return;
+        auto [it, inserted] = frame_expr_vals.emplace(FrameExprKey{frame_id, e}, val);
+        if (inserted) return;
+        AbstractValue& dst = it->second;
+        // Preserve SymbolicSlot when only alloc_id differs within the same frame so fixpoint/branch
+        // re-visits at the same physical slot do not poison StaticAnalysis/LlvmStaticFrame into pointer_shape.
+        if (const auto* pa = std::get_if<SymbolicSlot>(&dst.data)) {
+            if (const auto* pb = std::get_if<SymbolicSlot>(&val.data);
+                pb && pa->frame_id == pb->frame_id && pa->offset == pb->offset &&
+                pa->field_path == pb->field_path && pa->target_shape == pb->target_shape &&
+                pa->mutability == pb->mutability) {
+                dst = AbstractValue::sym_slot({
+                    pa->frame_id, pa->offset, std::min(pa->alloc_id, pb->alloc_id),
+                    pa->field_path, pa->target_shape, pa->mutability,
+                });
+                return;
+            }
+        }
+        dst = join_values(rt.shapes, opts, dst, val, 0, nullptr);
+    }
+
+    void record_expr(uint32_t frame_id, const Ast::Expr* e, const AbstractValue& val, bool pure) {
+        record_frame_expr(frame_id, e, val);
         auto& r = records[e];
-        if (!r.visited) { r.visited = true; r.summary = val; r.pure = pure; }
-        else { r.summary = join_values(rt.shapes, opts, r.summary, val, 0, nullptr); r.pure = r.pure && pure; }
+        if (!r.visited) { r.visited = true; r.summary = val; r.pure = pure; return; }
+        r.pure = r.pure && pure;
+        r.summary = join_values(rt.shapes, opts, r.summary, val, 0, nullptr);
     }
 
     void mark_unknown_slot_op(const Ast::Expr* e, FrameStack& fs,
@@ -191,13 +219,15 @@ private:
     }
 
     EvalRes trap(const Ast::Expr* e, Diagnostic::Kind kind, std::string msg, FrameStack& fs, size_t depth);
-    ResolvedSlot resolve_slot(const Ast::Expr* e, const SymbolicSlot& ss, FrameStack& fs,
-                              size_t depth, bool require_cur_frame, bool require_direct);
+    ConstResolvedSlot resolve_slot_read(const Ast::Expr* e, const SymbolicSlot& ss, FrameStack& fs,
+                                        size_t depth, bool require_cur_frame, bool require_direct);
+    ResolvedSlot resolve_slot_mut(const Ast::Expr* e, const SymbolicSlot& ss, FrameStack& fs,
+                                  size_t depth, bool require_cur_frame, bool require_direct);
     EvalRes eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth);
     EvalRes eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, FrameStack& fs, size_t depth);
-    EvalRes eval_branch(const Ast::Expr* expr, const std::vector<EvalRes>& args,
+    EvalRes eval_branch(const Ast::Expr* expr, std::span<const EvalRes> args,
                         bool args_pure, FrameStack& fs, size_t depth);
-    EvalRes eval_block(const Ast::Expr* block_expr, const std::vector<EvalRes>& args, FrameStack& fs, size_t depth);
+    EvalRes eval_block(const Ast::Expr* block_expr, std::span<const EvalRes> args, FrameStack& fs, size_t depth);
     const Ast::Expr* resolve_ast_proto_expr(const AbstractValue& pval) const noexcept;
     void widen_frame_slots_for_recursion(FrameEnv& dst, const FrameEnv* rec_frame);
     void clobber_current_frame(FrameEnv& f);

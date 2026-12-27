@@ -89,6 +89,7 @@ AbstractValue write_field_at(Utility::VirtualStack& pool, const ConstPropOptions
                              size_t depth = 0, EscapeSink* sink = nullptr);
 
 bool same_complete_frame_shape(const AbstractFrameShape& sa, const AbstractFrameShape& sb) noexcept;
+bool same_bound_frame_shape(const AbstractFrameShape& sa, const AbstractFrameShape& sb) noexcept;
 bool abstract_values_equal(const Runtime::ShapeArena& shapes, const AbstractValue& a, const AbstractValue& b) noexcept;
 AbstractValue join_values(Runtime::ShapeArena& shapes, const ConstPropOptions& opts,
                           const AbstractValue& a, const AbstractValue& b, size_t depth = 0,
@@ -104,10 +105,26 @@ struct AbstractSlot {
 struct FrameEnv : AbstractFrameShape {
     uint32_t frame_id = 0;
     uint32_t next_alloc_id = 1;
-    std::unordered_map<uint64_t, AbstractSlot> slot_vals;
+    // Parallel to dyn.entries: slot_vals[i] stores the abstract slot for dyn.entries[i].
+    std::vector<AbstractSlot> slot_vals;
     FlowState flow = FlowState::Normal;
     AbstractValue break_acc = AbstractValue::bottom();
     mutable std::shared_ptr<const AbstractFrameShape> cached_shape_;
+
+    AbstractSlot* find_slot_val(uint64_t offset) noexcept {
+        auto idx = dyn.find_offset_idx(offset);
+        return idx ? &slot_vals[*idx] : nullptr;
+    }
+    const AbstractSlot* find_slot_val(uint64_t offset) const noexcept {
+        auto idx = dyn.find_offset_idx(offset);
+        return idx ? &slot_vals[*idx] : nullptr;
+    }
+    AbstractSlot& slot_for(const Runtime::FieldEntry& fe) noexcept {
+        return slot_vals[static_cast<size_t>(&fe - dyn.entries.data())];
+    }
+    const AbstractSlot& slot_for(const Runtime::FieldEntry& fe) const noexcept {
+        return slot_vals[static_cast<size_t>(&fe - dyn.entries.data())];
+    }
 
     bool is_closed_world() const noexcept { return is_complete(); }
     void invalidate_shape_cache() noexcept { cached_shape_.reset(); }
@@ -125,38 +142,122 @@ struct FrameEnv : AbstractFrameShape {
     bool drop_slot(uint64_t offset, uint64_t expected_shape_addr);
     bool has_external_effect = false;
     void clobber_all(EscapeSink* sink = nullptr);
+    bool needs_weaken_mut() const noexcept;
     void weaken_mut_slots(const Runtime::ShapeArena& shapes, EscapeSink* sink = nullptr);
 };
 
-struct FrameStack {
-    std::vector<FrameEnv> frames;
+inline bool frame_meta_would_change(const FrameEnv& d, const FrameEnv& o) noexcept {
+    return o.next_alloc_id > d.next_alloc_id ||
+           o.dyn.peak_size > d.dyn.peak_size ||
+           o.dyn.open_shape.align > d.dyn.open_shape.align ||
+           (o.has_untracked_layout && !d.has_untracked_layout) ||
+           (o.has_untracked_binds && !d.has_untracked_binds) ||
+           (o.has_external_effect && !d.has_external_effect);
+}
 
-    FrameEnv& cur() { return frames.back(); }
-    const FrameEnv& cur() const { return frames.back(); }
-    FrameEnv* find(uint32_t fid) {
-        for (auto it = frames.rbegin(); it != frames.rend(); ++it)
-            if (it->frame_id == fid) return &(*it);
+struct FrameStack {
+    std::vector<std::shared_ptr<FrameEnv>> frames;
+
+    FrameEnv& detach(size_t idx) {
+        auto& p = frames[idx];
+        if (p.use_count() > 1) p = std::make_shared<FrameEnv>(*p);
+        return *p;
+    }
+    const FrameEnv& frame(size_t idx) const noexcept { return *frames[idx]; }
+    FrameEnv& frame_mut(size_t idx) { return detach(idx); }
+    const FrameEnv& cur() const noexcept { return *frames.back(); }
+    FrameEnv& cur_mut() { return detach(frames.size() - 1); }
+    void push_frame(FrameEnv env) {
+        frames.push_back(std::make_shared<FrameEnv>(std::move(env)));
+    }
+    FrameEnv pop_frame() {
+        std::shared_ptr<FrameEnv> p = std::move(frames.back());
+        frames.pop_back();
+        if (p.use_count() == 1) return std::move(*p);
+        return *p;
+    }
+    const FrameEnv* find(uint32_t fid) const noexcept {
+        for (size_t i = frames.size(); i-- > 0;)
+            if (frames[i]->frame_id == fid) return frames[i].get();
         return nullptr;
     }
-    const FrameEnv* find(uint32_t fid) const {
-        for (auto it = frames.rbegin(); it != frames.rend(); ++it)
-            if (it->frame_id == fid) return &(*it);
+    FrameEnv* find_mut(uint32_t fid) {
+        for (size_t i = frames.size(); i-- > 0;)
+            if (frames[i]->frame_id == fid) return &detach(i);
         return nullptr;
     }
-    void mark_external_effect() noexcept {
-        if (!frames.empty()) frames.back().has_external_effect = true;
+    void mark_external_effect() {
+        if (!frames.empty() && !frames.back()->has_external_effect) {
+            cur_mut().has_external_effect = true;
+        }
     }
-    void mark_outer_mutation(uint32_t target_fid) noexcept {
-        for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
-            if (it->frame_id == target_fid) break;
-            it->has_external_effect = true;
+    void mark_outer_mutation(uint32_t target_fid) {
+        for (size_t i = frames.size(); i-- > 0;) {
+            if (frames[i]->frame_id == target_fid) break;
+            if (!frames[i]->has_external_effect) detach(i).has_external_effect = true;
         }
     }
     void clobber_all_frames(EscapeSink* sink = nullptr) {
-        for (auto& f : frames) { f.has_external_effect = true; f.clobber_all(sink); }
+        for (size_t i = 0; i < frames.size(); ++i) {
+            FrameEnv& f = detach(i);
+            f.has_external_effect = true;
+            f.clobber_all(sink);
+        }
+    }
+    void clobber_escaped_frames(const Runtime::ShapeArena& shapes, EscapeSink* sink = nullptr) {
+        if (!sink || frames.empty()) {
+            clobber_all_frames(sink);
+            return;
+        }
+        sink->mark_frame_escaped(frames.back()->frame_id);
+        std::vector<bool> full_clobbered(frames.size(), false);
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            const size_t before_esc = sink->escaped.size();
+            for (size_t idx = frames.size(); idx-- > 0;) {
+                const FrameEnv& cf = *frames[idx];
+                if (sink->is_frame_escaped(cf.frame_id)) {
+                    if (!full_clobbered[idx]) {
+                        full_clobbered[idx] = true;
+                        FrameEnv& f = detach(idx);
+                        f.has_external_effect = true;
+                        f.clobber_all(sink);
+                        changed = true;
+                    }
+                    continue;
+                }
+                bool any_slot_esc = false;
+                for (const auto& slot : cf.slot_vals) {
+                    if (sink->is_slot_escaped(make_slot_key(cf.frame_id, slot.alloc_id))) {
+                        any_slot_esc = true;
+                        break;
+                    }
+                }
+                if (any_slot_esc) {
+                    FrameEnv& f = detach(idx);
+                    f.has_external_effect = true;
+                    f.has_untracked_layout = true;
+                    f.has_untracked_binds = true;
+                    f.invalidate_shape_cache();
+                    for (auto& slot : f.slot_vals) {
+                        if (sink->is_slot_escaped(make_slot_key(f.frame_id, slot.alloc_id))) {
+                            sink->mark_value_escaped(slot.value);
+                            const Runtime::ShapeLayout* sl = slot.value.shape_layout(shapes);
+                            slot.value = !sl ? AbstractValue::top()
+                                             : (sl->size == 0 ? AbstractValue::constant(Runtime::Value{addr_of(sl), nullptr})
+                                                              : AbstractValue::shaped(sl));
+                        }
+                    }
+                }
+            }
+            if (sink->escaped.size() != before_esc) changed = true;
+        }
     }
     void weaken_all_mut(const Runtime::ShapeArena& shapes, EscapeSink* sink = nullptr) {
-        for (auto& f : frames) f.weaken_mut_slots(shapes, sink);
+        for (size_t i = 0; i < frames.size(); ++i) {
+            if (frames[i]->needs_weaken_mut()) detach(i).weaken_mut_slots(shapes, sink);
+        }
     }
 };
 
@@ -178,7 +279,7 @@ void join_loop_stacks(Runtime::ShapeArena& shapes, const ConstPropOptions& opts,
                       EscapeSink* sink = nullptr);
 
 enum class BranchDec : uint8_t { Unvisited, FoldToThen, FoldToElse, KeepOriginal };
-enum class BlockFoldDec : uint8_t { Unvisited, FoldToAllocVal, KeepOriginal };
+enum class BlockFoldDec : uint8_t { Unvisited, FoldToAllocVal, FoldToThisField, KeepOriginal };
 enum class SlotAccessKind : uint8_t { None, Op };
 
 struct ExprRecord {
@@ -192,6 +293,7 @@ struct ExprRecord {
     bool else_proto = true;
     BlockFoldDec block_fold_dec = BlockFoldDec::Unvisited;
     AbstractValue block_fold_val = AbstractValue::bottom();
+    Runtime::SymbolId block_fold_sym = 0;
     uint8_t block_fold_mut = 0;
     struct SlotTargetSet {
         std::vector<SlotKey> slots;
