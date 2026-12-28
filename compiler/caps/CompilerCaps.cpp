@@ -524,8 +524,12 @@ Runtime::Value build_opt_module(Runtime::RuntimeContext& rt) {
                 if (o->try_field_ptr("max_recursive_unroll"))  opts.max_recursive_unroll = static_cast<size_t>(o->u64("max_recursive_unroll"));
             }
 
-            Opt::InlineResult res = Opt::inline_small_protos(expr, opts);
-            const uint8_t changed = (res.stats.inlined_eval_sites > 0 || res.stats.cloned_block_sites > 0) ? 1 : 0;
+            std::shared_ptr<const Opt::ConstPropAnalysis> an;
+            if (args.try_field_ptr("analysis")) {
+                an = load_analysis_handle(args.u64("analysis"));
+            }
+            Opt::InlineResult res = Opt::inline_small_protos(expr, opts, an.get());
+            const uint8_t changed = (res.stats.inlined_eval_sites > 0 || res.stats.cloned_block_sites > 0 || res.stats.unshared_nodes > 0) ? 1 : 0;
             return build_struct(r, {
                 {"ast",     r.make_handle(arena->alloc(std::move(res.root)))},
                 {"changed", r.push<uint8_t>(r.shapes.raw1_shape, changed)},
@@ -620,11 +624,16 @@ Runtime::Value build_opt_module(Runtime::RuntimeContext& rt) {
 
             Ast::ExprPtr cur = ap->ast;
             for (size_t i = 0; i < max_rounds; ++i) {
-                Opt::InlineResult ir = Opt::inline_small_protos(cur, inl_opts);
-                const bool inl_changed = (ir.stats.inlined_eval_sites > 0 || ir.stats.cloned_block_sites > 0);
-                Opt::ConstPropResult cr = Opt::const_propagation(ir.root, cp_opts);
-                cur = std::move(cr.root);
-                if (!inl_changed && !cr.changed) break;
+                Opt::ConstPropAnalysis an = Opt::analyze_ast(cur, cp_opts);
+                Opt::RewriteResult rw = Opt::rewrite_ast(cur, an);
+                if (rw.changed) {
+                    cur = std::move(rw.root);
+                    continue;
+                }
+                Opt::InlineResult ir = Opt::inline_small_protos(cur, inl_opts, &an);
+                const bool inl_changed = (ir.stats.inlined_eval_sites > 0 || ir.stats.cloned_block_sites > 0 || ir.stats.unshared_nodes > 0);
+                if (!inl_changed) break;
+                cur = std::move(ir.root);
             }
             const uint64_t origin = ap->origin_id ? ap->origin_id : Ast::alloc_proto_origin_id();
             return r.make_proto_desc(r.proto_descs.intern_ast(std::move(cur), origin));

@@ -114,12 +114,46 @@ void EscapeSink::record_store(SlotKey dst, const AbstractValue& val) {
     }
 }
 
+static void scan_value_for_escaped_protos(EscapeSink& sink, const ShapeLayout* sl, const uint8_t* ptr) {
+    if (!sink.shapes || !sink.proto_descs || !sl || !ptr) return;
+    const uint64_t sh_addr = addr_of(sl);
+    if (sh_addr == sink.shapes->proto_desc_shape) {
+        if (sl->size >= sizeof(uint64_t)) {
+            uint64_t did = 0;
+            std::memcpy(&did, ptr, sizeof(did));
+            if (const Runtime::ProtoDescObject* desc = sink.proto_descs->get(did)) {
+                if (const auto* ap = std::get_if<Runtime::AstProtoDesc>(&desc->payload); ap && ap->ast) {
+                    sink.mark_proto_escaped(ap->ast.get());
+                }
+            }
+        }
+        return;
+    }
+    if (sh_addr == sink.shapes->pointer_shape || sh_addr == sink.shapes->field_map_shape) return;
+    const FieldEntry* arr = sl->fields.entries_begin();
+    for (uint32_t i = 0; i < sl->fields.count; ++i) {
+        if (is_host_ptr_field(*sink.shapes, sh_addr, arr[i].offset())) continue;
+        const ShapeLayout* f_sl = sl_of(arr[i].sub_shape_addr());
+        if (f_sl && f_sl->size > 0 && arr[i].offset() + f_sl->size <= sl->size) {
+            scan_value_for_escaped_protos(sink, f_sl, ptr + arr[i].offset());
+        }
+    }
+}
+
 void EscapeSink::mark_value_escaped(const AbstractValue& v) {
     if (const auto* sf = std::get_if<SymbolicFrame>(&v.data)) {
         mark_frame_escaped(sf->frame_id);
     } else if (const auto* ss = std::get_if<SymbolicSlot>(&v.data)) {
         if (ss->alloc_id != 0) mark_slot_escaped(make_slot_key(ss->frame_id, ss->alloc_id));
         else mark_frame_escaped(ss->frame_id);
+    } else if (const auto* sp = std::get_if<SymbolicProto>(&v.data)) {
+        if (sp->desc) {
+            if (const auto* ap = std::get_if<Runtime::AstProtoDesc>(&sp->desc->payload); ap && ap->ast) {
+                mark_proto_escaped(ap->ast.get());
+            }
+        }
+    } else if (const auto* cv = std::get_if<Runtime::Value>(&v.data)) {
+        scan_value_for_escaped_protos(*this, cv->shape(), cv->ptr);
     } else if (const auto* sv = std::get_if<ShapedValue>(&v.data)) {
         for (const auto& [_, fv] : sv->known_fields) mark_value_escaped(fv);
     }

@@ -483,6 +483,10 @@ void HybridLowerer::emit_copy_typed_value(
 }
 
 void HybridLowerer::emit_store_static_place_as_ptr(llvm::Value* dst_ptr, const StaticPlace& p) {
+    if (p.is_frame && (!p.frame_shape || !p.frame_shape->is_complete())) {
+        throw std::runtime_error(
+            "LlvmBackend: cannot materialize incomplete static frame shape as PointerLayout");
+    }
     llvm::Value* addr_i64 = builder_.CreatePtrToInt(emit_static_place_ptr(p), i64_ty_);
     const Runtime::ShapeLayout* frame_sl = (p.is_frame && p.frame_shape && cp_ && cp_->rt)
         ? reinterpret_cast<const Runtime::ShapeLayout*>(p.frame_shape->dyn.intern_open_shape(cp_->rt->shapes))

@@ -62,10 +62,19 @@ struct EscapeSink {
     std::unordered_set<SlotKey> escaped;
     std::unordered_set<SlotKey> live_slots;
     std::unordered_map<SlotKey, std::unordered_set<SlotKey>> deps;
+    std::unordered_set<const Ast::Expr*> escaped_protos;
+    std::vector<const Ast::Expr*> escaped_proto_queue;
+    const Runtime::ShapeArena* shapes = nullptr;
+    const Runtime::ProtoDescArena* proto_descs = nullptr;
 
     void mark_frame_escaped(uint32_t fid);
     void mark_slot_escaped(SlotKey k);
     void mark_slot_live(SlotKey k) { live_slots.insert(k); }
+    void mark_proto_escaped(const Ast::Expr* ast) {
+        if (ast && escaped_protos.insert(ast).second) {
+            escaped_proto_queue.push_back(ast);
+        }
+    }
     void record_store(SlotKey dst, const AbstractValue& val);
     bool is_frame_escaped(uint32_t fid) const noexcept { return escaped.contains(make_frame_key(fid)); }
     bool is_slot_escaped(SlotKey k) const noexcept {

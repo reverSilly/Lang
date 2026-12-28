@@ -8,39 +8,40 @@
 ! ============================================================================ !
 
 ! --- 1. Pure stageable upward lookup prototype `fn_lookup_sym` (pure Core hot-path) --- !
+brk_p := $.p_eq_i64 ; p_eq_i64_brk := #evaluate($.wrap_brk) ; #drop(.brk_p) ;
 lk_iops := #move(#block($.rt_struct, $.F,
-    zero_raw8, $.Z,        $.F,
-    F_raw,     $.F,        $.F,
-    T_raw,     $.T,        $.F,
-    eq_i64,    $.p_eq_i64, $.F
+    zero_raw8, $.Z,            $.F,
+    F_raw,     $.F,            $.F,
+    T_raw,     $.T,            $.F,
+    eq_i64,    $.p_eq_i64_brk, $.F
 )) ;
 
 op_raw := `(
     #bind(cur, #allocate_val($.__parent, $.iops.T_raw)) ;
     #bind(res, #allocate_val(#field($.cur, $.sym), $.iops.F_raw)) ;
     #branch(
-        #move(#block(^( #break(#evaluate(#proto($.__f))) ), $.iops.F_raw, __f, $.iops.eq_i64, $.iops.F_raw, a, $.res.addr, $.iops.F_raw, b, $.iops.zero_raw8, $.iops.F_raw)),
+        #move(#block(#proto($.iops.eq_i64), $.iops.F_raw, a, $.res.addr, $.iops.F_raw, b, $.iops.zero_raw8, $.iops.F_raw)),
         ^(
             #bind(loop_p, #allocate_val(^(
                 #bind(env_p, #allocate_val(#field($.cur, __fn_env), $.iops.F_raw)) ;
                 #branch(
-                    #move(#block(^( #break(#evaluate(#proto($.__f))) ), $.iops.F_raw, __f, $.iops.eq_i64, $.iops.F_raw, a, $.env_p.addr, $.iops.F_raw, b, $.iops.zero_raw8, $.iops.F_raw)),
+                    #move(#block(#proto($.iops.eq_i64), $.iops.F_raw, a, $.env_p.addr, $.iops.F_raw, b, $.iops.zero_raw8, $.iops.F_raw)),
                     ^(
                         #drop(.env_p) ;
                         #bind(par_f, #allocate_val(#field($.cur, __parent), $.iops.F_raw)) ;
                         #branch(
-                            #move(#block(^( #break(#evaluate(#proto($.__f))) ), $.iops.F_raw, __f, $.iops.eq_i64, $.iops.F_raw, a, $.par_f.addr, $.iops.F_raw, b, $.iops.zero_raw8, $.iops.F_raw)),
+                            #move(#block(#proto($.iops.eq_i64), $.iops.F_raw, a, $.par_f.addr, $.iops.F_raw, b, $.iops.zero_raw8, $.iops.F_raw)),
                             ^( #write(.cur, $.par_f) ),
                             ^( #write(.cur, #deref($.par_f)) )
                         ) ;
                         #drop(.par_f) ;
                         #branch(
-                            #move(#block(^( #break(#evaluate(#proto($.__f))) ), $.iops.F_raw, __f, $.iops.eq_i64, $.iops.F_raw, a, $.cur.addr, $.iops.F_raw, b, $.iops.zero_raw8, $.iops.F_raw)),
+                            #move(#block(#proto($.iops.eq_i64), $.iops.F_raw, a, $.cur.addr, $.iops.F_raw, b, $.iops.zero_raw8, $.iops.F_raw)),
                             ^( $.res ),
                             ^(
                                 #bind(cand, #allocate_val(#field($.cur, $.sym), $.iops.F_raw)) ;
                                 #branch(
-                                    #move(#block(^( #break(#evaluate(#proto($.__f))) ), $.iops.F_raw, __f, $.iops.eq_i64, $.iops.F_raw, a, $.cand.addr, $.iops.F_raw, b, $.iops.zero_raw8, $.iops.F_raw)),
+                                    #move(#block(#proto($.iops.eq_i64), $.iops.F_raw, a, $.cand.addr, $.iops.F_raw, b, $.iops.zero_raw8, $.iops.F_raw)),
                                     ^( #drop(.cand) ; #evaluate($.loop_p) ),
                                     ^( $.cand )
                                 )
@@ -64,14 +65,14 @@ fn_lookup_sym  := #evaluate($.wrap_env_op) ;
 sb_iops := #move(#block($.rt_struct, $.F,
     pointer_shape, $.c_con.pointer_shape, $.F,
     F,             $.F,                   $.F,
-    eq_i64,        $.p_eq_i64,            $.F
+    eq_i64,        $.p_eq_i64_brk,        $.F
 )) ;
 
 p_sb_raw := `(
     #branch(
         #move(#block(^(
             sh := #shape($.__v) ;
-            #break(#move(#block(^( #break(#evaluate(#proto($.__f))) ), $.__F, __f, $.__eq, $.__F, a, $.sh.addr, $.__F, b, $.__ps, $.__F)))
+            #break(#move(#block(#proto($.__eq), $.__F, a, $.sh.addr, $.__F, b, $.__ps, $.__F)))
         ), $.__sb_iops.F, __F, $.__sb_iops.F, $.__sb_iops.F, __eq, $.__sb_iops.eq_i64, $.__sb_iops.F, __v, $.__sb_v, $.__sb_iops.F, __ps, $.__sb_iops.pointer_shape.addr, $.__sb_iops.F)),
         ^(
             #branch(

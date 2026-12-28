@@ -73,7 +73,10 @@ public:
 
     Analyzer(Runtime::RuntimeContext& r, Utility::VirtualStack& p, const ConstPropOptions& o,
              ConstPropStats& st, std::vector<Diagnostic>& diags)
-        : rt(r), pool(p), opts(o), stats(st), diagnostics(diags) {}
+        : rt(r), pool(p), opts(o), stats(st), diagnostics(diags) {
+        escape.shapes = &rt.shapes;
+        escape.proto_descs = &rt.proto_descs;
+    }
 
     void run(const Ast::ExprPtr& root);
 
@@ -113,7 +116,6 @@ private:
     }
 
     std::vector<ActiveProto> active_protos_;
-    std::unordered_set<const Ast::Expr*> escaped_protos_;
     std::unordered_map<const Ast::Expr*, AbstractValue> value_expr_cache_;
     uint32_t next_block_frame_id_ = 1;
     uint32_t dynamic_branch_depth_ = 0;
@@ -145,37 +147,6 @@ private:
         c.seed_offsets.clear();
         c.seed_shapes.clear();
         if (c.break_shape != s.break_shape) c.break_shape = nullptr;
-    }
-
-    void collect_escaped_val(const Ast::AstValue& av) {
-        if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av.data)) {
-            if (ap->ast) escaped_protos_.insert(ap->ast.get());
-        } else if (const auto* sv = std::get_if<Ast::StructVal>(&av.data)) {
-            for (const auto& f : sv->fields) collect_escaped_val(f.value);
-        }
-    }
-
-    void collect_escaped_protos(const Ast::Expr* e, bool is_direct_callee, std::unordered_set<const Ast::Expr*>& seen) {
-        if (!e) return;
-        if (const auto* ve = std::get_if<Ast::ValueExpr>(&e->node)) {
-            if (!is_direct_callee) collect_escaped_val(ve->value);
-            return;
-        }
-        if (!seen.insert(e).second) return;
-        if (const auto* seq = std::get_if<Ast::SequenceExpr>(&e->node)) {
-            for (const auto& i : seq->items) collect_escaped_protos(i.get(), false, seen);
-        } else if (const auto* b = std::get_if<Ast::BuiltinExpr>(&e->node)) {
-            if (b->kind == Ast::BuiltinKind::Proto && b->args.size() == 1) {
-                collect_escaped_protos(b->args[0].get(), is_direct_callee, seen);
-                return;
-            }
-            for (size_t i = 0; i < b->args.size(); ++i) {
-                const bool callee =
-                    (i == 0 && (b->kind == Ast::BuiltinKind::Evaluate || b->kind == Ast::BuiltinKind::Block || b->kind == Ast::BuiltinKind::New)) ||
-                    ((i == 1 || i == 2) && b->kind == Ast::BuiltinKind::Branch);
-                collect_escaped_protos(b->args[i].get(), callee, seen);
-            }
-        }
     }
 
     AbstractValue unit_val() const noexcept { return AbstractValue::constant(Runtime::Value{rt.shapes.unit_shape, nullptr}); }

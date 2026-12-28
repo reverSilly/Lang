@@ -1,6 +1,9 @@
 #include "AstInline.h"
+#include "AstConstProp.h"
+#include "AstConstPropInternal.h"
 
 #include <algorithm>
+#include <stdexcept>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -23,7 +26,25 @@ using Ast::ValueExpr;
 
 class SmallProtoInliner {
 public:
-    explicit SmallProtoInliner(const InlineOptions& opts) : opts_(opts) {}
+    explicit SmallProtoInliner(const InlineOptions& opts, const ConstPropAnalysis* analysis)
+        : opts_(opts), analysis_(analysis) {
+        if (analysis_ && analysis_->rt) {
+            std::unordered_map<const Expr*, uint32_t> frame_counts;
+            for (const auto& [key, _] : analysis_->frame_exprs) {
+                if (key.expr) ++frame_counts[key.expr];
+            }
+            for (const auto& [key, val] : analysis_->frame_exprs) {
+                const Expr* e = key.expr;
+                if (!e || std::holds_alternative<ValueExpr>(e->node) || val.is_bottom()) continue;
+                if (frame_counts[e] < 2) continue;
+                const ExprInfo* ei = analysis_->info(e);
+                if (!ei) continue;
+                if (!Detail::abstract_values_equal(analysis_->rt->shapes, ei->value, val)) {
+                    lossy_join_exprs_.insert(e);
+                }
+            }
+        }
+    }
 
     InlineResult run(const ExprPtr& root) {
         InlineResult res;
@@ -283,7 +304,7 @@ private:
         }
         const size_t body_sz = body_node_count(body);
         if (body_sz > max_nodes) { ++stats_.skipped_by_size; return nullptr; }
-        if (stats_.added_expr_nodes + body_sz > opts_.max_added_nodes) { ++stats_.skipped_by_budget; return nullptr; }
+        if (stats_.added_expr_nodes >= opts_.max_added_nodes || body_sz > opts_.max_added_nodes - stats_.added_expr_nodes) { ++stats_.skipped_by_budget; return nullptr; }
 
         ++site_counter;
         stats_.added_expr_nodes += body_sz;
@@ -294,15 +315,45 @@ private:
         return cloned;
     }
 
+    bool needs_unshare(const Expr* expr) {
+        if (!analysis_ || !expr || std::holds_alternative<ValueExpr>(expr->node)) return false;
+        if (auto it = unshare_cache_.find(expr); it != unshare_cache_.end()) return it->second;
+        bool unshare = lossy_join_exprs_.contains(expr);
+        if (!unshare) {
+            // Insert false transiently to guard against cycles.
+            unshare_cache_.emplace(expr, false);
+            if (const auto* b = std::get_if<BuiltinExpr>(&expr->node)) {
+                for (const auto& a : b->args) {
+                    if (needs_unshare(a.get())) { unshare = true; break; }
+                }
+            } else if (const auto* s = std::get_if<SequenceExpr>(&expr->node)) {
+                for (const auto& item : s->items) {
+                    if (needs_unshare(item.get())) { unshare = true; break; }
+                }
+            }
+            unshare_cache_[expr] = unshare;
+            return unshare;
+        }
+        unshare_cache_.emplace(expr, true);
+        return true;
+    }
+
     ExprPtr rewrite_cow(const ExprPtr& expr) {
         if (!expr) return nullptr;
-        if (auto it = cow_cache_.find(expr.get()); it != cow_cache_.end()) return it->second;
+        const bool unshare = analysis_ && needs_unshare(expr.get());
+        if (!unshare) {
+            if (auto it = cow_cache_.find(expr.get()); it != cow_cache_.end()) return it->second;
+        }
 
-        if (const auto* b = std::get_if<BuiltinExpr>(&expr->node); b && b->args.empty()) {
-            if (!seen_zero_arg_.insert(expr.get()).second) {
-                return Ast::make_expr<BuiltinExpr>(b->kind, std::vector<ExprPtr>{});
+        const bool clone_this = analysis_ && lossy_join_exprs_.contains(expr.get()) &&
+                                !seen_unshared_.insert(expr.get()).second;
+        if (!analysis_) {
+            if (const auto* b = std::get_if<BuiltinExpr>(&expr->node); b && b->args.empty()) {
+                if (!seen_zero_arg_.insert(expr.get()).second) {
+                    return Ast::make_expr<BuiltinExpr>(b->kind, std::vector<ExprPtr>{});
+                }
+                return expr;
             }
-            return expr;
         }
 
         ExprPtr result = expr;
@@ -357,9 +408,17 @@ private:
             }
             if (auto new_args = map_exprs_cow(b->args)) {
                 result = Ast::make_expr<BuiltinExpr>(b->kind, std::move(*new_args));
+            } else if (clone_this) {
+                ++stats_.unshared_nodes;
+                result = Ast::make_expr<BuiltinExpr>(b->kind, b->args);
             }
         } else if (const auto* s = std::get_if<SequenceExpr>(&expr->node)) {
-            if (auto new_items = map_exprs_cow(s->items)) result = Ast::make_expr<SequenceExpr>(std::move(*new_items));
+            if (auto new_items = map_exprs_cow(s->items)) {
+                result = Ast::make_expr<SequenceExpr>(std::move(*new_items));
+            } else if (clone_this) {
+                ++stats_.unshared_nodes;
+                result = Ast::make_expr<SequenceExpr>(s->items);
+            }
         } else if (const auto* v = std::get_if<ValueExpr>(&expr->node)) {
             if (std::holds_alternative<AstProtoVal>(v->value.data) || std::holds_alternative<StructVal>(v->value.data)) {
                 AstValue copy = v->value;
@@ -367,7 +426,9 @@ private:
             }
         }
 
-        cow_cache_.emplace(expr.get(), result);
+        if (!unshare) {
+            cow_cache_.emplace(expr.get(), result);
+        }
         return result;
     }
 
@@ -407,10 +468,14 @@ private:
     }
 
     InlineOptions opts_;
+    const ConstPropAnalysis* analysis_ = nullptr;
     InlineStats stats_;
     std::unordered_map<const Expr*, size_t> body_size_cache_;
     std::unordered_map<const Expr*, size_t> block_proto_refs_;
     std::unordered_map<const Expr*, ExprPtr> cow_cache_;
+    std::unordered_map<const Expr*, bool> unshare_cache_;
+    std::unordered_set<const Expr*> lossy_join_exprs_;
+    std::unordered_set<const Expr*> seen_unshared_;
     std::unordered_set<const Expr*> seen_zero_arg_;
     std::vector<const Expr*> active_stack_;
     std::unordered_set<uint64_t> scc_origins_;
@@ -418,8 +483,12 @@ private:
 
 } // namespace
 
-InlineResult inline_small_protos(const Ast::ExprPtr& root, const InlineOptions& opts) {
-    SmallProtoInliner inliner(opts);
+InlineResult inline_small_protos(
+    const Ast::ExprPtr& root, const InlineOptions& opts, const ConstPropAnalysis* analysis) {
+    if (analysis && analysis->analyzed_root != root.get()) {
+        throw std::runtime_error("AstInline: ConstPropAnalysis does not match AST root");
+    }
+    SmallProtoInliner inliner(opts, analysis);
     return inliner.run(root);
 }
 

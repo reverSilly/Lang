@@ -20,27 +20,6 @@ using namespace Detail;
 
 namespace {
 
-void collect_protos_val(const Ast::AstValue& av, std::vector<const Ast::Expr*>& out,
-                        std::unordered_set<const Ast::Expr*>& seen) {
-    if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av.data)) {
-        if (ap->ast && seen.insert(ap->ast.get()).second) out.push_back(ap->ast.get());
-    } else if (const auto* sv = std::get_if<Ast::StructVal>(&av.data)) {
-        for (const auto& f : sv->fields) collect_protos_val(f.value, out, seen);
-    }
-}
-
-void collect_protos(const Ast::Expr* e, std::vector<const Ast::Expr*>& out,
-                    std::unordered_set<const Ast::Expr*>& seen_e,
-                    std::unordered_set<const Ast::Expr*>& seen_p) {
-    if (!e || !seen_e.insert(e).second) return;
-    if (const auto* ve = std::get_if<Ast::ValueExpr>(&e->node)) collect_protos_val(ve->value, out, seen_p);
-    else if (const auto* seq = std::get_if<Ast::SequenceExpr>(&e->node)) {
-        for (const auto& i : seq->items) collect_protos(i.get(), out, seen_e, seen_p);
-    } else if (const auto* b = std::get_if<Ast::BuiltinExpr>(&e->node)) {
-        for (const auto& a : b->args) collect_protos(a.get(), out, seen_e, seen_p);
-    }
-}
-
 bool value_references_frame(const AbstractValue& v, uint32_t fid) noexcept {
     if (const auto* sf = std::get_if<SymbolicFrame>(&v.data)) return sf->frame_id == fid;
     if (const auto* ss = std::get_if<SymbolicSlot>(&v.data)) return ss->frame_id == fid;
@@ -90,22 +69,13 @@ void Analyzer::run(const Ast::ExprPtr& root) {
                 escape.mark_frame_escaped(fs.frame(0).frame_id);
             }
         }
-        std::vector<const Ast::Expr*> protos;
-        std::unordered_set<const Ast::Expr*> seen_e, seen_p;
-        collect_protos(root.get(), protos, seen_e, seen_p);
-        for (size_t i = 0; i < protos.size(); ++i) {
-            collect_protos(protos[i], protos, seen_e, seen_p);
-        }
-        std::unordered_set<const Ast::Expr*> escaped_seen_e;
-        collect_escaped_protos(root.get(), false, escaped_seen_e);
-        for (const Ast::Expr* body : protos) collect_escaped_protos(body, false, escaped_seen_e);
-
-        // Only re-analyze escaped protos if reachable execution from root hit an unknown call;
-        // dead/unvisited protos are skipped in analyze_only mode to avoid tainting reachable summaries.
+        // Only re-analyze dataflow-escaped protos if reachable execution from root hit an unknown call;
+        // iterate as a worklist because analyzing an escaped proto may escape additional protos.
         if (has_unknown_call_) {
             in_escaped_pass_ = true;
-            for (const Ast::Expr* body : protos) {
-                if (!escaped_protos_.contains(body)) continue;
+            for (size_t wi = 0; wi < escape.escaped_proto_queue.size(); ++wi) {
+                const Ast::Expr* body = escape.escaped_proto_queue[wi];
+                if (!body) continue;
                 FrameStack fs;
                 FrameEnv env;
                 env.frame_id = next_block_frame_id_++;

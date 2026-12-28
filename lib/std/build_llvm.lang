@@ -23,25 +23,40 @@ opt_an    := #allocate_val($.ast, $.opt_T) ;
 opt_round := #allocate_val(0, $.opt_T) ;
 opt_more  := #allocate_val(true, $.opt_T) ;
 (
-    r_inl := #block($.ev, $.F, f, $.c_opt.inline_small_protos, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F) ;
-    r_an  := #block($.ev, $.F, f, $.c_opt.analyze,             $.F, arena, $.arena, $.F, ast, $.r_inl.ast, $.F) ;
-    r_rw  := #block($.ev, $.F, f, $.c_opt.rewrite,             $.F, arena, $.arena, $.F, ast, $.r_inl.ast, $.F, analysis, $.r_an.analysis, $.F) ;
-    .opt_ast = $.r_rw.ast ;
+    r_an := #block($.ev, $.F, f, $.c_opt.analyze, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F) ;
+    r_rw := #block($.ev, $.F, f, $.c_opt.rewrite, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F, analysis, $.r_an.analysis, $.F) ;
     .opt_round = $.opt_round + 1 ;
-    .opt_more = #branch($.r_rw.changed, ^( $.opt_round < 6 ), ^( #branch($.r_inl.changed, ^( $.opt_round < 6 ), ^( false )) )) ;
-    #branch($.opt_more.__raw, ^(
-        #block($.ev, $.F, f, $.c_opt.release_analysis, $.F, analysis, $.r_an.analysis, $.F)
-    ), ^(
-        #branch($.r_rw.changed, ^(
+    #branch($.r_rw.changed, ^(
+        .opt_ast = $.r_rw.ast ;
+        .opt_more = $.opt_round < 6 ;
+        #branch($.opt_more.__raw, ^(
+            #block($.ev, $.F, f, $.c_opt.release_analysis, $.F, analysis, $.r_an.analysis, $.F)
+        ), ^(
             #block($.ev, $.F, f, $.c_opt.release_analysis, $.F, analysis, $.r_an.analysis, $.F) ;
             r_fin := #block($.ev, $.F, f, $.c_opt.analyze, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F) ;
             .opt_an = $.r_fin.analysis ;
             #drop(.r_fin)
-        ), ^(
-            .opt_an = $.r_an.analysis
         ))
+    ), ^(
+        r_inl := #block($.ev, $.F, f, $.c_opt.inline_small_protos, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F, analysis, $.r_an.analysis, $.F) ;
+        #branch($.r_inl.changed, ^(
+            .opt_ast = $.r_inl.ast ;
+            .opt_more = $.opt_round < 6 ;
+            #branch($.opt_more.__raw, ^(
+                #block($.ev, $.F, f, $.c_opt.release_analysis, $.F, analysis, $.r_an.analysis, $.F)
+            ), ^(
+                #block($.ev, $.F, f, $.c_opt.release_analysis, $.F, analysis, $.r_an.analysis, $.F) ;
+                r_fin := #block($.ev, $.F, f, $.c_opt.analyze, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F) ;
+                .opt_an = $.r_fin.analysis ;
+                #drop(.r_fin)
+            ))
+        ), ^(
+            .opt_an = $.r_an.analysis ;
+            .opt_more = false
+        )) ;
+        #drop(.r_inl)
     )) ;
-    #drop(.r_inl) ; #drop(.r_an) ; #drop(.r_rw)
+    #drop(.r_an) ; #drop(.r_rw)
 ) while $.opt_more ;
 #drop(.ast) ;
 ast := $.opt_ast ;
