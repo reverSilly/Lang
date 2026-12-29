@@ -2,9 +2,11 @@
 
 #include "../runtime/AstValueBridge.h"
 #include "../runtime/PureOps.h"
+#include "../runtime/Profiler.h"
 #include "../utility/Overloaded.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -169,6 +171,7 @@ Analyzer::ResolvedSlot Analyzer::resolve_slot_mut(const Ast::Expr* e, const Symb
 
 EvalRes Analyzer::eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth) {
         if (!expr) return {AbstractValue::top(), false};
+        ++stats.visited_exprs;
         EvalRes res = std::visit(Utility::Overloaded{
             [&](const Ast::ValueExpr& ve) -> EvalRes {
                 if (auto it = value_expr_cache_.find(expr); it != value_expr_cache_.end()) return {it->second, true};
@@ -356,6 +359,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
                                     dynamic_branch_depth_ == outer_act->entry_dyn_depth &&
                                     depth < kMaxUnrollDepth;
             if (can_unroll) {
+                ++stats.recursive_unrolls;
                 for (auto& ap_e : active_protos_) ++ap_e.unroll_steps;
             }
             if (!can_unroll) {
@@ -575,6 +579,7 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
                                     dynamic_branch_depth_ == outer_act->entry_dyn_depth &&
                                     depth < kMaxUnrollDepth;
             if (can_unroll) {
+                ++stats.recursive_unrolls;
                 for (auto& ap_e : active_protos_) ++ap_e.unroll_steps;
             }
             if (!can_unroll) {
@@ -652,6 +657,7 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
         bool converged = false;
         const bool skip_fp_iters = in_escaped_pass_ || iter_in.cur().has_untracked_binds;
         if (!skip_fp_iters) for (int iter = 0; iter < kMaxFixpointIters; ++iter) {
+            ++stats.fixpoint_iterations;
             FrameStack next_in = iter_in;
             if (act.back_acc) {
                 join_loop_stacks(rt.shapes, opts, next_in, *act.back_acc, iter >= 1, &escape);
@@ -841,6 +847,8 @@ ConstPropAnalysis analyze_ast(const Ast::ExprPtr& root, const ConstPropOptions& 
     res.analyzed_root = root.get();
     if (!opts.enabled || !root) return res;
 
+    const bool profile = Profiler::enabled();
+    const double start = profile ? Profiler::elapsed_sec() : 0;
     constexpr size_t kMiniStack = 1024ULL * 1024ULL;
     res.rt = std::make_shared<RuntimeContext>(kMiniStack, kMiniStack);
     res.const_pool = std::make_shared<Utility::VirtualStack>(opts.const_pool_reserve_bytes);
@@ -921,6 +929,11 @@ ConstPropAnalysis analyze_ast(const Ast::ExprPtr& root, const ConstPropOptions& 
     plan->records = std::move(analyzer.records);
     plan->escape = std::move(analyzer.escape);
     res.rewrite_plan = std::move(plan);
+    if (profile) {
+        std::fprintf(stderr, "[profile] opt.analyze: %.3f ms visits=%zu recorded_exprs=%zu iterations=%zu unrolls=%zu\n",
+                     (Profiler::elapsed_sec() - start) * 1000, res.stats.visited_exprs, res.exprs.size(),
+                     res.stats.fixpoint_iterations, res.stats.recursive_unrolls);
+    }
     return res;
 }
 
@@ -934,8 +947,18 @@ RewriteResult rewrite_ast(const Ast::ExprPtr& root, const ConstPropAnalysis& ana
     }
     if (!analysis.rt || !analysis.rewrite_plan) return res;
 
+    const bool profile = Profiler::enabled();
+    const double start = profile ? Profiler::elapsed_sec() : 0;
     RewriteOutcome rw = Detail::rewrite_ast(
         *analysis.rt, analysis.rewrite_plan->records, analysis.rewrite_plan->escape, res.stats, root);
+    if (profile) {
+        const auto& s = res.stats;
+        std::fprintf(stderr, "[profile] opt.rewrite: %.3f ms changed=%d constants=%zu branches=%zu targets=%zu "
+                             "dead_slots=%zu dead_binds=%zu dead_writes=%zu\n",
+                     (Profiler::elapsed_sec() - start) * 1000, static_cast<int>(rw.changed), s.folded_constants,
+                     s.folded_branches, s.folded_proto_targets, s.eliminated_dead_slots, s.eliminated_dead_binds,
+                     s.eliminated_dead_writes);
+    }
     res.root = std::move(rw.root);
     res.changed = rw.changed;
     return res;

@@ -138,6 +138,19 @@ void test_zst_shape_preserved() {
 
 // 4. Constant #branch pruning, impure cond/arm guards, validation guard, and Diverged join
 void test_branch_pruning_and_guards() {
+    auto shared = P(B(BuiltinKind::Branch, {
+        make_deref_field("flag"), P(make_raw8(11)), P(make_raw8(22))}));
+    auto call = B(BuiltinKind::Evaluate, {shared});
+    for (bool first : {true, false}) {
+        check_equiv(S({
+            make_bind("flag", make_raw1(1), 1),
+            make_bind("first", call),
+            B(BuiltinKind::Write, {make_this_field("flag"), make_raw1(0)}),
+            make_bind("second", call),
+            make_deref_field(first ? "first" : "second"),
+        }), first ? 11 : 22);
+    }
+
     // 4a. Pure branch folds to ValueExpr(42)
     auto br_pure = B(BuiltinKind::Branch, {make_raw1(1), P(make_raw8(42)), P(make_raw8(99))});
     auto r_pure = check_equiv(br_pure, 42);

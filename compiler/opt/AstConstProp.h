@@ -193,6 +193,9 @@ struct Diagnostic {
 };
 
 struct ConstPropStats {
+    size_t visited_exprs = 0;
+    size_t fixpoint_iterations = 0;
+    size_t recursive_unrolls = 0;
     size_t folded_constants = 0;
     size_t folded_branches = 0;
     size_t folded_proto_targets = 0;

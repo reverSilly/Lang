@@ -1,8 +1,10 @@
 #include "AstInline.h"
 #include "AstConstProp.h"
 #include "AstConstPropInternal.h"
+#include "../runtime/Profiler.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <stdexcept>
 #include <optional>
 #include <unordered_map>
@@ -488,8 +490,18 @@ InlineResult inline_small_protos(
     if (analysis && analysis->analyzed_root != root.get()) {
         throw std::runtime_error("AstInline: ConstPropAnalysis does not match AST root");
     }
+    const bool profile = Runtime::Profiler::enabled();
+    const double start = profile ? Runtime::Profiler::elapsed_sec() : 0;
     SmallProtoInliner inliner(opts, analysis);
-    return inliner.run(root);
+    auto result = inliner.run(root);
+    if (profile) {
+        const auto& s = result.stats;
+        std::fprintf(stderr, "[profile] opt.inline: %.3f ms eval_sites=%zu block_clones=%zu added_nodes=%zu "
+                             "unshared=%zu skipped_size=%zu skipped_budget=%zu skipped_depth_or_cycle=%zu\n",
+                     (Runtime::Profiler::elapsed_sec() - start) * 1000, s.inlined_eval_sites, s.cloned_block_sites,
+                     s.added_expr_nodes, s.unshared_nodes, s.skipped_by_size, s.skipped_by_budget, s.skipped_by_depth_or_cycle);
+    }
+    return result;
 }
 
 } // namespace reverSilly::Lang::Opt
