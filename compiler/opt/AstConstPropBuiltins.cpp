@@ -1,4 +1,5 @@
 #include "AstConstPropAnalyzer.h"
+#include "../runtime/AstValueBridge.h"
 
 #include <cstring>
 #include <stdexcept>
@@ -41,7 +42,8 @@ bool try_drop_direct_this_field(RuntimeContext& rt, const Ast::ExprPtr& ptr_arg,
 
 } // namespace
 
-EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, FrameStack& fs, size_t depth) {
+EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, FrameStack& fs, size_t depth,
+                               const Ast::ExprPtr* source) {
         std::array<EvalRes, 4> args_inline;
         std::vector<EvalRes> args_heap;
         std::span<EvalRes> args;
@@ -53,7 +55,7 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
         }
         bool args_pure = true;
         for (size_t i = 0; i < b.args.size(); ++i) {
-            EvalRes r = eval_expr(b.args[i].get(), fs, depth);
+            EvalRes r = eval_expr(b.args[i].get(), fs, depth, source ? &b.args[i] : nullptr);
             args_pure = args_pure && r.pure;
             if (fs.cur().flow != FlowState::Normal) return {AbstractValue::bottom(), false};
             args[i] = std::move(r);
@@ -65,6 +67,58 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
             return trap(expr, Diagnostic::Kind::InvalidBuiltinArgShape, "builtin arity mismatch", fs, depth);
         }
 
+        EvalRes result = apply_builtin(expr, b, args, args_pure, fs, depth);
+        if (!source || fs.cur().flow != FlowState::Normal) return result;
+
+        using K = Ast::BuiltinKind;
+        const auto proto = sl_of(rt.shapes.prototype_shape);
+        const bool valid_branch = b.kind == K::Branch && args[0].val.shape_layout(rt.shapes) == sl_of(rt.shapes.raw1_shape)
+            && args[1].val.shape_layout(rt.shapes) == proto && args[2].val.shape_layout(rt.shapes) == proto;
+        if (result.pure && result.val.is_const() && (b.kind == K::Deref || valid_branch ||
+            (b.kind == K::Evaluate && args[0].val.shape_layout(rt.shapes) == proto))) {
+            const auto& v = std::get<Value>(result.val.data);
+            if (v.shape_addr == rt.shapes.raw1_shape || v.shape_addr == rt.shapes.raw2_shape ||
+                v.shape_addr == rt.shapes.raw4_shape || v.shape_addr == rt.shapes.raw8_shape) {
+                result.residual = Ast::make_expr<Ast::ValueExpr>(reify_ast_value(rt, v));
+                ++stats.folded_constants;
+                return result;
+            }
+        }
+        if (valid_branch) {
+            const auto cond = read_const<uint8_t>(args[0].val, rt.shapes.raw1_shape);
+            // A selected then-value must be captured before an effectful else argument.
+            auto literal_proto = [](const EvalRes& arg) {
+                const auto* p = std::get_if<Ast::BuiltinExpr>(&arg.residual->node);
+                return arg.pure && p && p->kind == K::Proto && p->args.size() == 1 &&
+                    std::holds_alternative<Ast::ValueExpr>(p->args.front()->node);
+            };
+            if (cond && (!*cond || literal_proto(args[2]))) {
+                std::vector<Ast::ExprPtr> items;
+                if (!std::holds_alternative<Ast::ValueExpr>(args[0].residual->node)) items.push_back(args[0].residual);
+                if (!*cond && !literal_proto(args[1])) items.push_back(args[1].residual);
+                auto call = Ast::make_expr<Ast::BuiltinExpr>(K::Evaluate,
+                    std::vector<Ast::ExprPtr>{args[*cond ? 1 : 2].residual});
+                if (items.empty()) result.residual = std::move(call);
+                else {
+                    items.push_back(std::move(call));
+                    result.residual = Ast::make_expr<Ast::SequenceExpr>(std::move(items));
+                }
+                ++stats.folded_branches;
+                return result;
+            }
+        }
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (args[i].residual == b.args[i]) continue;
+            auto updated = b.args;
+            for (; i < args.size(); ++i) updated[i] = std::move(args[i].residual);
+            result.residual = Ast::make_expr<Ast::BuiltinExpr>(b.kind, std::move(updated));
+            break;
+        }
+        return result;
+    }
+
+EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, std::span<const EvalRes> args,
+                                bool args_pure, FrameStack& fs, size_t depth) {
         const auto ptr_sl = sl_of(rt.shapes.pointer_shape);
         const auto raw1_sl = sl_of(rt.shapes.raw1_shape);
         const auto sym_sl = sl_of(rt.shapes.symbol_shape);

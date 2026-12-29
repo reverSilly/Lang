@@ -37,8 +37,8 @@ bool value_references_frame(const AbstractValue& v, uint32_t fid) noexcept {
 
 namespace Detail {
 
-void Analyzer::run(const Ast::ExprPtr& root) {
-        if (!root) return;
+Ast::ExprPtr Analyzer::run(const Ast::ExprPtr& root, bool emit) {
+        if (!root) return {};
         {
             FrameStack fs;
             FrameEnv root_env;
@@ -64,7 +64,8 @@ void Analyzer::run(const Ast::ExprPtr& root) {
             }
             if (opts.open_root || root_env.has_untracked_binds) escape.mark_frame_escaped(root_env.frame_id);
             fs.push_frame(std::move(root_env));
-            EvalRes root_res = eval_expr(root.get(), fs, 0);
+            EvalRes root_res = eval_expr(root.get(), fs, 0, emit ? &root : nullptr);
+            if (emit) return root_res.residual;
             escape.mark_value_escaped(root_res.val);
             if (!fs.frames.empty() &&
                 (opts.open_root || fs.frame(0).has_untracked_binds || fs.frame(0).flow == FlowState::Unreachable)) {
@@ -89,6 +90,7 @@ void Analyzer::run(const Ast::ExprPtr& root) {
             }
             in_escaped_pass_ = false;
         }
+        return {};
     }
 
 
@@ -169,7 +171,7 @@ Analyzer::ResolvedSlot Analyzer::resolve_slot_mut(const Ast::Expr* e, const Symb
     }
 
 
-EvalRes Analyzer::eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth) {
+EvalRes Analyzer::eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth, const Ast::ExprPtr* source) {
         if (!expr) return {AbstractValue::top(), false};
         ++stats.visited_exprs;
         EvalRes res = std::visit(Utility::Overloaded{
@@ -184,16 +186,26 @@ EvalRes Analyzer::eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth)
                 if (seq.items.empty()) return {AbstractValue::top(), false};
                 bool pure = true;
                 AbstractValue last = AbstractValue::top();
-                for (const auto& item : seq.items) {
-                    EvalRes r = eval_expr(item.get(), fs, depth);
+                std::optional<std::vector<Ast::ExprPtr>> items;
+                for (auto it = seq.items.begin(); it != seq.items.end(); ++it) {
+                    EvalRes r = eval_expr(it->get(), fs, depth, source ? &*it : nullptr);
                     pure = pure && r.pure;
                     if (fs.cur().flow != FlowState::Normal) return {AbstractValue::bottom(), false};
                     last = std::move(r.val);
+                    if (!source) continue;
+                    const bool discard = it + 1 != seq.items.end() && r.residual &&
+                        std::holds_alternative<Ast::ValueExpr>(r.residual->node);
+                    if (!items && (discard || r.residual != *it)) items.emplace(seq.items.begin(), it);
+                    if (items && !discard) items->push_back(std::move(r.residual));
                 }
+                if (items && items->size() > 1)
+                    return {std::move(last), pure, Ast::make_expr<Ast::SequenceExpr>(std::move(*items))};
+                if (items || (source && seq.items.size() == 1)) return {std::move(last), pure, items ? items->front() : seq.items.front()};
                 return {std::move(last), pure};
             },
-            [&](const Ast::BuiltinExpr& b) -> EvalRes { return eval_builtin(expr, b, fs, depth); },
+            [&](const Ast::BuiltinExpr& b) -> EvalRes { return eval_builtin(expr, b, fs, depth, source); },
         }, expr->node);
+        if (source && !res.residual) res.residual = *source;
         record_expr(fs.cur().frame_id, expr, res.val, res.pure);
         return res;
     }
@@ -841,6 +853,20 @@ EvalRes Analyzer::eval_intrinsic_abs(const Ast::Expr* site, const IntrinsicSpec&
 
 } // namespace Detail
 
+
+RewriteResult partial_eval(const Ast::ExprPtr& root, const ConstPropOptions& opts) {
+    RewriteResult result;
+    result.root = root;
+    if (!opts.enabled || !root) return result;
+    constexpr size_t kMiniStack = 1024ULL * 1024ULL;
+    RuntimeContext rt(kMiniStack, kMiniStack);
+    Utility::VirtualStack pool(opts.const_pool_reserve_bytes);
+    std::vector<Diagnostic> diagnostics;
+    Analyzer analyzer(rt, pool, opts, result.stats, diagnostics);
+    result.root = analyzer.run(root, true);
+    result.changed = result.root != root;
+    return result;
+}
 
 ConstPropAnalysis analyze_ast(const Ast::ExprPtr& root, const ConstPropOptions& opts) {
     ConstPropAnalysis res;

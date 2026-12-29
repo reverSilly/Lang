@@ -68,6 +68,8 @@ Opt::ConstPropResult check_equiv(const ExprPtr& root, uint64_t expected_u64, Opt
     assert(before.u64() == expected_u64);
     auto an = Opt::analyze_ast(root, opts);
     assert_analysis_valid(root, an);
+    auto pe = Opt::partial_eval(root, opts);
+    assert(eval_snap(pe.root) == before);
     auto res = Opt::const_propagation(root, opts);
     assert(eval_snap(res.root) == before);
     return res;
@@ -153,6 +155,11 @@ void test_branch_pruning_and_guards() {
 
     // 4a. Pure branch folds to ValueExpr(42)
     auto br_pure = B(BuiltinKind::Branch, {make_raw1(1), P(make_raw8(42)), P(make_raw8(99))});
+    auto local = Opt::partial_eval(S({make_raw1(0), br_pure}));
+    assert(local.changed && std::holds_alternative<ValueExpr>(local.root->node));
+    assert(eval_snap(local.root).u64() == 42);
+    auto exit = S({make_raw1(0), make_break(make_raw8(7)), br_pure});
+    assert(Opt::partial_eval(exit).root == exit);
     auto r_pure = check_equiv(br_pure, 42);
     assert(std::holds_alternative<ValueExpr>(r_pure.root->node));
 
@@ -185,6 +192,9 @@ void test_branch_pruning_and_guards() {
     auto bad_dead = B(BuiltinKind::Branch, {make_raw1(1), P(make_raw8(42)), make_raw8(99)});
     Opt::ConstPropOptions keep_trap;
     keep_trap.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
+    auto bad_pe = Opt::partial_eval(bad_dead, keep_trap);
+    assert(bad_pe.root == bad_dead);
+    expect_throws([&] { eval_snap(bad_pe.root); }, "PE dead arm trap");
     auto r_bad = Opt::const_propagation(bad_dead, keep_trap);
     assert(r_bad.stats.folded_branches == 0);
     expect_throws([&] { eval_snap(r_bad.root); }, "bad dead arm trap");

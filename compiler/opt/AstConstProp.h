@@ -289,6 +289,7 @@ struct ConstPropResult {
 };
 
 ConstPropAnalysis analyze_ast(const Ast::ExprPtr& root, const ConstPropOptions& opts = {});
+RewriteResult partial_eval(const Ast::ExprPtr& root, const ConstPropOptions& opts = {});
 RewriteResult rewrite_ast(const Ast::ExprPtr& root, const ConstPropAnalysis& analysis);
 ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptions& opts = {});
 
