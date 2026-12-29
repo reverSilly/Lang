@@ -889,7 +889,8 @@ std::optional<LoweredVal> HybridLowerer::lower_memory_builtin(const Ast::Builtin
         if (!ptr_val) return std::nullopt;
         if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val); sp && !sp->is_frame) {
             if (const Opt::AbstractValue* av = cp_expr_summary(expr); av && cp_ && cp_->rt) {
-                if (const auto* sf = std::get_if<Opt::SymbolicFrame>(&av->data)) {
+                if (const auto* sf = std::get_if<Opt::SymbolicFrame>(&av->data);
+                    sf && sf->shape && sf->shape->is_complete()) {
                     if (auto fit = cp_fid_to_eid_.find(sf->frame_id);
                         fit != cp_fid_to_eid_.end() && fit->second > 0 && analysis_.static_frames.contains(fit->second)) {
                         llvm::Value* slot_ptr = emit_static_place_ptr(*sp);
