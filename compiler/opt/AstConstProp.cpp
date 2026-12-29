@@ -190,7 +190,23 @@ EvalRes Analyzer::eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth,
                 AbstractValue last = AbstractValue::top();
                 std::optional<std::vector<Ast::ExprPtr>> items;
                 for (auto it = seq.items.begin(); it != seq.items.end(); ++it) {
+                    const bool non_tail = loop && it + 1 != seq.items.end();
+                    if (non_tail) ++loop->non_tail_depth;
                     EvalRes r = eval_expr(it->get(), fs, depth, source ? &*it : nullptr);
+                    if (non_tail) --loop->non_tail_depth;
+                    if (source && seq.items.end() - it >= 3 && fs.cur().flow == FlowState::Normal &&
+                        read_const<uint8_t>(r.val, rt.shapes.raw1_shape) == 1 &&
+                        eval_bound_loop(*it, it[1], it[2], fs, depth, r.residual)) {
+                        if (fs.cur().flow != FlowState::Normal) return {AbstractValue::bottom(), false};
+                        if (!items && r.residual != *it) items.emplace(seq.items.begin(), it);
+                        if (items) {
+                            items->push_back(std::move(r.residual));
+                            items->push_back(it[1]);
+                        }
+                        pure = false;
+                        ++it;
+                        continue;
+                    }
                     pure = pure && r.pure;
                     if (fs.cur().flow != FlowState::Normal) {
                         if (!source || fs.cur().flow != FlowState::Broke || it + 1 != seq.items.end())
@@ -216,7 +232,7 @@ EvalRes Analyzer::eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth,
     }
 
 
-EvalRes Analyzer::eval_branch(const Ast::Expr* expr, std::span<const EvalRes> args,
+EvalRes Analyzer::eval_branch(const Ast::Expr* expr, std::span<EvalRes> args,
                         bool args_pure, FrameStack& fs, size_t depth) {
         const auto raw1_sl = sl_of(rt.shapes.raw1_shape);
         const auto proto_sl = sl_of(rt.shapes.prototype_shape);
@@ -229,20 +245,20 @@ EvalRes Analyzer::eval_branch(const Ast::Expr* expr, std::span<const EvalRes> ar
         const bool c_ok = c_sl == raw1_sl, t_ok = t_sl == proto_sl, e_ok = e_sl == proto_sl;
         if (!c_ok || !t_ok || !e_ok) fs.mark_external_effect();
         if (auto cond = read_const<uint8_t>(args[0].val, rt.shapes.raw1_shape)) {
-            EvalRes arm = eval_proto(expr, *cond != 0 ? args[1].val : args[2].val, fs, depth);
+            EvalRes arm = eval_arm(expr, args[*cond != 0 ? 1 : 2], fs, depth);
             return {std::move(arm.val), args_pure && c_ok && t_ok && e_ok && arm.pure};
         }
         ++dynamic_branch_depth_;
         FrameStack t_fs = fs, e_fs = fs;
-        EvalRes t_res = eval_proto(expr, args[1].val, t_fs, depth + 1);
-        EvalRes e_res = eval_proto(expr, args[2].val, e_fs, depth + 1);
+        EvalRes t_res = eval_arm(expr, args[1], t_fs, depth + 1);
+        EvalRes e_res = eval_arm(expr, args[2], e_fs, depth + 1);
         --dynamic_branch_depth_;
         AbstractValue merged = merge_branch_stacks(rt.shapes, opts, fs, t_fs, e_fs, t_res.val, e_res.val, &escape);
         return {std::move(merged), args_pure && c_ok && t_ok && e_ok && t_res.pure && e_res.pure && fs.cur().flow == FlowState::Normal};
     }
 
 
-EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRes> args, FrameStack& fs, size_t depth) {
+EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> args, FrameStack& fs, size_t depth) {
         const auto ptr_sl = sl_of(rt.shapes.pointer_shape);
         const auto proto_sl = sl_of(rt.shapes.prototype_shape);
         const auto raw1_sl = sl_of(rt.shapes.raw1_shape);
@@ -273,6 +289,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
             for (size_t si = 0; si < num_seeds; ++si) ss[si].record_unknown(escape);
         };
         if (!body) {
+            invalidate_loops();
             has_unknown_call_ = true;
             mark_all_seeds_unknown();
             for (size_t i = 2; i < args.size(); i += 3) escape.mark_value_escaped(args[i + 1].val);
@@ -363,7 +380,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
         auto [outer_act, rec_count] = find_outermost_active(body);
         const bool is_outermost = (outer_act == nullptr);
         if (!is_outermost) {
-            ++recursive_entries;
+            outer_act->reentered = true;
             const bool can_unroll = !outer_act->in_fixpoint && rec_count < kMaxConstUnroll &&
                                     outer_act->unroll_steps < kMaxUnrollSteps &&
                                     dynamic_branch_depth_ == outer_act->entry_dyn_depth &&
@@ -400,8 +417,10 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
         active_protos_.push_back(ActiveProto{body, true, false, false, false, dynamic_branch_depth_, 0,
                                              fs.cur().frame_id, fs.frames.size(), std::nullopt, std::nullopt});
         const auto* target = is_outermost ? direct_target(args[0]) : nullptr;
-        const size_t rec_before = recursive_entries;
-        auto candidate = eval_expr(body, fs, is_outermost ? depth : depth + 1, target ? &target->ast : nullptr).residual;
+        const size_t versions_before = stats.recursive_versions;
+        Ast::ExprPtr candidate;
+        if (!target || !eval_seed_loop(target->ast, args, fs, depth))
+            candidate = eval_expr(body, fs, is_outermost ? depth : depth + 1, target ? &target->ast : nullptr).residual;
         ActiveProto blk_act = std::move(active_protos_.back());
         active_protos_.pop_back();
         FrameEnv done = fs.pop_frame();
@@ -463,9 +482,9 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
         const bool block_ext = done.has_external_effect || !is_mut.has_value() || done.flow == FlowState::Unreachable;
         if (block_ext) fs.mark_external_effect();
         Ast::ExprPtr residual;
-        if (target && rec_before == recursive_entries && !blk_act.hit_rec && !blk_act.hit_cross_frame_rec) {
+        if (target && !blk_act.reentered) {
             if (!block_ext) residual = fold_block(args, bval, fs.cur());
-            if (!residual) residual = specialize(*target, candidate, args);
+            if (!residual) residual = specialize(*target, candidate, args, versions_before != stats.recursive_versions);
         }
         if (const ShapeLayout* res_sl = bval.shape_layout(rt.shapes); res_sl && is_mut) {
             uint32_t aid = 0;
@@ -546,10 +565,10 @@ void Analyzer::clobber_current_frame(FrameEnv& f) {
 
 
 EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, size_t depth,
-                                      const Ast::AstProtoVal* target) {
+                                      const Ast::AstProtoVal* target, LoopBinding* binding, bool branch_arm) {
         auto [outer_act, rec_count] = find_outermost_active(body);
         if (outer_act) {
-            ++recursive_entries;
+            outer_act->reentered = true;
             const bool same_frame = !outer_act->is_block &&
                                     fs.cur().frame_id == outer_act->entry_frame_id &&
                                     fs.frames.size() == outer_act->entry_stack_depth;
@@ -607,8 +626,9 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
         FrameStack cur_fs = iter_in;
         active_protos_.push_back(ActiveProto{body, false, false, false, false, dynamic_branch_depth_, 0,
                                              cur_fs.cur().frame_id, cur_fs.frames.size(), std::nullopt, std::nullopt});
-        const size_t rec_before = recursive_entries;
-        EvalRes r = eval_expr(body, cur_fs, depth, target ? &target->ast : nullptr);
+        const size_t versions_before = stats.recursive_versions;
+        active_protos_.back().in_fixpoint = binding != nullptr;
+        EvalRes r = eval_expr(body, cur_fs, depth, target && !binding ? &target->ast : nullptr);
         ActiveProto act = std::move(active_protos_.back());
         active_protos_.pop_back();
         if (!act.hit_rec) {
@@ -631,9 +651,12 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
             }
             fs = std::move(cur_fs);
             r.pure = r.pure && fs.cur().flow == FlowState::Normal;
-            if (target && rec_before == recursive_entries && fs.cur().flow == FlowState::Normal && !(r.pure && r.val.is_const()))
-                r.residual = specialize(*target, r.residual);
-            else r.residual.reset();
+            if (!target || act.reentered || binding) r.residual.reset();
+            else if (!branch_arm) {
+                if (fs.cur().flow == FlowState::Normal && !(r.pure && r.val.is_const()))
+                    r.residual = specialize(*target, r.residual, {}, versions_before != stats.recursive_versions);
+                else r.residual.reset();
+            }
             return r;
         }
 
@@ -676,6 +699,15 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
             r = eval_expr(body, cur_fs, depth);
             active_protos_.pop_back();
         }
+        Ast::ExprPtr residual;
+        if (binding && binding->safe && converged && act.back_acc && !act.hit_cross_frame_rec &&
+            cur_fs.cur().flow == FlowState::Normal && cur_fs.cur().break_acc.is_bottom() &&
+            !iter_in.cur().has_untracked_binds && !ret_in.is_bottom()) {
+            auto covered = iter_in;
+            join_loop_stacks(rt.shapes, opts, covered, fs, false, &escape);
+            if (frame_stacks_equal(rt.shapes, iter_in, covered))
+                residual = recursive_version(*binding, iter_in, ret_in, depth);
+        }
         if (!same_complete_frame_shape(cur_fs.cur(), iter_in.cur())) {
             FrameEnv& ccf = cur_fs.cur_mut();
             ccf.has_untracked_layout = true;
@@ -686,12 +718,43 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
         }
         fs = std::move(cur_fs);
         fs.mark_external_effect();
-        return {std::move(r.val), false};
+        return {std::move(r.val), false, std::move(residual)};
     }
+
+Ast::ExprPtr Analyzer::recursive_version(LoopBinding& binding, const FrameStack& entry,
+                                         const AbstractValue& ret, size_t depth) {
+    const auto* body = binding.target->ast.get();
+    auto& versions = loop_versions[body];
+    for (const auto& v : versions) {
+        if (v.sym == binding.sym && frame_stacks_equal(rt.shapes, entry, v.entry) &&
+            abstract_values_equal(rt.shapes, ret, v.result)) return v.body;
+    }
+    FrameStack probe = entry;
+    active_protos_.push_back(ActiveProto{body, false, false, false, true, dynamic_branch_depth_, 0,
+                                         probe.cur().frame_id, probe.frames.size(), std::nullopt, std::nullopt, ret});
+    binding.emitting = true;
+    auto candidate = eval_expr(body, probe, depth, &binding.target->ast);
+    binding.emitting = false;
+    auto emitted = std::move(active_protos_.back());
+    active_protos_.pop_back();
+    if (!binding.safe || !emitted.back_acc || emitted.hit_cross_frame_rec || candidate.residual.get() == body ||
+        probe.cur().flow != FlowState::Normal || !probe.cur().break_acc.is_bottom()) return {};
+
+    // The emitted backedges must be covered without widening; probe effects never reach the caller.
+    auto covered = entry;
+    join_loop_stacks(rt.shapes, opts, covered, *emitted.back_acc, false, &escape);
+    auto joined = join_values(rt.shapes, opts, ret, candidate.val, 0, &escape);
+    if (!frame_stacks_equal(rt.shapes, entry, covered) || !abstract_values_equal(rt.shapes, ret, joined)) return {};
+    auto version = clone_version(*binding.target, candidate.residual, 3);
+    if (version) versions.push_back({binding.sym, entry, ret, version});
+    return version;
+}
 
 
 EvalRes Analyzer::eval_proto(const Ast::Expr* site, const AbstractValue& pval, FrameStack& fs, size_t depth) {
         if (const auto* sp = std::get_if<SymbolicProto>(&pval.data); sp && sp->desc) {
+            if (!std::holds_alternative<IntrinsicDesc>(sp->desc->payload) &&
+                !std::holds_alternative<AstProtoDesc>(sp->desc->payload)) invalidate_loops();
             return std::visit(Utility::Overloaded{
                 [&](const IntrinsicDesc& id) -> EvalRes { return eval_intrinsic_abs(site, id.spec, fs, depth); },
                 [&](const AstProtoDesc& ap) -> EvalRes {
@@ -718,6 +781,7 @@ EvalRes Analyzer::eval_proto(const Ast::Expr* site, const AbstractValue& pval, F
                 },
             }, sp->desc->payload);
         }
+        invalidate_loops();
         has_unknown_call_ = true;
         fs.clobber_all_frames(&escape);
         return {AbstractValue::top(), false};

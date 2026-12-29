@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <stdexcept>
+#include <string_view>
 
 namespace reverSilly::Lang::Opt {
 namespace {
@@ -27,9 +28,139 @@ ExprPtr clone_spine(const ExprPtr& e) {
     if (b) return make_expr<BuiltinExpr>(b->kind, std::move(children));
     return make_expr<SequenceExpr>(std::move(children));
 }
+
+const BuiltinExpr* builtin(const ExprPtr& e, BuiltinKind k) {
+    const auto* b = std::get_if<BuiltinExpr>(&e->node);
+    return b && b->kind == k && b->args.size() == static_cast<size_t>(Detail::expected_arity(k)) ? b : nullptr;
+}
+
+const SymbolVal* symbol(const ExprPtr& e) {
+    const auto* v = std::get_if<ValueExpr>(&e->node);
+    return v ? std::get_if<SymbolVal>(&v->value.data) : nullptr;
+}
+
+const SymbolVal* local_field(const ExprPtr& e) {
+    const auto* f = builtin(e, BuiltinKind::Field);
+    return f && builtin(f->args[0], BuiltinKind::This) ? symbol(f->args[1]) : nullptr;
+}
+
+const SymbolVal* local_call(const BuiltinExpr& call) {
+    if (call.kind != BuiltinKind::Evaluate || call.args.size() != 1) return nullptr;
+    const auto* p = builtin(call.args[0], BuiltinKind::Proto);
+    const auto* d = p ? builtin(p->args[0], BuiltinKind::Deref) : nullptr;
+    return d ? local_field(d->args[0]) : nullptr;
+}
+
+const ExprPtr& tail_expr(const ExprPtr& e) {
+    const auto* seq = std::get_if<SequenceExpr>(&e->node);
+    return seq && !seq->items.empty() ? tail_expr(seq->items.back()) : e;
+}
+
+bool has_local_backedge(const ExprPtr& body, std::string_view name) {
+    const auto* branch = builtin(tail_expr(body), BuiltinKind::Branch);
+    if (!branch) return false;
+    for (size_t i = 1; i <= 2; ++i) {
+        const auto* p = builtin(branch->args[i], BuiltinKind::Proto);
+        const auto* v = p ? std::get_if<ValueExpr>(&p->args[0]->node) : nullptr;
+        const auto* arm = v ? std::get_if<AstProtoVal>(&v->value.data) : nullptr;
+        if (!arm || !arm->ast) continue;
+        const auto* ev = builtin(tail_expr(arm->ast), BuiltinKind::Evaluate);
+        const auto* sym = ev ? local_call(*ev) : nullptr;
+        if (sym && sym->name == name) return true;
+    }
+    return false;
+}
 }
 
 namespace Detail {
+bool Analyzer::is_backedge(const BuiltinExpr& call, const FrameEnv& frame) const {
+    if (frame.frame_id != loop->frame_id) return false;
+    const auto* name = local_call(call);
+    if (!name || name->name != rt.symbols.name(loop->sym)) return false;
+    const auto* fe = frame.dyn.field(loop->sym);
+    if (!fe || fe->slot_state() != Runtime::SlotState::Live) return false;
+    const auto& slot = frame.slot_for(*fe);
+    auto addr = read_const<uint64_t>(slot.value, rt.shapes.proto_desc_shape);
+    return slot.alloc_id == loop->alloc_id && addr && *addr == loop->desc;
+}
+
+bool Analyzer::eval_bound_loop(const ExprPtr& bind, const ExprPtr& call, const ExprPtr& drop,
+                               FrameStack& fs, size_t depth, ExprPtr& residual_bind) {
+    using K = BuiltinKind;
+    const auto* b = builtin(bind, K::Bind);
+    const auto* ev = builtin(call, K::Evaluate);
+    const auto* end = builtin(drop, K::Drop);
+    if (!b || !ev || !end) return false;
+    const auto* name = symbol(b->args[0]);
+    const auto* entry = local_call(*ev);
+    const auto* exit = local_field(end->args[0]);
+    if (!name || !entry || !exit || entry->name != name->name || exit->name != name->name) return false;
+    const auto* alloc = builtin(b->args[1], K::AllocateVal);
+    if (!alloc) return false;
+    auto result = eval_local_call(rt.symbols.intern(name->name), alloc->args[0], fs, depth);
+    if (!result) return false;
+    if (result->residual) {
+        auto init = make_expr<BuiltinExpr>(K::AllocateVal, std::vector<ExprPtr>{result->residual, alloc->args[1]});
+        residual_bind = make_expr<BuiltinExpr>(K::Bind, std::vector<ExprPtr>{b->args[0], std::move(init)});
+    }
+    return true;
+}
+
+bool Analyzer::eval_seed_loop(const ExprPtr& body, std::span<EvalRes> args, FrameStack& fs, size_t depth) {
+    const auto* brk = builtin(body, BuiltinKind::Break);
+    const auto* call = brk ? builtin(brk->args[0], BuiltinKind::Evaluate) : nullptr;
+    const auto* name = call ? local_call(*call) : nullptr;
+    if (!name || fs.cur().has_untracked_binds) return false;
+    const auto sym = rt.symbols.intern(name->name);
+    for (size_t i = 2; i < args.size(); i += 3) {
+        if (read_const<Runtime::SymbolId>(args[i].val, rt.shapes.symbol_shape) != sym) continue;
+        auto result = eval_local_call(sym, args[i + 1].residual, fs, depth);
+        if (!result) return false;
+        if (result->residual) args[i + 1].residual = std::move(result->residual);
+        if (fs.cur().flow == FlowState::Normal)
+            apply_builtin(body.get(), *brk, std::span<EvalRes>(&*result, 1), result->pure, fs, depth);
+        return true;
+    }
+    return false;
+}
+
+std::optional<EvalRes> Analyzer::eval_local_call(Runtime::SymbolId sym, const ExprPtr& code, FrameStack& fs, size_t depth) {
+    const auto* v = std::get_if<ValueExpr>(&code->node);
+    const auto* ap = v ? std::get_if<AstProtoVal>(&v->value.data) : nullptr;
+    if (!ap || !ap->ast || find_outermost_active(ap->ast.get()).first ||
+        !has_local_backedge(ap->ast, rt.symbols.name(sym))) return std::nullopt;
+    const auto* fe = fs.cur().dyn.field(sym);
+    if (!fe || fe->mutability() || fe->slot_state() != Runtime::SlotState::Live) return std::nullopt;
+    const auto& slot = fs.cur().slot_for(*fe);
+    auto addr = read_const<uint64_t>(slot.value, rt.shapes.proto_desc_shape);
+    const auto* desc = addr ? rt.proto_descs.get(*addr) : nullptr;
+    const auto* ast = desc ? std::get_if<Runtime::AstProtoDesc>(&desc->payload) : nullptr;
+    if (!ast || ast->ast != ap->ast) return std::nullopt;
+
+    LoopBinding scope{sym, fs.cur().frame_id, slot.alloc_id, *addr, ap, loop};
+    loop = &scope;
+    auto result = eval_ast_proto_body(ap->ast.get(), fs, depth, ap, &scope);
+    loop = scope.parent;
+    if (scope.safe && result.residual && fs.cur().flow == FlowState::Normal && fs.cur().break_acc.is_bottom()) {
+        result.residual = make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(result.residual), ap->origin_id}));
+        ++stats.recursive_versions;
+    } else result.residual.reset();
+    return result;
+}
+
+EvalRes Analyzer::eval_arm(const Expr* site, EvalRes& arg, FrameStack& fs, size_t depth) {
+    const auto* ap = loop && loop->emitting ? direct_target(arg) : nullptr;
+    if (!ap) return eval_proto(site, arg.val, fs, depth);
+    auto arm = eval_ast_proto_body(ap->ast.get(), fs, depth, ap, nullptr, true);
+    if (arm.residual && arm.residual != ap->ast) {
+        if (auto body = clone_version(*ap, arm.residual, 2)) {
+            auto code = make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(body), ap->origin_id}));
+            arg.residual = make_expr<BuiltinExpr>(BuiltinKind::Proto, std::vector<ExprPtr>{std::move(code)});
+        }
+    }
+    return arm;
+}
+
 ExprPtr Analyzer::reify_constant(const AbstractValue& value) const {
     const auto* v = std::get_if<Runtime::Value>(&value.data);
     if (!v) return {};
@@ -94,21 +225,25 @@ const AstProtoVal* Analyzer::direct_target(const EvalRes& target) const {
     return ap && ap->ast && ap->ast.get() == resolve_ast_proto_expr(target.val) ? ap : nullptr;
 }
 
-ExprPtr Analyzer::specialize(const AstProtoVal& target, const ExprPtr& candidate, std::span<const EvalRes> block_args) {
-    const bool block = !block_args.empty();
-    if (!candidate || (block && candidate == target.ast)) return {};
-    const size_t limit = candidate == target.ast ? 12 : 64;
-    size_t remaining = limit;
-    if (!fits_spine(candidate, remaining)) return {};
-    const size_t cost = limit - remaining + (block ? 3 : 0);
+ExprPtr Analyzer::clone_version(const AstProtoVal& target, const ExprPtr& candidate, size_t overhead) {
+    size_t remaining = pe->max_residual_nodes - stats.cloned_nodes;
     auto& count = copies[target.ast.get()];
-    if (count >= pe->max_specializations_per_proto || cost > pe->max_residual_nodes - stats.cloned_nodes) {
+    if (count >= pe->max_specializations_per_proto || !fits_spine(candidate, remaining) || remaining < overhead) {
         ++stats.budget_rejections;
         return {};
     }
     ++count;
-    stats.cloned_nodes += cost;
-    auto body = clone_spine(candidate);
+    stats.cloned_nodes = pe->max_residual_nodes - remaining + overhead;
+    return clone_spine(candidate);
+}
+
+ExprPtr Analyzer::specialize(const AstProtoVal& target, const ExprPtr& candidate, std::span<const EvalRes> block_args, bool contains_loop) {
+    const bool block = !block_args.empty();
+    if (!candidate || (block && candidate == target.ast)) return {};
+    size_t limit = candidate == target.ast ? 12 : 64;
+    if (!contains_loop && !fits_spine(candidate, limit)) return {};
+    auto body = clone_version(target, candidate, block ? 3 : 0);
+    if (!body) return {};
     if (!block) {
         ++stats.inlined_calls;
         return body;
@@ -144,10 +279,10 @@ RewriteResult partial_eval(const Ast::ExprPtr& root, const ConstPropOptions& opt
     if (profile) {
         const auto& s = result.stats;
         std::fprintf(stderr, "[profile] opt.pe: %.3f ms visits=%zu constants=%zu branches=%zu targets=%zu "
-                             "inlined=%zu blocks=%zu cloned=%zu rejected=%zu exhausted=%d\n",
+                             "inlined=%zu blocks=%zu recursive=%zu cloned=%zu rejected=%zu exhausted=%d\n",
                      (Runtime::Profiler::elapsed_sec() - start) * 1000, s.visited_exprs, s.folded_constants,
                      s.folded_branches, s.folded_proto_targets, s.inlined_calls, s.specialized_blocks,
-                     s.cloned_nodes, s.budget_rejections, static_cast<int>(s.eval_budget_exhausted));
+                     s.recursive_versions, s.cloned_nodes, s.budget_rejections, static_cast<int>(s.eval_budget_exhausted));
     }
     return result;
 }

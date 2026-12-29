@@ -82,14 +82,43 @@ public:
     struct EvalBudgetExhausted {};
     const PeOptions* pe = nullptr;
     std::unordered_map<const Ast::Expr*, size_t> copies;
-    size_t recursive_entries = 0;
+    struct LoopBinding {
+        Runtime::SymbolId sym;
+        uint32_t frame_id;
+        uint32_t alloc_id;
+        uint64_t desc;
+        const Ast::AstProtoVal* target;
+        LoopBinding* parent;
+        bool safe = true;
+        bool emitting = false;
+        size_t non_tail_depth = 0;
+    };
+    struct LoopVersion {
+        Runtime::SymbolId sym;
+        FrameStack entry;
+        AbstractValue result;
+        Ast::ExprPtr body;
+    };
+    std::unordered_map<const Ast::Expr*, std::vector<LoopVersion>> loop_versions;
+    LoopBinding* loop = nullptr;
+    void invalidate_loops() {
+        for (auto* scope = loop; scope; scope = scope->parent) scope->safe = false;
+    }
+    bool eval_bound_loop(const Ast::ExprPtr& bind, const Ast::ExprPtr& call, const Ast::ExprPtr& drop,
+                         FrameStack& fs, size_t depth, Ast::ExprPtr& residual_bind);
+    bool eval_seed_loop(const Ast::ExprPtr& body, std::span<EvalRes> args, FrameStack& fs, size_t depth);
+    std::optional<EvalRes> eval_local_call(Runtime::SymbolId sym, const Ast::ExprPtr& code, FrameStack& fs, size_t depth);
+    bool is_backedge(const Ast::BuiltinExpr& call, const FrameEnv& frame) const;
+    Ast::ExprPtr recursive_version(LoopBinding& binding, const FrameStack& entry, const AbstractValue& ret, size_t depth);
+    Ast::ExprPtr clone_version(const Ast::AstProtoVal& target, const Ast::ExprPtr& candidate, size_t overhead);
+    EvalRes eval_arm(const Ast::Expr* site, EvalRes& arg, FrameStack& fs, size_t depth);
     Ast::ExprPtr run(const Ast::ExprPtr& root);
     Ast::ExprPtr reify_constant(const AbstractValue& value) const;
     void normalize_target(EvalRes& target);
     Ast::ExprPtr fold_block(std::span<const EvalRes> args, const AbstractValue& value, const FrameEnv& parent);
     const Ast::AstProtoVal* direct_target(const EvalRes& target) const;
     Ast::ExprPtr specialize(const Ast::AstProtoVal& target, const Ast::ExprPtr& candidate,
-                            std::span<const EvalRes> block_args = {});
+                            std::span<const EvalRes> block_args, bool contains_loop);
 
     struct ResolvedSlot { FrameEnv* frame = nullptr; Runtime::FieldEntry* fe = nullptr; AbstractSlot* slot = nullptr; bool trapped = false; };
     struct ConstResolvedSlot { const FrameEnv* frame = nullptr; const Runtime::FieldEntry* fe = nullptr; const AbstractSlot* slot = nullptr; bool trapped = false; };
@@ -112,6 +141,7 @@ private:
         std::optional<FrameStack> back_acc;
         std::optional<FrameEnv> rec_call_frame;
         AbstractValue ret_val = AbstractValue::bottom();
+        bool reentered = false;
     };
 
     std::pair<ActiveProto*, size_t> find_outermost_active(const Ast::Expr* body) noexcept {
@@ -209,16 +239,17 @@ private:
     EvalRes eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth, const Ast::ExprPtr* source = nullptr);
     EvalRes eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, FrameStack& fs, size_t depth,
                          const Ast::ExprPtr* source);
-    EvalRes apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, std::span<const EvalRes> args,
+    EvalRes apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, std::span<EvalRes> args,
                           bool args_pure, FrameStack& fs, size_t depth);
-    EvalRes eval_branch(const Ast::Expr* expr, std::span<const EvalRes> args,
+    EvalRes eval_branch(const Ast::Expr* expr, std::span<EvalRes> args,
                         bool args_pure, FrameStack& fs, size_t depth);
-    EvalRes eval_block(const Ast::Expr* block_expr, std::span<const EvalRes> args, FrameStack& fs, size_t depth);
+    EvalRes eval_block(const Ast::Expr* block_expr, std::span<EvalRes> args, FrameStack& fs, size_t depth);
     const Ast::Expr* resolve_ast_proto_expr(const AbstractValue& pval) const noexcept;
     void widen_frame_slots_for_recursion(FrameEnv& dst, const FrameEnv* rec_frame);
     void clobber_current_frame(FrameEnv& f);
     EvalRes eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, size_t depth,
-                                const Ast::AstProtoVal* target = nullptr);
+                                const Ast::AstProtoVal* target = nullptr, LoopBinding* binding = nullptr,
+                                bool branch_arm = false);
     EvalRes eval_proto(const Ast::Expr* site, const AbstractValue& pval, FrameStack& fs, size_t depth);
     std::optional<Diagnostic::Kind> check_int_ub(const Runtime::IntBinOp& op, Runtime::Value av, Runtime::Value bv) const noexcept;
     EvalRes eval_intrinsic_abs(const Ast::Expr* site, const Runtime::IntrinsicSpec& spec, FrameStack& fs, size_t depth);

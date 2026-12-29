@@ -1471,6 +1471,59 @@ void test_block_fold_to_this_field() {
     }
 }
 
+void test_recursive_entry_specialization() {
+    using K = BuiltinKind;
+    auto call = B(K::Evaluate, {B(K::Proto, {make_deref_field("__code")})});
+    auto run = [&](bool expose, bool seeded = false) {
+        auto less = I(AstCmpOp{CmpKind::ULt, 8, "i", "limit"});
+        auto add = I(AstIntBinOp{IntBinKind::Add, 8, "i", "step"});
+        auto value = make_deref(make_block(make_break(make_raw8(42))));
+        auto body = B(K::Branch, {less, P(S({
+            B(K::Write, {make_this_field("out"), value}),
+            B(K::Write, {make_this_field("i"), add}),
+            call,
+        })), P(make_raw1(0))});
+        if (expose) body = S({B(K::Write, {make_this_field("saved"), make_deref_field("__code")}), body});
+        auto code = make_expr<ValueExpr>(AstValue(AstProtoVal{body}));
+        if (seeded) return make_deref(B(K::Block, {P(make_break(call)), make_raw1(0),
+            make_symbol_expr("__code"), code, make_raw1(0),
+            make_symbol_expr("i"), make_raw8(0), make_raw1(1),
+            make_symbol_expr("step"), make_raw8(1), make_raw1(0),
+            make_symbol_expr("limit"), make_raw8(3), make_raw1(0),
+            make_symbol_expr("out"), make_raw8(0), make_raw1(1)}));
+        return S({make_bind("i", make_raw8(0), 1), make_bind("limit", make_raw8(3)),
+                  make_bind("step", make_raw8(1)), make_bind("out", make_raw8(0), 1),
+                  make_bind("saved", make_expr<ValueExpr>(AstValue(AstProtoVal{make_raw8(0)})), 1),
+                  make_bind("__code", code), call, B(K::Drop, {make_this_field("__code")}),
+                  I(AstIntBinOp{IntBinKind::Add, 8, "i", "out"})});
+    };
+    auto root = run(false);
+    auto pe = Opt::partial_eval(root);
+    assert(pe.stats.recursive_versions == 1);
+    assert(eval_snap(pe.root).u64() == 45);
+    assert(eval_snap(Opt::const_propagation(root).root).u64() == 45);
+    std::unordered_set<const Expr*> nodes;
+    collect_ptrs(pe.root.get(), nodes);
+    size_t branches = 0;
+    for (const auto* e : nodes) {
+        if (const auto* b = std::get_if<BuiltinExpr>(&e->node)) {
+            assert(b->kind != K::Block);
+            if (b->kind == K::Branch) ++branches;
+        }
+    }
+    assert(branches == 1);
+    Opt::PeOptions budget;
+    budget.max_residual_nodes = 0;
+    auto rejected = Opt::partial_eval(root, {}, budget);
+    assert(rejected.stats.recursive_versions == 0 && rejected.stats.budget_rejections != 0);
+    assert(eval_snap(rejected.root).u64() == 45);
+    auto seeded = run(false, true);
+    auto rebound = Opt::partial_eval(seeded);
+    assert(rebound.stats.recursive_versions == 1 && eval_snap(rebound.root) == eval_snap(seeded));
+    auto escaped = Opt::partial_eval(run(true));
+    assert(escaped.stats.recursive_versions == 0 && eval_snap(escaped.root).u64() == 45);
+}
+
 void test_self_recursive_proto_rewrite_no_split() {
     auto wrap_p = [](ExprPtr e) { return B(BuiltinKind::Proto, {std::move(e)}); };
     auto make_proto_val = [](ExprPtr body, uint64_t origin_id) {
@@ -1548,8 +1601,10 @@ void test_self_recursive_proto_rewrite_no_split() {
 
     auto r = Opt::const_propagation(prog);
     auto pe = Opt::partial_eval(prog);
-    assert(collect_origin_asts(pe.root, outer_origin) == std::vector<const Expr*>{outer_body.get()});
-    assert(collect_origin_asts(pe.root, inner_origin) == std::vector<const Expr*>{inner_body.get()});
+    auto outer = collect_origin_asts(pe.root, outer_origin);
+    auto inner = collect_origin_asts(pe.root, inner_origin);
+    assert(outer.size() == 1 && outer.front() != outer_body.get());
+    assert(inner.size() == 1 && inner.front() != inner_body.get());
     assert(collect_origin_asts(r.root, outer_origin).size() == 1);
     assert(collect_origin_asts(r.root, inner_origin).size() == 1);
 
@@ -1587,6 +1642,7 @@ int main() {
     test_summary_preserves_symbolic_slot_across_alloc_id();
     test_loop_backedge_reallocated_slot_and_anon_temp_decoupling();
     test_block_fold_to_this_field();
+    test_recursive_entry_specialization();
     test_self_recursive_proto_rewrite_no_split();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;

@@ -199,6 +199,7 @@ struct PeOptions {
 };
 
 struct ConstPropStats {
+    size_t recursive_versions = 0;
     size_t specialized_blocks = 0;
     size_t inlined_calls = 0;
     size_t cloned_nodes = 0;

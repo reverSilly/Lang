@@ -43,6 +43,12 @@ bool try_drop_direct_this_field(RuntimeContext& rt, const Ast::ExprPtr& ptr_arg,
 
 EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, FrameStack& fs, size_t depth,
                                const Ast::ExprPtr* source) {
+        if (loop && is_backedge(b, fs.cur())) {
+            if (loop->non_tail_depth != 0) loop->safe = false;
+            auto r = eval_ast_proto_body(loop->target->ast.get(), fs, depth);
+            if (source) r.residual = *source;
+            return r;
+        }
         std::array<EvalRes, 4> args_inline;
         std::vector<EvalRes> args_heap;
         std::span<EvalRes> args;
@@ -54,7 +60,9 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
         }
         bool args_pure = true;
         for (size_t i = 0; i < b.args.size(); ++i) {
+            if (loop) ++loop->non_tail_depth;
             EvalRes r = eval_expr(b.args[i].get(), fs, depth, source ? &b.args[i] : nullptr);
+            if (loop) --loop->non_tail_depth;
             args_pure = args_pure && r.pure;
             if (fs.cur().flow != FlowState::Normal) return {AbstractValue::bottom(), false};
             args[i] = std::move(r);
@@ -68,6 +76,14 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
 
         if (source && (b.kind == Ast::BuiltinKind::Evaluate || b.kind == Ast::BuiltinKind::Block))
             normalize_target(args[0]);
+        if (loop && b.kind == Ast::BuiltinKind::Field) {
+            const auto sym = read_const<SymbolId>(args[1].val, rt.shapes.symbol_shape);
+            for (auto* scope = loop; scope; scope = scope->parent)
+                if (!sym || *sym == scope->sym) scope->safe = false;
+        }
+        if (loop && (b.kind == Ast::BuiltinKind::New || b.kind == Ast::BuiltinKind::Resume ||
+                     (b.kind == Ast::BuiltinKind::Deref && std::holds_alternative<SymbolicFrame>(args[0].val.data))))
+            invalidate_loops();
         EvalRes result = apply_builtin(expr, b, args, args_pure, fs, depth);
         if (!source || (fs.cur().flow != FlowState::Normal && b.kind != Ast::BuiltinKind::Break)) return result;
 
@@ -130,7 +146,7 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
         return result;
     }
 
-EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, std::span<const EvalRes> args,
+EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, std::span<EvalRes> args,
                                 bool args_pure, FrameStack& fs, size_t depth) {
         const auto ptr_sl = sl_of(rt.shapes.pointer_shape);
         const auto raw1_sl = sl_of(rt.shapes.raw1_shape);
