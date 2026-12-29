@@ -633,7 +633,7 @@ static void test_backends_interpreter_emit() {
     assert(bad_kind_rejected);
 }
 
-static void test_opt_module_inline_and_const_prop() {
+static void test_opt_module_partial_eval_and_analysis() {
     RuntimeContext rt;
     install_all_capabilities(rt);
     Evaluator ev(rt);
@@ -653,24 +653,27 @@ static void test_opt_module_inline_and_const_prop() {
         "#bind(trap_policy, #allocate_val(reject, #deref(#field(#deref(#field(#this, __parent)), F)))) ; "
         "#drop(#field(#this, __parent))");
 
-    // 1. inline_small_protos: inlines #evaluate(^(hello)), returns { ast, changed=1 }, second pass changed=0
+    // 1. partial_eval: inlines #evaluate(^(hello)), returns { ast, changed=1 }, second pass changed=0
     Value inl_eval = ev.run(fe.parse(R"(
         #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
         #bind(arena, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), new_arena))), #deref(#field(#this, F)))) ;
         #bind(sym, #allocate_val(hello, #deref(#field(#this, F)))) ;
         #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), word))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, sym)) ;
-        #bind(val, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), proto_desc))), #deref(#field(#this, F)))) ;
+        #bind(0, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), proto))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, ast)) ;
-        #bind(0, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), value))), #deref(#field(#this, F)))) ;
-        #drop(#field(#this, val)) ;
+        #bind(kind, #allocate_val(proto, #deref(#field(#this, F)))) ;
+        #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
+        #drop(#field(#this, 0)) ; #drop(#field(#this, kind)) ;
+        #bind(0, #allocate_val(#deref(#field(#this, ast)), #deref(#field(#this, F)))) ;
+        #drop(#field(#this, ast)) ;
         #bind(kind, #allocate_val(evaluate, #deref(#field(#this, F)))) ;
         #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), builtin))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, 0)) ; #drop(#field(#this, kind)) ;
-        #bind(r1, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), inline_small_protos))), #deref(#field(#this, F)))) ;
+        #bind(r1, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), partial_eval))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, ast)) ;
         #bind(ast, #allocate_val(#deref(#field(#field(#this, r1), ast)), #deref(#field(#this, F)))) ;
-        #bind(r2, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), inline_small_protos))), #deref(#field(#this, F)))) ;
+        #bind(r2, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), partial_eval))), #deref(#field(#this, F)))) ;
         #bind(p, #allocate_val(#proto(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), proto_desc)))), #deref(#field(#this, F)))) ;
         #evaluate(#deref(#field(#this, p)))
     )"));
@@ -679,7 +682,7 @@ static void test_opt_module_inline_and_const_prop() {
     assert(rt.as<uint8_t>(rt.deref(rt.field(rt.current_frame()->field(rt.symbols.intern("r1")), rt.symbols.intern("changed")))) == 1);
     assert(rt.as<uint8_t>(rt.deref(rt.field(rt.current_frame()->field(rt.symbols.intern("r2")), rt.symbols.intern("changed")))) == 0);
 
-    // 2. const_propagation: folds #shape(hello) -> symbol_shape constant, changed=1; enabled=false -> changed=0
+    // 2. partial_eval folds #shape(hello) unless disabled.
     const std::string src_cp = "#shape(hello)";
     rt.current_frame()->bind(rt.symbols.intern("src_cp"),
              rt.allocate_val(rt.make_raw_bytes(src_cp.data(), src_cp.size()), false));
@@ -690,9 +693,9 @@ static void test_opt_module_inline_and_const_prop() {
         #bind(src, #allocate_val(#deref(#field(#this, src_cp)), #deref(#field(#this, F)))) ;
         #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
         #bind(options, #block(#deref(#field(#this, p_opt_off)), #deref(#field(#this, F)), __parent, #this, #deref(#field(#this, F)))) ;
-        #bind(cp_off, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), const_propagation))), #deref(#field(#this, F)))) ;
+        #bind(cp_off, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), partial_eval))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, options)) ;
-        #bind(cp_on, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), const_propagation))), #deref(#field(#this, F)))) ;
+        #bind(cp_on, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), partial_eval))), #deref(#field(#this, F)))) ;
         #drop(#field(#this, ast)) ;
         #bind(ast, #allocate_val(#deref(#field(#field(#this, cp_on), ast)), #deref(#field(#this, F)))) ;
         #bind(p, #allocate_val(#proto(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), proto_desc)))), #deref(#field(#this, F)))) ;
@@ -714,7 +717,7 @@ static void test_opt_module_inline_and_const_prop() {
             #bind(src, #allocate_val(#deref(#field(#this, src_trap)), #deref(#field(#this, F)))) ;
             #bind(ast, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), syntax), parse))), #deref(#field(#this, F)))) ;
             #bind(options, #block(#deref(#field(#this, p_opt_bad_tp)), #deref(#field(#this, F)), __parent, #this, #deref(#field(#this, F)))) ;
-            #evaluate(#deref(#field(#field(#field(#this, capabilities), opt), const_propagation)))
+            #evaluate(#deref(#field(#field(#field(#this, capabilities), opt), analyze)))
         )"));
     } catch (const std::runtime_error& e) {
         bad_policy_rejected = std::string(e.what()).find("unsupported options.trap_policy") != std::string::npos;
@@ -726,10 +729,10 @@ static void test_opt_module_inline_and_const_prop() {
         (void)ev.run(fe.parse(R"(
             #drop(#field(#this, options)) ;
             #bind(options, #block(#deref(#field(#this, p_opt_reject)), #deref(#field(#this, F)), __parent, #this, #deref(#field(#this, F)))) ;
-            #evaluate(#deref(#field(#field(#field(#this, capabilities), opt), const_propagation)))
+            #evaluate(#deref(#field(#field(#field(#this, capabilities), opt), analyze)))
         )"));
     } catch (const std::runtime_error& e) {
-        trap_rejected = std::string(e.what()).find("capabilities.opt.const_propagation:") != std::string::npos;
+        trap_rejected = std::string(e.what()).find("capabilities.opt.analyze:") != std::string::npos;
     }
     assert(trap_rejected);
 
@@ -743,14 +746,15 @@ static void test_opt_module_inline_and_const_prop() {
         #bind(rw_res, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), opt), rewrite))), #deref(#field(#this, F)))) ;
         #deref(#field(#field(#this, rw_res), changed))
     )"));
-    assert(rt.as<uint8_t>(split_eval) == 1);
+    // Constant folding belongs to PE; a shape query alone has no dead slots.
+    assert(rt.as<uint8_t>(split_eval) == 0);
 
-    // Root mismatch: rewriting rw_res.ast with old analysis handle must throw
+    // Root mismatch: the analysis for #shape(hello) cannot rewrite the earlier hello root.
     bool cap_mismatch = false;
     try {
         (void)ev.run(fe.parse(R"(
             #drop(#field(#this, ast)) ;
-            #bind(ast, #allocate_val(#deref(#field(#field(#this, rw_res), ast)), #deref(#field(#this, F)))) ;
+            #bind(ast, #allocate_val(#deref(#field(#field(#this, r1), ast)), #deref(#field(#this, F)))) ;
             #evaluate(#deref(#field(#field(#field(#this, capabilities), opt), rewrite)))
         )"));
     } catch (const std::runtime_error& e) {
@@ -785,7 +789,7 @@ int main() {
     test_install_runtime_isolation();
     test_backends_interpreter_run_isolation();
     test_backends_interpreter_emit();
-    test_opt_module_inline_and_const_prop();
+    test_opt_module_partial_eval_and_analysis();
     std::cout << "All Capabilities C++ tests passed!" << std::endl;
     return 0;
 }

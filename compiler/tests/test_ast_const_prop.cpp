@@ -1048,6 +1048,17 @@ void test_rfc010_slice2_semantics_and_diagnostics() {
 
 // 13. RFC-010 Slice 3: Atomic #block seed + #drop elimination transaction
 void test_rfc010_slice3_seed_lifecycle_transaction() {
+    {
+        auto later = S({B(BuiltinKind::Write, {make_this_field("x"), make_raw8(99)}), make_raw8(0)});
+        auto block = B(BuiltinKind::Block, {
+            P(S({B(BuiltinKind::Drop, {make_this_field("unused")}), make_break(make_deref_field("captured"))})),
+            make_raw1(0), make_symbol_expr("captured"), make_deref_field("x"), make_raw1(0),
+            make_symbol_expr("unused"), later, make_raw1(0)});
+        auto root = S({make_bind("x", make_raw8(42), 1), make_deref(block)});
+        auto an = Opt::analyze_ast(root);
+        assert(eval_snap(Opt::rewrite_ast(root, an).root).u64() == 42);
+        check_equiv(root, 42);
+    }
     // 13a. Dead #block seed + #drop(seed) are eliminated together as one transaction;
     // remaining live field still closes to the exact expected struct shape.
     {
@@ -1095,11 +1106,7 @@ void test_rfc010_slice3_seed_lifecycle_transaction() {
 // 14. RFC-010 Slice 4: analyze_ast/rewrite_ast separation, root-mismatch guard, K::This snapshot cache
 void test_rfc010_slice4_contract_and_this_cache() {
     // 14a. analyze_ast + rewrite_ast separation & root-mismatch throws
-    auto root1 = RunBlk({
-        make_bind("a", make_raw8(20)),
-        make_bind("b", make_raw8(22)),
-        make_break(I(AstIntBinOp{IntBinKind::Add, 8, "a", "b"})),
-    });
+    auto root1 = S({make_bind("unused", make_raw8(20)), make_raw8(42)});
     auto an1 = Opt::analyze_ast(root1);
     assert_analysis_valid(root1, an1);
     auto rw1 = Opt::rewrite_ast(root1, an1);
@@ -1497,8 +1504,7 @@ void test_self_recursive_proto_rewrite_no_split() {
         return asts;
     };
 
-    // Nested 2-level while-style loops with shared entry/tail ev_rec nodes and
-    // foldable arithmetic inside both bodies (forces both protos to rewrite).
+    // Shared entry and backedge calls must retain a single version per recursive origin.
     const uint64_t outer_origin = Ast::alloc_proto_origin_id();
     const uint64_t inner_origin = Ast::alloc_proto_origin_id();
     auto fold_add = []() {
@@ -1541,7 +1547,9 @@ void test_self_recursive_proto_rewrite_no_split() {
     });
 
     auto r = Opt::const_propagation(prog);
-    assert(r.stats.folded_constants >= 2);
+    auto pe = Opt::partial_eval(prog);
+    assert(collect_origin_asts(pe.root, outer_origin) == std::vector<const Expr*>{outer_body.get()});
+    assert(collect_origin_asts(pe.root, inner_origin) == std::vector<const Expr*>{inner_body.get()});
     assert(collect_origin_asts(r.root, outer_origin).size() == 1);
     assert(collect_origin_asts(r.root, inner_origin).size() == 1);
 

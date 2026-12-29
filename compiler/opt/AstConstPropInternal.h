@@ -287,8 +287,6 @@ void join_loop_stacks(Runtime::ShapeArena& shapes, const ConstPropOptions& opts,
                       FrameStack& dst, const FrameStack& back, bool widen,
                       EscapeSink* sink = nullptr);
 
-enum class BranchDec : uint8_t { Unvisited, FoldToThen, FoldToElse, KeepOriginal };
-enum class BlockFoldDec : uint8_t { Unvisited, FoldToAllocVal, FoldToThisField, KeepOriginal };
 enum class SlotAccessKind : uint8_t { None, Op };
 
 struct ExprRecord {
@@ -296,14 +294,6 @@ struct ExprRecord {
     AbstractValue summary = AbstractValue::bottom();
     bool pure = true;
     bool may_trap_self = false;
-    BranchDec branch_dec = BranchDec::Unvisited;
-    bool cond_raw1 = true;
-    bool then_proto = true;
-    bool else_proto = true;
-    BlockFoldDec block_fold_dec = BlockFoldDec::Unvisited;
-    AbstractValue block_fold_val = AbstractValue::bottom();
-    Runtime::SymbolId block_fold_sym = 0;
-    uint8_t block_fold_mut = 0;
     struct SlotTargetSet {
         std::vector<SlotKey> slots;
         bool unknown = false;

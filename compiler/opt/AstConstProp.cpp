@@ -211,7 +211,7 @@ EvalRes Analyzer::eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth,
             [&](const Ast::BuiltinExpr& b) -> EvalRes { return eval_builtin(expr, b, fs, depth, source); },
         }, expr->node);
         if (source && !res.residual) res.residual = *source;
-        record_expr(fs.cur().frame_id, expr, res.val, res.pure);
+        if (!pe) record_expr(fs.cur().frame_id, expr, res.val, res.pure);
         return res;
     }
 
@@ -227,22 +227,11 @@ EvalRes Analyzer::eval_branch(const Ast::Expr* expr, std::span<const EvalRes> ar
             return trap(expr, Diagnostic::Kind::InvalidBuiltinArgShape, "#branch invalid arg shape", fs, depth);
         }
         const bool c_ok = c_sl == raw1_sl, t_ok = t_sl == proto_sl, e_ok = e_sl == proto_sl;
-        auto rec_br = [&](BranchDec d) {
-            auto& r = records[expr];
-            r.branch_dec = (r.branch_dec == BranchDec::Unvisited) ? d
-                         : (r.branch_dec == d ? d : BranchDec::KeepOriginal);
-            r.cond_raw1 = r.cond_raw1 && c_ok;
-            r.then_proto = r.then_proto && t_ok;
-            r.else_proto = r.else_proto && e_ok;
-        };
-
         if (!c_ok || !t_ok || !e_ok) fs.mark_external_effect();
         if (auto cond = read_const<uint8_t>(args[0].val, rt.shapes.raw1_shape)) {
-            rec_br(*cond != 0 ? BranchDec::FoldToThen : BranchDec::FoldToElse);
             EvalRes arm = eval_proto(expr, *cond != 0 ? args[1].val : args[2].val, fs, depth);
             return {std::move(arm.val), args_pure && c_ok && t_ok && e_ok && arm.pure};
         }
-        rec_br(BranchDec::KeepOriginal);
         ++dynamic_branch_depth_;
         FrameStack t_fs = fs, e_fs = fs;
         EvalRes t_res = eval_proto(expr, args[1].val, t_fs, depth + 1);
@@ -285,7 +274,6 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
         };
         if (!body) {
             has_unknown_call_ = true;
-            records[block_expr].block_fold_dec = BlockFoldDec::KeepOriginal;
             mark_all_seeds_unknown();
             for (size_t i = 2; i < args.size(); i += 3) escape.mark_value_escaped(args[i + 1].val);
             escape.mark_frame_escaped(child_fid);
@@ -302,13 +290,17 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
             c.frame_id = child_fid;
             seed_offsets.clear();
             seed_shapes.clear();
-            bool prefix_pure = args[0].pure && args[1].pure;
+            const auto& original = std::get<Ast::BuiltinExpr>(block_expr->node).args;
+            auto literal = [&](size_t i) { return std::holds_alternative<Ast::ValueExpr>(original[i]->node); };
+            const auto* proto = std::get_if<Ast::BuiltinExpr>(&original[0]->node);
+            bool stable_prefix = args[0].pure && proto && proto->kind == Ast::BuiltinKind::Proto &&
+                proto->args.size() == 1 && std::holds_alternative<Ast::ValueExpr>(proto->args[0]->node) && literal(1);
             auto& seed_sites = records[block_expr].seed_sites;
             for (size_t i = 2; i < args.size(); i += 3) {
                 const size_t seed_idx = (i - 2) / 3;
                 const bool order_safe_to_strip =
-                    args[i].pure && args[i + 2].pure && (args[i + 1].pure || prefix_pure);
-                prefix_pure = prefix_pure && args[i].pure && args[i + 1].pure && args[i + 2].pure;
+                    args[i].pure && args[i + 2].pure && (args[i + 1].pure || stable_prefix);
+                stable_prefix = stable_prefix && literal(i) && literal(i + 1) && literal(i + 2);
                 auto sym = read_const<SymbolId>(args[i].val, rt.shapes.symbol_shape);
                 auto sm = read_const<uint8_t>(args[i + 2].val, rt.shapes.raw1_shape);
                 const ShapeLayout* seed_sl = args[i + 1].val.shape_layout(rt.shapes);
@@ -381,7 +373,6 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
                 for (auto& ap_e : active_protos_) ++ap_e.unroll_steps;
             }
             if (!can_unroll) {
-                records[block_expr].block_fold_dec = BlockFoldDec::KeepOriginal;
                 mark_all_seeds_unknown();
                 for (size_t i = 2; i < args.size(); i += 3) escape.mark_value_escaped(args[i + 1].val);
                 outer_act->hit_rec = true;
@@ -438,7 +429,6 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
                           done.break_acc.shape_layout(rt.shapes), blk_escaped};
 
         if (done.flow == FlowState::Unreachable && done.break_acc.is_bottom()) {
-            records[block_expr].block_fold_dec = BlockFoldDec::KeepOriginal;
             escape.mark_frame_escaped(done.frame_id);
             escape.mark_frame_escaped(fs.cur().frame_id);
             fsum.is_static_layout = false;
@@ -472,47 +462,11 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
 
         const bool block_ext = done.has_external_effect || !is_mut.has_value() || done.flow == FlowState::Unreachable;
         if (block_ext) fs.mark_external_effect();
-        {
-            auto& brec = records[block_expr];
-            const uint8_t mut_b = is_mut ? static_cast<uint8_t>(*is_mut != 0) : 0;
-            const bool can_fold_const = !block_ext && bval.is_const();
-            Runtime::SymbolId field_sym = 0;
-            if (!block_ext && !can_fold_const) {
-                if (const auto* ss = std::get_if<SymbolicSlot>(&bval.data);
-                    ss && ss->field_path.empty() && ss->frame_id == fs.cur().frame_id) {
-                    if (const FieldEntry* fe = fs.cur().dyn.find_direct_slot(ss->offset);
-                        fe && fe->is_bound() && fe->slot_state() == SlotState::Live &&
-                        fe->mutability() == ss->mutability) {
-                        field_sym = fe->sym;
-                    }
-                }
-            }
-            if (!can_fold_const && field_sym == 0) {
-                brec.block_fold_dec = BlockFoldDec::KeepOriginal;
-            } else if (brec.block_fold_dec == BlockFoldDec::Unvisited) {
-                if (can_fold_const) {
-                    brec.block_fold_dec = BlockFoldDec::FoldToAllocVal;
-                    brec.block_fold_val = bval;
-                } else {
-                    brec.block_fold_dec = BlockFoldDec::FoldToThisField;
-                    brec.block_fold_sym = field_sym;
-                }
-                brec.block_fold_mut = mut_b;
-            } else if (brec.block_fold_dec == BlockFoldDec::FoldToAllocVal) {
-                if (!can_fold_const || brec.block_fold_mut != mut_b ||
-                    !abstract_values_equal(rt.shapes, brec.block_fold_val, bval)) {
-                    brec.block_fold_dec = BlockFoldDec::KeepOriginal;
-                }
-            } else if (brec.block_fold_dec == BlockFoldDec::FoldToThisField) {
-                if (can_fold_const || brec.block_fold_mut != mut_b || brec.block_fold_sym != field_sym) {
-                    brec.block_fold_dec = BlockFoldDec::KeepOriginal;
-                }
-            }
-        }
-
         Ast::ExprPtr residual;
-        if (target && rec_before == recursive_entries && !blk_act.hit_rec && !blk_act.hit_cross_frame_rec)
-            residual = specialize(*target, candidate, args);
+        if (target && rec_before == recursive_entries && !blk_act.hit_rec && !blk_act.hit_cross_frame_rec) {
+            if (!block_ext) residual = fold_block(args, bval, fs.cur());
+            if (!residual) residual = specialize(*target, candidate, args);
+        }
         if (const ShapeLayout* res_sl = bval.shape_layout(rt.shapes); res_sl && is_mut) {
             uint32_t aid = 0;
             FrameEnv& cur = fs.cur_mut();
@@ -787,7 +741,7 @@ std::optional<Diagnostic::Kind> Analyzer::check_int_ub(const IntBinOp& op, Value
 
 EvalRes Analyzer::eval_intrinsic_abs(const Ast::Expr* site, const IntrinsicSpec& spec, FrameStack& fs, size_t depth) {
         const auto& cur = fs.cur();
-        if (site && cur.is_closed_world()) {
+        if (!pe && site && cur.is_closed_world()) {
             const ShapeLayout* sl = sl_of(cur.dyn.intern_open_shape(rt.shapes));
             auto [it, ins] = intrinsic_frame_shapes.emplace(FrameExprKey{cur.frame_id, site}, sl);
             if (!ins && it->second != sl) it->second = nullptr;
@@ -983,11 +937,9 @@ RewriteResult rewrite_ast(const Ast::ExprPtr& root, const ConstPropAnalysis& ana
         *analysis.rt, analysis.rewrite_plan->records, analysis.rewrite_plan->escape, res.stats, root);
     if (profile) {
         const auto& s = res.stats;
-        std::fprintf(stderr, "[profile] opt.rewrite: %.3f ms changed=%d constants=%zu branches=%zu targets=%zu "
-                             "dead_slots=%zu dead_binds=%zu dead_writes=%zu\n",
-                     (Profiler::elapsed_sec() - start) * 1000, static_cast<int>(rw.changed), s.folded_constants,
-                     s.folded_branches, s.folded_proto_targets, s.eliminated_dead_slots, s.eliminated_dead_binds,
-                     s.eliminated_dead_writes);
+        std::fprintf(stderr, "[profile] opt.rewrite: %.3f ms changed=%d dead_slots=%zu dead_binds=%zu dead_writes=%zu\n",
+                     (Profiler::elapsed_sec() - start) * 1000, static_cast<int>(rw.changed),
+                     s.eliminated_dead_slots, s.eliminated_dead_binds, s.eliminated_dead_writes);
     }
     res.root = std::move(rw.root);
     res.changed = rw.changed;
@@ -999,20 +951,19 @@ ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptio
     res.root = root;
     if (!opts.enabled || !root) return res;
 
-    ConstPropAnalysis an = analyze_ast(root, opts);
-    RewriteResult rw = rewrite_ast(root, an);
+    RewriteResult pe = partial_eval(root, opts);
+    ConstPropAnalysis an = analyze_ast(pe.root, opts);
+    RewriteResult rw = rewrite_ast(pe.root, an);
     res.root = std::move(rw.root);
-    res.changed = rw.changed;
-    res.stats = an.stats;
-    res.stats.folded_constants += rw.stats.folded_constants;
-    res.stats.folded_branches += rw.stats.folded_branches;
-    res.stats.folded_proto_targets += rw.stats.folded_proto_targets;
+    res.changed = pe.changed || rw.changed;
+    res.stats = pe.stats;
+    res.stats.intrinsic_evals += an.stats.intrinsic_evals;
+    res.stats.diagnostics_emitted = an.stats.diagnostics_emitted;
     res.stats.eliminated_dead_slots += rw.stats.eliminated_dead_slots;
     res.stats.eliminated_dead_binds += rw.stats.eliminated_dead_binds;
     res.stats.eliminated_dead_writes += rw.stats.eliminated_dead_writes;
     res.diagnostics = std::move(an.diagnostics);
-    res.rt = std::move(an.rt);
-    res.const_pool = std::move(an.const_pool);
+    if (!res.diagnostics.empty()) res.diagnostic_root = std::move(pe.root);
     return res;
 }
 

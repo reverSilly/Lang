@@ -295,8 +295,7 @@ struct ConstPropResult {
     bool changed = false;
     ConstPropStats stats;
     std::vector<Diagnostic> diagnostics;
-    std::shared_ptr<Runtime::RuntimeContext> rt;
-    std::shared_ptr<Utility::VirtualStack> const_pool;
+    Ast::ExprPtr diagnostic_root;
 };
 
 ConstPropAnalysis analyze_ast(const Ast::ExprPtr& root, const ConstPropOptions& opts = {});

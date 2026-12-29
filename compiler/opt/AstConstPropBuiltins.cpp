@@ -1,5 +1,4 @@
 #include "AstConstPropAnalyzer.h"
-#include "../runtime/AstValueBridge.h"
 
 #include <cstring>
 #include <stdexcept>
@@ -67,6 +66,8 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
             return trap(expr, Diagnostic::Kind::InvalidBuiltinArgShape, "builtin arity mismatch", fs, depth);
         }
 
+        if (source && (b.kind == Ast::BuiltinKind::Evaluate || b.kind == Ast::BuiltinKind::Block))
+            normalize_target(args[0]);
         EvalRes result = apply_builtin(expr, b, args, args_pure, fs, depth);
         if (!source || (fs.cur().flow != FlowState::Normal && b.kind != Ast::BuiltinKind::Break)) return result;
 
@@ -74,12 +75,23 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
         const auto proto = sl_of(rt.shapes.prototype_shape);
         const bool valid_branch = b.kind == K::Branch && args[0].val.shape_layout(rt.shapes) == sl_of(rt.shapes.raw1_shape)
             && args[1].val.shape_layout(rt.shapes) == proto && args[2].val.shape_layout(rt.shapes) == proto;
-        if (result.pure && result.val.is_const() && (b.kind == K::Deref || valid_branch ||
-            (b.kind == K::Evaluate && args[0].val.shape_layout(rt.shapes) == proto))) {
-            const auto& v = std::get<Value>(result.val.data);
-            if (v.shape_addr == rt.shapes.raw1_shape || v.shape_addr == rt.shapes.raw2_shape ||
-                v.shape_addr == rt.shapes.raw4_shape || v.shape_addr == rt.shapes.raw8_shape) {
-                result.residual = Ast::make_expr<Ast::ValueExpr>(reify_ast_value(rt, v));
+        if (b.kind == K::Move && std::holds_alternative<SymbolicSlot>(result.val.data)) {
+            const auto* block = std::get_if<Ast::BuiltinExpr>(&b.args[0]->node);
+            const auto* alloc = std::get_if<Ast::BuiltinExpr>(&args[0].residual->node);
+            if (block && block->kind == K::Block && alloc && alloc->kind == K::AllocateVal) {
+                result.residual = alloc->args[0];
+                return result;
+            }
+        }
+        if (result.val.is_const() && (result.pure || b.kind == K::Deref || b.kind == K::Move)) {
+            if (auto value = reify_constant(result.val)) {
+                if (b.kind == K::Move || !result.pure) {
+                    auto effect = args[0].residual;
+                    if (b.kind == K::Move)
+                        effect = Ast::make_expr<Ast::BuiltinExpr>(K::Drop, std::vector<Ast::ExprPtr>{effect});
+                    value = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{effect, value});
+                }
+                result.residual = std::move(value);
                 ++stats.folded_constants;
                 return result;
             }
@@ -495,7 +507,6 @@ EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b
                     return {AbstractValue::top(), false};
                 }
                 if (const auto* ss = std::get_if<SymbolicSlot>(&args[0].val.data)) {
-                    // Keep slot live this round; if #deref folds to a constant, the next round reclaims it.
                     escape.mark_slot_live(make_slot_key(ss->frame_id, ss->alloc_id));
                     auto r = resolve_slot_read(expr, *ss, fs, depth, false, false);
                     if (r.trapped) return {AbstractValue::bottom(), false};

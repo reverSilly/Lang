@@ -4,7 +4,7 @@
 ! Usage: lang lib/std/start.lang lib/std/build_llvm.lang <program.lang> <out.o>!
 !   1. Loads `lib/std/stage_target.lang` to stage `libc`/`mem`/`cli` + parse   !
 !      <program.lang> from `cli.at(1)` into target Core AST (`ast`)            !
-!   2. Runs Core AST opt loop (`inline_small_protos` <-> `const_propagation`)  !
+!   2. Runs partial evaluation, analysis and rewriting once                    !
 !   3. Emits relocatable `.o` Artifact via `capabilities.backends.llvm.emit`   !
 !   4. Writes `.o` bytes to `cli.at(2)`                                        !
 ! ============================================================================ !
@@ -15,55 +15,22 @@ ast  := #evaluate($.c_syn.parse) ; #drop(.src) ;
 p_stage := #proto(#evaluate($.c_ast.proto_desc)) ; #drop(.ast) ;
 #evaluate($.p_stage) ; #drop(.p_stage) ;
 
-! Run Core AST optimization convergence loop (inline_small_protos <-> analyze/rewrite) !
-c_opt     := $.caps.opt ;
-opt_T     := $.caps.constants.\true ;
-opt_ast   := #allocate_val($.ast, $.opt_T) ;
-opt_an    := #allocate_val($.ast, $.opt_T) ;
-opt_round := #allocate_val(0, $.opt_T) ;
-opt_more  := #allocate_val(true, $.opt_T) ;
-(
-    r_an := #block($.ev, $.F, f, $.c_opt.analyze, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F) ;
-    r_rw := #block($.ev, $.F, f, $.c_opt.rewrite, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F, analysis, $.r_an.analysis, $.F) ;
-    .opt_round = $.opt_round + 1 ;
-    #branch($.r_rw.changed, ^(
-        .opt_ast = $.r_rw.ast ;
-        .opt_more = $.opt_round < 6 ;
-        #branch($.opt_more.__raw, ^(
-            #block($.ev, $.F, f, $.c_opt.release_analysis, $.F, analysis, $.r_an.analysis, $.F)
-        ), ^(
-            #block($.ev, $.F, f, $.c_opt.release_analysis, $.F, analysis, $.r_an.analysis, $.F) ;
-            r_fin := #block($.ev, $.F, f, $.c_opt.analyze, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F) ;
-            .opt_an = $.r_fin.analysis ;
-            #drop(.r_fin)
-        ))
-    ), ^(
-        r_inl := #block($.ev, $.F, f, $.c_opt.inline_small_protos, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F, analysis, $.r_an.analysis, $.F) ;
-        #branch($.r_inl.changed, ^(
-            .opt_ast = $.r_inl.ast ;
-            .opt_more = $.opt_round < 6 ;
-            #branch($.opt_more.__raw, ^(
-                #block($.ev, $.F, f, $.c_opt.release_analysis, $.F, analysis, $.r_an.analysis, $.F)
-            ), ^(
-                #block($.ev, $.F, f, $.c_opt.release_analysis, $.F, analysis, $.r_an.analysis, $.F) ;
-                r_fin := #block($.ev, $.F, f, $.c_opt.analyze, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F) ;
-                .opt_an = $.r_fin.analysis ;
-                #drop(.r_fin)
-            ))
-        ), ^(
-            .opt_an = $.r_an.analysis ;
-            .opt_more = false
-        )) ;
-        #drop(.r_inl)
-    )) ;
-    #drop(.r_an) ; #drop(.r_rw)
-) while $.opt_more ;
-#drop(.ast) ;
-ast := $.opt_ast ;
-analysis := $.opt_an ;
-#drop(.opt_ast) ; #drop(.opt_an) ; #drop(.opt_round) ; #drop(.opt_more) ; #drop(.opt_T) ;
+c_opt := $.caps.opt ;
+r_pe := #block($.ev, $.F, f, $.c_opt.partial_eval, $.F, arena, $.arena, $.F, ast, $.ast, $.F) ;
+r_an := #block($.ev, $.F, f, $.c_opt.analyze, $.F, arena, $.arena, $.F, ast, $.r_pe.ast, $.F) ;
+r_rw := #block($.ev, $.F, f, $.c_opt.rewrite, $.F, arena, $.arena, $.F, ast, $.r_pe.ast, $.F, analysis, $.r_an.analysis, $.F) ;
+#drop(.ast) ; #drop(.r_pe) ;
+ast := $.r_rw.ast ;
 
-! Emit relocatable object file Artifact from LLVM backend using converged analysis handle !
+! LLVM needs analysis for the exact AST root passed to emit. !
+#branch($.r_rw.changed, ^(
+    #block($.ev, $.F, f, $.c_opt.release_analysis, $.F, analysis, $.r_an.analysis, $.F) ;
+    #drop(.r_an) ;
+    r_an := #block($.ev, $.F, f, $.c_opt.analyze, $.F, arena, $.arena, $.F, ast, $.ast, $.F)
+), ^( ok )) ;
+analysis := $.r_an.analysis ;
+#drop(.r_an) ; #drop(.r_rw) ;
+
 options := $#block(^( #this ), $.F, kind, object, $.F, opt_level, O2, $.F) ;
 art := #evaluate($.caps.backends.llvm.emit) ;
 #block($.ev, $.F, f, $.c_opt.release_analysis, $.F, analysis, $.analysis, $.F) ;

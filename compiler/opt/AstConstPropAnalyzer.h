@@ -84,6 +84,9 @@ public:
     std::unordered_map<const Ast::Expr*, size_t> copies;
     size_t recursive_entries = 0;
     Ast::ExprPtr run(const Ast::ExprPtr& root);
+    Ast::ExprPtr reify_constant(const AbstractValue& value) const;
+    void normalize_target(EvalRes& target);
+    Ast::ExprPtr fold_block(std::span<const EvalRes> args, const AbstractValue& value, const FrameEnv& parent);
     const Ast::AstProtoVal* direct_target(const EvalRes& target) const;
     Ast::ExprPtr specialize(const Ast::AstProtoVal& target, const Ast::ExprPtr& candidate,
                             std::span<const EvalRes> block_args = {});
@@ -137,6 +140,7 @@ private:
     }
 
     void record_frame_summary(const Ast::Expr* block_expr, FrameSummary s) {
+        if (pe) return;
         auto [it, ins] = frame_summaries.try_emplace(block_expr, std::move(s));
         if (ins) return;
         FrameSummary& c = it->second;
