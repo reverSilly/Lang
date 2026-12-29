@@ -37,7 +37,8 @@ bool value_references_frame(const AbstractValue& v, uint32_t fid) noexcept {
 
 namespace Detail {
 
-Ast::ExprPtr Analyzer::run(const Ast::ExprPtr& root, bool emit) {
+Ast::ExprPtr Analyzer::run(const Ast::ExprPtr& root) {
+        const bool emit = pe != nullptr;
         if (!root) return {};
         {
             FrameStack fs;
@@ -173,6 +174,7 @@ Analyzer::ResolvedSlot Analyzer::resolve_slot_mut(const Ast::Expr* e, const Symb
 
 EvalRes Analyzer::eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth, const Ast::ExprPtr* source) {
         if (!expr) return {AbstractValue::top(), false};
+        if (pe && stats.visited_exprs >= pe->max_eval_steps) throw EvalBudgetExhausted{};
         ++stats.visited_exprs;
         EvalRes res = std::visit(Utility::Overloaded{
             [&](const Ast::ValueExpr& ve) -> EvalRes {
@@ -190,7 +192,10 @@ EvalRes Analyzer::eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth,
                 for (auto it = seq.items.begin(); it != seq.items.end(); ++it) {
                     EvalRes r = eval_expr(it->get(), fs, depth, source ? &*it : nullptr);
                     pure = pure && r.pure;
-                    if (fs.cur().flow != FlowState::Normal) return {AbstractValue::bottom(), false};
+                    if (fs.cur().flow != FlowState::Normal) {
+                        if (!source || fs.cur().flow != FlowState::Broke || it + 1 != seq.items.end())
+                            return {AbstractValue::bottom(), false};
+                    }
                     last = std::move(r.val);
                     if (!source) continue;
                     const bool discard = it + 1 != seq.items.end() && r.residual &&
@@ -366,6 +371,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
         auto [outer_act, rec_count] = find_outermost_active(body);
         const bool is_outermost = (outer_act == nullptr);
         if (!is_outermost) {
+            ++recursive_entries;
             const bool can_unroll = !outer_act->in_fixpoint && rec_count < kMaxConstUnroll &&
                                     outer_act->unroll_steps < kMaxUnrollSteps &&
                                     dynamic_branch_depth_ == outer_act->entry_dyn_depth &&
@@ -402,7 +408,9 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
         fs.push_frame(make_child(false, nullptr));
         active_protos_.push_back(ActiveProto{body, true, false, false, false, dynamic_branch_depth_, 0,
                                              fs.cur().frame_id, fs.frames.size(), std::nullopt, std::nullopt});
-        eval_expr(body, fs, is_outermost ? depth : depth + 1);
+        const auto* target = is_outermost ? direct_target(args[0]) : nullptr;
+        const size_t rec_before = recursive_entries;
+        auto candidate = eval_expr(body, fs, is_outermost ? depth : depth + 1, target ? &target->ast : nullptr).residual;
         ActiveProto blk_act = std::move(active_protos_.back());
         active_protos_.pop_back();
         FrameEnv done = fs.pop_frame();
@@ -502,12 +510,15 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
             }
         }
 
+        Ast::ExprPtr residual;
+        if (target && rec_before == recursive_entries && !blk_act.hit_rec && !blk_act.hit_cross_frame_rec)
+            residual = specialize(*target, candidate, args);
         if (const ShapeLayout* res_sl = bval.shape_layout(rt.shapes); res_sl && is_mut) {
             uint32_t aid = 0;
             FrameEnv& cur = fs.cur_mut();
             const uint64_t off = cur.alloc_slot(addr_of(res_sl), SlotState::Live, *is_mut != 0, bval, aid);
             escape.record_store(make_slot_key(cur.frame_id, aid), bval);
-            return {AbstractValue::sym_slot({cur.frame_id, off, aid, {}, res_sl, static_cast<uint8_t>(*is_mut != 0)}), false};
+            return {AbstractValue::sym_slot({cur.frame_id, off, aid, {}, res_sl, static_cast<uint8_t>(*is_mut != 0)}), false, std::move(residual)};
         }
         fs.mark_external_effect();
         escape.mark_value_escaped(bval);
@@ -517,7 +528,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<const EvalRe
         const uint64_t off = cur.alloc_slot(0, SlotState::Live, mut_b != 0, AbstractValue::top(), aid);
         cur.has_untracked_layout = true;
         escape.mark_frame_escaped(cur.frame_id);
-        return {AbstractValue::sym_slot({cur.frame_id, off, aid, {}, nullptr, mut_b}), false};
+        return {AbstractValue::sym_slot({cur.frame_id, off, aid, {}, nullptr, mut_b}), false, std::move(residual)};
     }
 
 
@@ -580,9 +591,11 @@ void Analyzer::clobber_current_frame(FrameEnv& f) {
     }
 
 
-EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, size_t depth) {
+EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, size_t depth,
+                                      const Ast::AstProtoVal* target) {
         auto [outer_act, rec_count] = find_outermost_active(body);
         if (outer_act) {
+            ++recursive_entries;
             const bool same_frame = !outer_act->is_block &&
                                     fs.cur().frame_id == outer_act->entry_frame_id &&
                                     fs.frames.size() == outer_act->entry_stack_depth;
@@ -640,7 +653,8 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
         FrameStack cur_fs = iter_in;
         active_protos_.push_back(ActiveProto{body, false, false, false, false, dynamic_branch_depth_, 0,
                                              cur_fs.cur().frame_id, cur_fs.frames.size(), std::nullopt, std::nullopt});
-        EvalRes r = eval_expr(body, cur_fs, depth);
+        const size_t rec_before = recursive_entries;
+        EvalRes r = eval_expr(body, cur_fs, depth, target ? &target->ast : nullptr);
         ActiveProto act = std::move(active_protos_.back());
         active_protos_.pop_back();
         if (!act.hit_rec) {
@@ -662,7 +676,11 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
                 return {std::move(r.val), false};
             }
             fs = std::move(cur_fs);
-            return {std::move(r.val), r.pure && fs.cur().flow == FlowState::Normal};
+            r.pure = r.pure && fs.cur().flow == FlowState::Normal;
+            if (target && rec_before == recursive_entries && fs.cur().flow == FlowState::Normal && !(r.pure && r.val.is_const()))
+                r.residual = specialize(*target, r.residual);
+            else r.residual.reset();
+            return r;
         }
 
         AbstractValue ret_in = AbstractValue::bottom();
@@ -853,20 +871,6 @@ EvalRes Analyzer::eval_intrinsic_abs(const Ast::Expr* site, const IntrinsicSpec&
 
 } // namespace Detail
 
-
-RewriteResult partial_eval(const Ast::ExprPtr& root, const ConstPropOptions& opts) {
-    RewriteResult result;
-    result.root = root;
-    if (!opts.enabled || !root) return result;
-    constexpr size_t kMiniStack = 1024ULL * 1024ULL;
-    RuntimeContext rt(kMiniStack, kMiniStack);
-    Utility::VirtualStack pool(opts.const_pool_reserve_bytes);
-    std::vector<Diagnostic> diagnostics;
-    Analyzer analyzer(rt, pool, opts, result.stats, diagnostics);
-    result.root = analyzer.run(root, true);
-    result.changed = result.root != root;
-    return result;
-}
 
 ConstPropAnalysis analyze_ast(const Ast::ExprPtr& root, const ConstPropOptions& opts) {
     ConstPropAnalysis res;

@@ -139,6 +139,49 @@ void test_zst_shape_preserved() {
 }
 
 // 4. Constant #branch pruning, impure cond/arm guards, validation guard, and Diverged join
+void test_online_specialization() {
+    auto branch = B(BuiltinKind::Branch, {make_deref_field("flag"), P(make_raw8(100)), P(make_raw8(200))});
+    auto write = B(BuiltinKind::Write, {make_deref_field("dst"), branch});
+    auto shared = P(S({write, make_break(make_raw8(0))}));
+    auto call = [&](uint8_t flag, const char* dst) {
+        return B(BuiltinKind::Block, {shared, make_raw1(0),
+            make_symbol_expr("flag"), make_raw1(flag), make_raw1(0),
+            make_symbol_expr("dst"), make_this_field(dst), make_raw1(0)});
+    };
+    auto first = call(1, "p"), second = call(0, "q");
+    auto root = S({make_bind("p", make_raw8(0), 1), make_bind("q", make_raw8(0), 1), first, second});
+    auto pe = Opt::partial_eval(root);
+    assert(pe.stats.specialized_blocks == 2);
+    const auto& items = std::get<SequenceExpr>(pe.root->node).items;
+    std::unordered_set<const Expr*> seen;
+    for (size_t i : {2, 3}) {
+        auto dst = make_deref_field(i == 2 ? "p" : "q");
+        assert(eval_snap(S({root, dst})).u64() == (i == 2 ? 100 : 200));
+        assert(eval_snap(S({pe.root, dst})) == eval_snap(S({root, dst})));
+        std::unordered_set<const Expr*> nodes;
+        collect_ptrs(items[i].get(), nodes);
+        size_t writes = 0;
+        for (auto* node : nodes) {
+            if (std::holds_alternative<ValueExpr>(node->node)) continue;
+            assert(seen.insert(node).second);
+            if (const auto* b = std::get_if<BuiltinExpr>(&node->node)) {
+                assert(b->kind != BuiltinKind::Branch);
+                if (b->kind == BuiltinKind::Write) ++writes;
+            }
+        }
+        assert(writes == 1 && !nodes.contains(write.get()));
+    }
+    auto limited = Opt::partial_eval(root, {}, {.max_specializations_per_proto = 1});
+    assert(std::get<SequenceExpr>(limited.root->node).items[3] == second);
+    assert(Opt::partial_eval(root, {}, {.max_residual_nodes = 0}).root == root);
+    auto aborted = Opt::partial_eval(root, {}, {.max_eval_steps = pe.stats.visited_exprs - 1});
+    assert(aborted.stats.eval_budget_exhausted && aborted.root == root && !aborted.changed);
+    auto direct = B(BuiltinKind::Evaluate, {P(B(BuiltinKind::Write, {make_this_field("x"), make_raw8(9)}))});
+    auto program = S({make_bind("x", make_raw8(0), 1), direct, make_deref_field("x")});
+    auto inlined = Opt::partial_eval(program);
+    assert(inlined.stats.inlined_calls == 1 && eval_snap(inlined.root) == eval_snap(program));
+}
+
 void test_branch_pruning_and_guards() {
     auto shared = P(B(BuiltinKind::Branch, {
         make_deref_field("flag"), P(make_raw8(11)), P(make_raw8(22))}));
@@ -1518,6 +1561,7 @@ int main() {
     test_intrinsics();
     test_block_alloc_seq_order();
     test_zst_shape_preserved();
+    test_online_specialization();
     test_branch_pruning_and_guards();
     test_eval_target_and_self_recursion();
     test_diagnostics_and_trap_policy();

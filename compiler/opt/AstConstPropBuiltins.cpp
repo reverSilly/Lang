@@ -68,7 +68,7 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
         }
 
         EvalRes result = apply_builtin(expr, b, args, args_pure, fs, depth);
-        if (!source || fs.cur().flow != FlowState::Normal) return result;
+        if (!source || (fs.cur().flow != FlowState::Normal && b.kind != Ast::BuiltinKind::Break)) return result;
 
         using K = Ast::BuiltinKind;
         const auto proto = sl_of(rt.shapes.prototype_shape);
@@ -84,6 +84,7 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
                 return result;
             }
         }
+        if (result.residual) return result;
         if (valid_branch) {
             const auto cond = read_const<uint8_t>(args[0].val, rt.shapes.raw1_shape);
             // A selected then-value must be captured before an effectful else argument.
@@ -623,8 +624,11 @@ EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b
                     s && s != sl_of(rt.shapes.prototype_shape)) {
                     return trap(expr, Diagnostic::Kind::InvalidBuiltinArgShape, "#evaluate arg not Prototype", fs, depth);
                 }
-                EvalRes r = eval_proto(expr, args[0].val, fs, depth);
-                return {std::move(r.val), args_pure && r.pure};
+                const auto* target = direct_target(args[0]);
+                EvalRes r = target ? eval_ast_proto_body(target->ast.get(), fs, depth, target)
+                                   : eval_proto(expr, args[0].val, fs, depth);
+                r.pure = args_pure && r.pure;
+                return r;
             }
 
             case K::Branch: return eval_branch(expr, args, args_pure, fs, depth);

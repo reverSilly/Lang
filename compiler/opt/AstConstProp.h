@@ -192,7 +192,18 @@ struct Diagnostic {
     std::string message;
 };
 
+struct PeOptions {
+    size_t max_eval_steps = 1000000;
+    size_t max_residual_nodes = 16384;
+    size_t max_specializations_per_proto = 16;
+};
+
 struct ConstPropStats {
+    size_t specialized_blocks = 0;
+    size_t inlined_calls = 0;
+    size_t cloned_nodes = 0;
+    size_t budget_rejections = 0;
+    bool eval_budget_exhausted = false;
     size_t visited_exprs = 0;
     size_t fixpoint_iterations = 0;
     size_t recursive_unrolls = 0;
@@ -289,7 +300,7 @@ struct ConstPropResult {
 };
 
 ConstPropAnalysis analyze_ast(const Ast::ExprPtr& root, const ConstPropOptions& opts = {});
-RewriteResult partial_eval(const Ast::ExprPtr& root, const ConstPropOptions& opts = {});
+RewriteResult partial_eval(const Ast::ExprPtr& root, const ConstPropOptions& opts = {}, const PeOptions& pe = {});
 RewriteResult rewrite_ast(const Ast::ExprPtr& root, const ConstPropAnalysis& analysis);
 ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptions& opts = {});
 

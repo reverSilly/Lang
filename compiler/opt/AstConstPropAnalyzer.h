@@ -79,7 +79,14 @@ public:
         escape.proto_descs = &rt.proto_descs;
     }
 
-    Ast::ExprPtr run(const Ast::ExprPtr& root, bool emit = false);
+    struct EvalBudgetExhausted {};
+    const PeOptions* pe = nullptr;
+    std::unordered_map<const Ast::Expr*, size_t> copies;
+    size_t recursive_entries = 0;
+    Ast::ExprPtr run(const Ast::ExprPtr& root);
+    const Ast::AstProtoVal* direct_target(const EvalRes& target) const;
+    Ast::ExprPtr specialize(const Ast::AstProtoVal& target, const Ast::ExprPtr& candidate,
+                            std::span<const EvalRes> block_args = {});
 
     struct ResolvedSlot { FrameEnv* frame = nullptr; Runtime::FieldEntry* fe = nullptr; AbstractSlot* slot = nullptr; bool trapped = false; };
     struct ConstResolvedSlot { const FrameEnv* frame = nullptr; const Runtime::FieldEntry* fe = nullptr; const AbstractSlot* slot = nullptr; bool trapped = false; };
@@ -206,7 +213,8 @@ private:
     const Ast::Expr* resolve_ast_proto_expr(const AbstractValue& pval) const noexcept;
     void widen_frame_slots_for_recursion(FrameEnv& dst, const FrameEnv* rec_frame);
     void clobber_current_frame(FrameEnv& f);
-    EvalRes eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, size_t depth);
+    EvalRes eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, size_t depth,
+                                const Ast::AstProtoVal* target = nullptr);
     EvalRes eval_proto(const Ast::Expr* site, const AbstractValue& pval, FrameStack& fs, size_t depth);
     std::optional<Diagnostic::Kind> check_int_ub(const Runtime::IntBinOp& op, Runtime::Value av, Runtime::Value bv) const noexcept;
     EvalRes eval_intrinsic_abs(const Ast::Expr* site, const Runtime::IntrinsicSpec& spec, FrameStack& fs, size_t depth);
