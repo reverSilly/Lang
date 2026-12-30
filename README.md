@@ -1,6 +1,6 @@
 # Lang
 
-一门追求极简 Core、严格分层、零魔法与可自举的编程语言，包含 C++23 解释器、自举 Layer 1 标准库、Core AST 优化管线（`AstInline` / `AstConstProp`）、Soufflé 2.5 静态分析与 LLVM 18 AOT 后端。
+一门追求极简 Core、严格分层、零魔法与可自举的编程语言，包含 C++23 解释器、自举 Layer 1 标准库、Core AST 优化管线（`PartialEval` / `AstConstProp`）、Soufflé 2.5 静态分析与 LLVM 18 AOT 后端。
 
 ## 核心设计理念
 
@@ -17,7 +17,7 @@ compiler/           # C++23 编译器与运行时（严格无环模块边界，�
   runtime/          # 统一求值底座（CoreAbi、PureOps、FieldMap、Shape、FrameStack、ProtoDesc、Prototype、FfiDispatch、Runtime、CliArgs、AstValueBridge）
   parser/           # PEG 引擎与 Layer 0 解析器
   eval/             # 纯 Core 树遍历解释器（Evaluator）
-  opt/              # Core AST 部分求值与优化（AstInline、AstConstProp）
+  opt/              # Core AST 部分求值与优化（PartialEval、AstConstProp）
   analysis/         # AstIndex、Soufflé 0-CFA 静态分析（static_analysis.dl）与 C++ 桥接
   aot/              # AOT 运行时桥接与入口（AotBridge、aot_entry，零 Evaluator / cereal 依赖）
   backend/          # LLVM 18 AOT 代码生成（LlvmBackend、LlvmConstTable、LlvmIntrinsics、LlvmStaticFrame）

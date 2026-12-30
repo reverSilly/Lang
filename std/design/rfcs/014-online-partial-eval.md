@@ -1,8 +1,8 @@
 # RFC-014: 上下文敏感部分求值器（Context-Sensitive Partial Evaluator）
 
-* **状态**: Final v1.0（已通过评审 Approve with minor changes，可进入 Stage 0 实施）
+* **状态**: Stages 0–5 Implemented（`feat/rfc-014-online-pe`，待 §7.2 指标/基准收尾与合并）
 
-* **关联分支**: `dev`（基线 `be37ba1`）
+* **关联分支**: `feat/rfc-014-online-pe`（基线 `be37ba1`）
 
 * **前置背景**: RFC-007（SymbolicProto）、RFC-010（Immutable ConstPropAnalysis）、RFC-011（AST Expansion Explosion & Staged PE）、RFC-013（Static Frames / LLVM alloca）
 

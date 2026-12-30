@@ -23,7 +23,7 @@ compiler/
   runtime/    Unified evaluation substrate (CoreAbi, PureOps, FieldMap, Shape, FrameStack, ProtoDesc, Prototype, FfiDispatch, Runtime, CliArgs, AstValueBridge)
   parser/     PEG parser & Layer 0 frontend
   eval/       Pure Core tree-walking Evaluator
-  opt/        Core AST partial-evaluation & optimization passes (AstInline, AstConstProp)
+  opt/        Core AST partial-evaluation & optimization passes (PartialEval, AstConstProp)
   analysis/   AstIndex (canonical ExprId/ValueId/ShapeId via ShapeArena), Soufflé 0-CFA rules (static_analysis.dl) & StaticAnalysis C++ bridge
   aot/        AOT runtime bridge & entry (AotBridge, aot_entry — zero Evaluator / cereal)
   backend/    LLVM AOT lowering (LlvmBackend, LlvmConstTable, LlvmIntrinsics, LlvmStaticFrame)
