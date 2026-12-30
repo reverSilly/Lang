@@ -58,8 +58,9 @@ inline constexpr uint32_t slot_key_alloc(SlotKey k) noexcept {
 }
 
 struct EscapeSink {
-    // Frame-level escape uses alloc_id == 0 (next_alloc_id starts at 1).
+    // Frame-level escape/loss uses alloc_id == 0 (next_alloc_id starts at 1).
     std::unordered_set<SlotKey> escaped;
+    std::unordered_set<SlotKey> lost_provenance;
     std::unordered_set<SlotKey> live_slots;
     std::unordered_map<SlotKey, std::unordered_set<SlotKey>> deps;
     std::unordered_set<const Ast::Expr*> escaped_protos;
@@ -69,6 +70,8 @@ struct EscapeSink {
 
     void mark_frame_escaped(uint32_t fid);
     void mark_slot_escaped(SlotKey k);
+    void mark_frame_lost_provenance(uint32_t fid);
+    void mark_slot_lost_provenance(SlotKey k);
     void mark_slot_live(SlotKey k) { live_slots.insert(k); }
     void mark_proto_escaped(const Ast::Expr* ast) {
         if (ast && escaped_protos.insert(ast).second) {
@@ -80,10 +83,20 @@ struct EscapeSink {
     bool is_slot_escaped(SlotKey k) const noexcept {
         return escaped.contains(k) || is_frame_escaped(slot_key_frame(k));
     }
+    bool is_frame_lost_provenance(uint32_t fid) const noexcept {
+        return lost_provenance.contains(make_frame_key(fid));
+    }
+    bool is_slot_lost_provenance(SlotKey k) const noexcept {
+        return lost_provenance.contains(k) || is_frame_lost_provenance(slot_key_frame(k));
+    }
+    bool is_slot_aliased_or_escaped(SlotKey k) const noexcept {
+        return is_slot_escaped(k) || is_slot_lost_provenance(k);
+    }
     bool is_slot_dead(SlotKey k) const noexcept {
-        return !live_slots.contains(k) && !is_slot_escaped(k);
+        return !live_slots.contains(k) && !is_slot_escaped(k) && !is_slot_lost_provenance(k);
     }
     void mark_value_escaped(const AbstractValue& v);
+    void mark_value_lost_provenance(const AbstractValue& v);
 };
 
 AbstractValue field_at_idx(const AbstractValue& av, Runtime::ShapeArena& shapes,
@@ -238,7 +251,7 @@ struct FrameStack {
                 }
                 bool any_slot_esc = false;
                 for (const auto& slot : cf.slot_vals) {
-                    if (sink->is_slot_escaped(make_slot_key(cf.frame_id, slot.alloc_id))) {
+                    if (sink->is_slot_aliased_or_escaped(make_slot_key(cf.frame_id, slot.alloc_id))) {
                         any_slot_esc = true;
                         break;
                     }
@@ -250,7 +263,7 @@ struct FrameStack {
                     f.has_untracked_binds = true;
                     f.invalidate_shape_cache();
                     for (auto& slot : f.slot_vals) {
-                        if (sink->is_slot_escaped(make_slot_key(f.frame_id, slot.alloc_id))) {
+                        if (sink->is_slot_aliased_or_escaped(make_slot_key(f.frame_id, slot.alloc_id))) {
                             sink->mark_value_escaped(slot.value);
                             const Runtime::ShapeLayout* sl = slot.value.shape_layout(shapes);
                             slot.value = !sl ? AbstractValue::top()

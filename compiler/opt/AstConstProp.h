@@ -90,6 +90,16 @@ struct SymbolicProto {
     bool operator==(const SymbolicProto&) const noexcept = default;
 };
 
+// Result of evaluating a `#proto(FfiBindPtrDesc)` binder (RFC-014 Stage 4A).
+// Represents a Stage-2 bound callable (`ffi.bound_ptr`), preserving ABI and
+// return shape while decoupling binder evaluation from bound invocation.
+struct SymbolicBoundFfi {
+    uint64_t args_shape_addr = 0;
+    uint64_t ret_shape_addr = 0;
+    Runtime::SymbolId cc = 0;
+    bool operator==(const SymbolicBoundFfi&) const noexcept = default;
+};
+
 // Sparse field_idx-sorted known sub-fields; empty = all unknown (zero heap alloc).
 // Special members are defined inline after `ShapedField` is complete so neither
 // `std::vector<ShapedField>` nor `std::variant<..., ShapedValue, ...>` instantiates
@@ -111,7 +121,7 @@ struct AbstractValue {
     struct Bottom {};
     struct Top {};
 
-    std::variant<Bottom, Runtime::Value, SymbolicFrame, SymbolicSlot, SymbolicAddr, SymbolicProto, ShapedValue, Top> data = Bottom{};
+    std::variant<Bottom, Runtime::Value, SymbolicFrame, SymbolicSlot, SymbolicAddr, SymbolicProto, SymbolicBoundFfi, ShapedValue, Top> data = Bottom{};
 
     static AbstractValue bottom() noexcept { return {Bottom{}}; }
     static AbstractValue top() noexcept { return {Top{}}; }
@@ -122,6 +132,9 @@ struct AbstractValue {
     static AbstractValue sym_slot(SymbolicSlot s) { return {std::move(s)}; }
     static AbstractValue sym_addr(const Runtime::ShapeLayout* sl = nullptr) noexcept { return {SymbolicAddr{sl}}; }
     static AbstractValue sym_proto(const Runtime::ProtoDescObject* d) noexcept { return {SymbolicProto{d}}; }
+    static AbstractValue sym_bound_ffi(uint64_t args_shape, uint64_t ret_shape, Runtime::SymbolId cc) noexcept {
+        return {SymbolicBoundFfi{args_shape, ret_shape, cc}};
+    }
     static AbstractValue shaped(const Runtime::ShapeLayout* sl);
     static AbstractValue shaped(const Runtime::ShapeLayout* sl, std::vector<ShapedField> f);
 

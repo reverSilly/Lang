@@ -21,6 +21,7 @@ const ShapeLayout* AbstractValue::shape_layout(const ShapeArena& shapes) const n
         [&](const SymbolicSlot&) -> const ShapeLayout* { return reinterpret_cast<const ShapeLayout*>(shapes.pointer_shape); },
         [&](const SymbolicAddr&) -> const ShapeLayout* { return reinterpret_cast<const ShapeLayout*>(shapes.raw8_shape); },
         [&](const SymbolicProto&) -> const ShapeLayout* { return reinterpret_cast<const ShapeLayout*>(shapes.prototype_shape); },
+        [&](const SymbolicBoundFfi&) -> const ShapeLayout* { return reinterpret_cast<const ShapeLayout*>(shapes.prototype_shape); },
         [](const ShapedValue& sv) -> const ShapeLayout* { return sv.layout; },
     }, data);
 }
@@ -96,6 +97,33 @@ void EscapeSink::mark_slot_escaped(SlotKey k) {
     drain_escape_worklist(*this, wl);
 }
 
+static void drain_lost_provenance_worklist(EscapeSink& sink, std::vector<SlotKey>& wl) {
+    while (!wl.empty()) {
+        const SlotKey cur = wl.back();
+        wl.pop_back();
+        if (!sink.lost_provenance.insert(cur).second) continue;
+        auto it = sink.deps.find(cur);
+        if (it != sink.deps.end()) {
+            for (SlotKey t : it->second) {
+                if (!sink.lost_provenance.contains(t)) wl.push_back(t);
+            }
+        }
+    }
+}
+
+void EscapeSink::mark_frame_lost_provenance(uint32_t fid) {
+    const SlotKey fk = make_frame_key(fid);
+    if (lost_provenance.contains(fk)) return;
+    std::vector<SlotKey> wl{fk};
+    drain_lost_provenance_worklist(*this, wl);
+}
+
+void EscapeSink::mark_slot_lost_provenance(SlotKey k) {
+    if (lost_provenance.contains(k)) return;
+    std::vector<SlotKey> wl{k};
+    drain_lost_provenance_worklist(*this, wl);
+}
+
 void EscapeSink::record_store(SlotKey dst, const AbstractValue& val) {
     if (!has_value_targets(val)) return;
     std::vector<SlotKey> targets;
@@ -103,6 +131,9 @@ void EscapeSink::record_store(SlotKey dst, const AbstractValue& val) {
     if (is_slot_escaped(dst)) {
         drain_escape_worklist(*this, targets);
         return;
+    }
+    if (is_slot_lost_provenance(dst)) {
+        drain_lost_provenance_worklist(*this, targets);
     }
     const uint32_t dst_fid = slot_key_frame(dst);
     const SlotKey dst_fk = make_frame_key(dst_fid);
@@ -156,6 +187,25 @@ void EscapeSink::mark_value_escaped(const AbstractValue& v) {
         scan_value_for_escaped_protos(*this, cv->shape(), cv->ptr);
     } else if (const auto* sv = std::get_if<ShapedValue>(&v.data)) {
         for (const auto& [_, fv] : sv->known_fields) mark_value_escaped(fv);
+    }
+}
+
+void EscapeSink::mark_value_lost_provenance(const AbstractValue& v) {
+    if (const auto* sf = std::get_if<SymbolicFrame>(&v.data)) {
+        mark_frame_lost_provenance(sf->frame_id);
+    } else if (const auto* ss = std::get_if<SymbolicSlot>(&v.data)) {
+        if (ss->alloc_id != 0) mark_slot_lost_provenance(make_slot_key(ss->frame_id, ss->alloc_id));
+        else mark_frame_lost_provenance(ss->frame_id);
+    } else if (const auto* sp = std::get_if<SymbolicProto>(&v.data)) {
+        if (sp->desc) {
+            if (const auto* ap = std::get_if<Runtime::AstProtoDesc>(&sp->desc->payload); ap && ap->ast) {
+                mark_proto_escaped(ap->ast.get());
+            }
+        }
+    } else if (const auto* cv = std::get_if<Runtime::Value>(&v.data)) {
+        scan_value_for_escaped_protos(*this, cv->shape(), cv->ptr);
+    } else if (const auto* sv = std::get_if<ShapedValue>(&v.data)) {
+        for (const auto& [_, fv] : sv->known_fields) mark_value_lost_provenance(fv);
     }
 }
 
@@ -373,7 +423,7 @@ AbstractValue write_field_at(Utility::VirtualStack& pool, const ConstPropOptions
     const ShapeLayout* sl = root.shape_layout(shapes);
     const uint32_t idx = path[depth];
     if (!sl || idx >= sl->fields.count) {
-        if (sink) { sink->mark_value_escaped(root); sink->mark_value_escaped(new_val); }
+        if (sink) { sink->mark_value_lost_provenance(root); sink->mark_value_lost_provenance(new_val); }
         return AbstractValue::top();
     }
 
@@ -395,7 +445,7 @@ AbstractValue write_field_at(Utility::VirtualStack& pool, const ConstPropOptions
         }
     }
     if (depth >= opts.max_struct_depth || sl->fields.count > opts.max_struct_fields) {
-        if (sink) { sink->mark_value_escaped(root); sink->mark_value_escaped(sub_next); }
+        if (sink) { sink->mark_value_lost_provenance(root); sink->mark_value_lost_provenance(sub_next); }
         return AbstractValue::shaped(sl);
     }
     std::vector<ShapedField> known;
@@ -444,13 +494,13 @@ AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
     if (a.is_bottom()) return b;
     if (b.is_bottom()) return a;
     if (a.is_top() || b.is_top()) {
-        if (sink) { sink->mark_value_escaped(a); sink->mark_value_escaped(b); }
+        if (sink) { sink->mark_value_lost_provenance(a); sink->mark_value_lost_provenance(b); }
         return AbstractValue::top();
     }
 
     const ShapeLayout* sl = a.shape_layout(shapes);
     if (!sl || sl != b.shape_layout(shapes)) {
-        if (sink) { sink->mark_value_escaped(a); sink->mark_value_escaped(b); }
+        if (sink) { sink->mark_value_lost_provenance(a); sink->mark_value_lost_provenance(b); }
         return AbstractValue::top();
     }
     if (sl->size == 0) return AbstractValue::constant(Value{addr_of(sl), nullptr});
@@ -458,7 +508,7 @@ AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
     if (const auto* fa = std::get_if<SymbolicFrame>(&a.data)) {
         const auto* fb = std::get_if<SymbolicFrame>(&b.data);
         if (!fb || fa->frame_id != fb->frame_id) {
-            if (sink) { sink->mark_value_escaped(a); sink->mark_value_escaped(b); }
+            if (sink) { sink->mark_value_lost_provenance(a); sink->mark_value_lost_provenance(b); }
             return AbstractValue::shaped(sl);
         }
         if (fa->shape == fb->shape) return a;
@@ -491,7 +541,7 @@ AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
             pa->target_shape == pb->target_shape && pa->mutability == pb->mutability) {
             return a;
         }
-        if (sink) { sink->mark_value_escaped(a); sink->mark_value_escaped(b); }
+        if (sink) { sink->mark_value_lost_provenance(a); sink->mark_value_lost_provenance(b); }
         return AbstractValue::shaped(sl);
     }
     if (const auto* aa = std::get_if<SymbolicAddr>(&a.data)) {
@@ -517,6 +567,14 @@ AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
     if (std::holds_alternative<SymbolicProto>(b.data)) {
         return AbstractValue::shaped(sl);
     }
+    if (const auto* ba = std::get_if<SymbolicBoundFfi>(&a.data)) {
+        const auto* bb = std::get_if<SymbolicBoundFfi>(&b.data);
+        if (bb && *ba == *bb) return a;
+        return AbstractValue::shaped(sl);
+    }
+    if (std::holds_alternative<SymbolicBoundFfi>(b.data)) {
+        return AbstractValue::shaped(sl);
+    }
 
     const auto* ca = std::get_if<Value>(&a.data);
     const auto* cb = std::get_if<Value>(&b.data);
@@ -528,7 +586,7 @@ AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
     if ((!ca && !sa) || (!cb && !sb) || sl->is_leaf() ||
         depth >= opts.max_struct_depth || sl->fields.count > opts.max_struct_fields ||
         (sa && sa->known_fields.empty()) || (sb && sb->known_fields.empty())) {
-        if (sink) { sink->mark_value_escaped(a); sink->mark_value_escaped(b); }
+        if (sink) { sink->mark_value_lost_provenance(a); sink->mark_value_lost_provenance(b); }
         return AbstractValue::shaped(sl);
     }
 
@@ -541,16 +599,16 @@ AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
         size_t i = 0, j = 0;
         while (i < sa->known_fields.size() && j < sb->known_fields.size()) {
             if (sa->known_fields[i].first < sb->known_fields[j].first) {
-                if (sink) sink->mark_value_escaped(sa->known_fields[i].second);
+                if (sink) sink->mark_value_lost_provenance(sa->known_fields[i].second);
                 ++i;
             } else if (sa->known_fields[i].first > sb->known_fields[j].first) {
-                if (sink) sink->mark_value_escaped(sb->known_fields[j].second);
+                if (sink) sink->mark_value_lost_provenance(sb->known_fields[j].second);
                 ++j;
             } else { merge_idx(sa->known_fields[i].first); ++i; ++j; }
         }
         if (sink) {
-            while (i < sa->known_fields.size()) sink->mark_value_escaped(sa->known_fields[i++].second);
-            while (j < sb->known_fields.size()) sink->mark_value_escaped(sb->known_fields[j++].second);
+            while (i < sa->known_fields.size()) sink->mark_value_lost_provenance(sa->known_fields[i++].second);
+            while (j < sb->known_fields.size()) sink->mark_value_lost_provenance(sb->known_fields[j++].second);
         }
     } else if (sa || sb) {
         for (const auto& [idx, _] : (sa ? sa->known_fields : sb->known_fields)) {
@@ -833,6 +891,9 @@ bool abstract_values_equal(const ShapeArena& shapes, const AbstractValue& a, con
     }
     if (const auto* pa = std::get_if<SymbolicProto>(&a.data)) {
         return *pa == std::get<SymbolicProto>(b.data);
+    }
+    if (const auto* ba = std::get_if<SymbolicBoundFfi>(&a.data)) {
+        return *ba == std::get<SymbolicBoundFfi>(b.data);
     }
     const auto& sha = std::get<ShapedValue>(a.data);
     const auto& shb = std::get<ShapedValue>(b.data);

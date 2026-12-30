@@ -1,12 +1,14 @@
 #include "../ast/Ast.h"
 #include "../eval/Evaluator.h"
 #include "../opt/AstConstProp.h"
+#include "../opt/AstConstPropInternal.h"
 #include "../runtime/Runtime.h"
 #include "TestHelpers.h"
 
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <unordered_set>
 #include <vector>
@@ -1737,6 +1739,201 @@ void test_break_propagation_residuals() {
     }
 }
 
+
+static void test_symbolic_bound_ffi() {
+    using namespace Opt;
+
+    const Ast::AstShape raw8_sh{8, 8, {}};
+    const Ast::AstShape raw1_sh{1, 1, {}};
+    auto bind_desc = make_expr<ValueExpr>(AstValue{Ast::FfiBindPtrVal{"target_fn", raw8_sh, raw8_sh, "c"}});
+    auto field_of = [](std::string name) {
+        return B(BuiltinKind::Field, {B(BuiltinKind::This, {}), make_symbol_expr(std::move(name))});
+    };
+
+    // 1. Binder produces SymbolicBoundFfi (not SymbolicProto or const), preserving ABI & return shape.
+    //    Calling the bound callable preserves ret_shape_addr as ShapedValue (not Top).
+    {
+        auto bind_expr = B(BuiltinKind::Evaluate, {B(BuiltinKind::Proto, {bind_desc})});
+        auto call_expr = B(BuiltinKind::Evaluate, {B(BuiltinKind::Deref, {field_of("bound")})});
+        auto prog = RunBlk({
+            make_bind("target_fn", make_raw8(0x1234)),
+            make_bind("unused_sibling", make_raw8(99)),
+            make_bind("bound", bind_expr),
+            make_bind("res", call_expr),
+        });
+
+        ConstPropAnalysis a = analyze_ast(prog);
+        assert(a.rt != nullptr);
+        const auto& shapes = a.rt->shapes;
+        const ExprInfo* bind_info = a.info(bind_expr.get());
+        assert(bind_info != nullptr);
+        const auto* sbf = std::get_if<SymbolicBoundFfi>(&bind_info->value.data);
+        assert(sbf != nullptr);
+        assert(sbf->args_shape_addr == shapes.raw8_shape);
+        assert(sbf->ret_shape_addr == shapes.raw8_shape);
+        assert(sbf->cc == a.rt->symbols.intern("c"));
+        assert(!bind_info->value.is_const());
+        assert(bind_info->value.shape_layout(shapes) ==
+               reinterpret_cast<const Runtime::ShapeLayout*>(shapes.prototype_shape));
+
+        const ExprInfo* call_info = a.info(call_expr.get());
+        assert(call_info != nullptr);
+        assert(call_info->value.shape_layout(shapes) ==
+               reinterpret_cast<const Runtime::ShapeLayout*>(shapes.raw8_shape));
+        assert(!call_info->value.is_top());
+    }
+
+    // 2. Binder marks fn_slot live (not dead) without spuriously escaping an unrelated sibling slot.
+    {
+        auto prog = RunBlk({
+            make_bind("target_fn", make_raw8(0x1234)),
+            make_bind("unused_sibling", make_raw8(99)),
+            make_bind("bound", B(BuiltinKind::Evaluate, {B(BuiltinKind::Proto, {bind_desc})})),
+            make_break(make_raw8(0)),
+        });
+        ConstPropAnalysis a = analyze_ast(prog);
+        RewriteResult rw = rewrite_ast(prog, a);
+        // Only unused_sibling (and possibly bound) should be eliminated; target_fn stays live.
+        assert(rw.stats.eliminated_dead_binds >= 1);
+        auto check_has_sym = [&](const Ast::ExprPtr& root, const std::string& target) {
+            bool found = false;
+            std::function<void(const Ast::ExprPtr&)> walk = [&](const Ast::ExprPtr& e) {
+                if (!e || found) return;
+                if (const auto* ve = std::get_if<ValueExpr>(&e->node)) {
+                    if (const auto* sv = std::get_if<SymbolVal>(&ve->value.data); sv && sv->name == target) {
+                        found = true;
+                        return;
+                    }
+                    if (const auto* ap = std::get_if<AstProtoVal>(&ve->value.data)) {
+                        walk(ap->ast);
+                    }
+                } else if (const auto* be = std::get_if<BuiltinExpr>(&e->node)) {
+                    for (const auto& arg : be->args) walk(arg);
+                } else if (const auto* se = std::get_if<SequenceExpr>(&e->node)) {
+                    for (const auto& item : se->items) walk(item);
+                }
+            };
+            walk(root);
+            return found;
+        };
+        assert(check_has_sym(rw.root, "target_fn"));
+        assert(!check_has_sym(rw.root, "unused_sibling"));
+    }
+
+    // 3. Lattice join / equality on SymbolicBoundFfi.
+    {
+        Runtime::RuntimeContext rt;
+        const Runtime::SymbolId fn_sym = rt.symbols.intern("target_fn");
+        const Runtime::SymbolId cc_sym = rt.symbols.intern("c");
+        const uint64_t other_desc_addr = rt.proto_descs.intern_ffi_bind_ptr(
+            Runtime::FfiBindPtrSpec{fn_sym, rt.shapes.raw8_shape, rt.shapes.raw1_shape, cc_sym});
+
+        ConstPropOptions opts;
+        AbstractValue v1 = AbstractValue::sym_bound_ffi(rt.shapes.raw8_shape, rt.shapes.raw8_shape, cc_sym);
+        AbstractValue v1b = AbstractValue::sym_bound_ffi(rt.shapes.raw8_shape, rt.shapes.raw8_shape, cc_sym);
+        AbstractValue v2 = AbstractValue::sym_bound_ffi(rt.shapes.raw8_shape, rt.shapes.raw1_shape, cc_sym);
+        AbstractValue vp = AbstractValue::sym_proto(rt.proto_descs.get(other_desc_addr));
+
+        assert(Opt::Detail::abstract_values_equal(rt.shapes, v1, v1b));
+        assert(!Opt::Detail::abstract_values_equal(rt.shapes, v1, v2));
+        assert(!Opt::Detail::abstract_values_equal(rt.shapes, v1, vp));
+
+        AbstractValue j_same = Opt::Detail::join_values(rt.shapes, opts, v1, v1b);
+        assert(std::holds_alternative<SymbolicBoundFfi>(j_same.data));
+
+        AbstractValue j_diff = Opt::Detail::join_values(rt.shapes, opts, v1, v2);
+        assert(std::holds_alternative<ShapedValue>(j_diff.data));
+        assert(j_diff.shape_layout(rt.shapes) ==
+               reinterpret_cast<const Runtime::ShapeLayout*>(rt.shapes.prototype_shape));
+
+        AbstractValue j_mixed = Opt::Detail::join_values(rt.shapes, opts, v1, vp);
+        assert(std::holds_alternative<ShapedValue>(j_mixed.data));
+        assert(j_mixed.shape_layout(rt.shapes) ==
+               reinterpret_cast<const Runtime::ShapeLayout*>(rt.shapes.prototype_shape));
+    }
+    (void)raw1_sh;
+}
+
+
+static void test_escape_live_lost_provenance_decoupling() {
+    using namespace Opt;
+    Runtime::RuntimeContext rt;
+    const auto* raw8 = reinterpret_cast<const Runtime::ShapeLayout*>(rt.shapes.raw8_shape);
+    ConstPropOptions opts;
+
+    // 1. Joining two distinct SymbolicSlots sets lost_provenance (not escaped),
+    //    keeps both non-dead, and marks both aliased_or_escaped.
+    {
+        Detail::EscapeSink sink;
+        sink.shapes = &rt.shapes;
+        sink.proto_descs = &rt.proto_descs;
+
+        AbstractValue sa = AbstractValue::sym_slot({1, 0, 1, {}, raw8, 0});
+        AbstractValue sb = AbstractValue::sym_slot({1, 8, 2, {}, raw8, 0});
+        AbstractValue j = Detail::join_values(rt.shapes, opts, sa, sb, 0, &sink);
+        assert(std::holds_alternative<ShapedValue>(j.data));
+
+        const Detail::SlotKey ka = Detail::make_slot_key(1, 1);
+        const Detail::SlotKey kb = Detail::make_slot_key(1, 2);
+        assert(!sink.is_slot_escaped(ka));
+        assert(!sink.is_slot_escaped(kb));
+        assert(sink.is_slot_lost_provenance(ka));
+        assert(sink.is_slot_lost_provenance(kb));
+        assert(sink.is_slot_aliased_or_escaped(ka));
+        assert(sink.is_slot_aliased_or_escaped(kb));
+        assert(!sink.is_slot_dead(ka));
+        assert(!sink.is_slot_dead(kb));
+
+        // Storing a third slot into a lost_provenance slot propagates lost_provenance, not escaped.
+        const Detail::SlotKey kc = Detail::make_slot_key(1, 3);
+        AbstractValue sc = AbstractValue::sym_slot({1, 16, 3, {}, raw8, 0});
+        sink.record_store(ka, sc);
+        assert(sink.is_slot_lost_provenance(kc));
+        assert(!sink.is_slot_escaped(kc));
+        assert(!sink.is_slot_dead(kc));
+    }
+
+    // 2. End-to-end: dynamic branch merging two slots keeps both alive after rewrite.
+    {
+        auto field_of = [](std::string name) {
+            return B(BuiltinKind::Field, {B(BuiltinKind::This, {}), make_symbol_expr(std::move(name))});
+        };
+        auto prog = RunBlk({
+            make_bind("a", make_raw8(11)),
+            make_bind("b", make_raw8(22)),
+            make_bind("p", B(BuiltinKind::Branch, {
+                DynCond(),
+                P(field_of("a")),
+                P(field_of("b")),
+            })),
+            make_break(B(BuiltinKind::Deref, {B(BuiltinKind::Deref, {field_of("p")})})),
+        });
+        ConstPropAnalysis a = analyze_ast(prog);
+        RewriteResult rw = rewrite_ast(prog, a);
+        auto has_sym = [&](const Ast::ExprPtr& root, const std::string& target) {
+            bool found = false;
+            std::function<void(const Ast::ExprPtr&)> walk = [&](const Ast::ExprPtr& e) {
+                if (!e || found) return;
+                if (const auto* ve = std::get_if<ValueExpr>(&e->node)) {
+                    if (const auto* sv = std::get_if<SymbolVal>(&ve->value.data); sv && sv->name == target) {
+                        found = true;
+                    } else if (const auto* ap = std::get_if<AstProtoVal>(&ve->value.data)) {
+                        walk(ap->ast);
+                    }
+                } else if (const auto* be = std::get_if<BuiltinExpr>(&e->node)) {
+                    for (const auto& arg : be->args) walk(arg);
+                } else if (const auto* se = std::get_if<SequenceExpr>(&e->node)) {
+                    for (const auto& item : se->items) walk(item);
+                }
+            };
+            walk(root);
+            return found;
+        };
+        assert(has_sym(rw.root, "a"));
+        assert(has_sym(rw.root, "b"));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1764,6 +1961,8 @@ int main() {
     test_recursive_entry_specialization();
     test_self_recursive_proto_rewrite_no_split();
     test_break_propagation_residuals();
+    test_symbolic_bound_ffi();
+    test_escape_live_lost_provenance_decoupling();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;
 }

@@ -764,10 +764,18 @@ EvalRes Analyzer::eval_proto(const Ast::Expr* site, const AbstractValue& pval, F
                     if (!ap.ast) return {AbstractValue::top(), false};
                     return eval_ast_proto_body(ap.ast.get(), fs, depth);
                 },
-                [&](const FfiBindPtrDesc&) -> EvalRes {
+                [&](const FfiBindPtrDesc& fb) -> EvalRes {
                     fs.mark_external_effect();
-                    escape.mark_frame_escaped(fs.cur().frame_id);
-                    return {AbstractValue::shaped(sl_of(rt.shapes.prototype_shape)), false};
+                    const FrameEnv& cur = fs.cur();
+                    const FieldEntry* fe = (!cur.has_untracked_binds && !cur.has_untracked_layout)
+                        ? cur.dyn.field(fb.spec.fn_slot)
+                        : nullptr;
+                    if (fe && fe->is_bound()) {
+                        escape.mark_slot_live(make_slot_key(cur.frame_id, cur.slot_for(*fe).alloc_id));
+                    } else {
+                        escape.mark_frame_escaped(cur.frame_id);
+                    }
+                    return {AbstractValue::sym_bound_ffi(fb.spec.args_shape_addr, fb.spec.ret_shape_addr, fb.spec.cc), false};
                 },
                 [&](const FfiExternDesc& fe) -> EvalRes {
                     fs.mark_external_effect();
@@ -783,6 +791,15 @@ EvalRes Analyzer::eval_proto(const Ast::Expr* site, const AbstractValue& pval, F
                     return {AbstractValue::top(), false};
                 },
             }, sp->desc->payload);
+        }
+        if (const auto* sbf = std::get_if<SymbolicBoundFfi>(&pval.data)) {
+            invalidate_loops();
+            fs.mark_external_effect();
+            escape.mark_frame_escaped(fs.cur().frame_id);
+            for (const auto& slot : fs.cur().slot_vals) escape.mark_value_escaped(slot.value);
+            fs.weaken_all_mut(rt.shapes, &escape);
+            uint64_t ret_addr = sbf->ret_shape_addr;
+            return {ret_addr ? AbstractValue::shaped(sl_of(ret_addr)) : AbstractValue::top(), false};
         }
         invalidate_loops();
         has_unknown_call_ = true;
