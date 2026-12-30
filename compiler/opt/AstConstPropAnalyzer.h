@@ -121,7 +121,8 @@ public:
     bool eval_bound_loop(const Ast::ExprPtr& bind, const Ast::ExprPtr& call, const Ast::ExprPtr& drop,
                          FrameStack& fs, size_t depth, Ast::ExprPtr& residual_bind);
     bool eval_mutual_scc(const Ast::SequenceExpr& seq, size_t eval_idx, FrameStack& fs, size_t depth,
-                         std::optional<std::vector<Ast::ExprPtr>>& items, EvalRes& out_res);
+                         std::optional<std::vector<Ast::ExprPtr>>& items,
+                         std::vector<std::optional<size_t>>& orig_to_res, EvalRes& out_res);
     bool eval_seed_loop(const Ast::ExprPtr& body, std::span<EvalRes> args, FrameStack& fs, size_t depth);
     std::optional<EvalRes> eval_local_call(Runtime::SymbolId sym, const Ast::ExprPtr& code, FrameStack& fs, size_t depth);
     bool is_backedge(const Ast::BuiltinExpr& call, const FrameEnv& frame) const;

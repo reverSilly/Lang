@@ -107,9 +107,10 @@ struct SymbolicBoundFfi {
 struct ShapedValue {
     const Runtime::ShapeLayout* layout = nullptr;
     std::vector<ShapedField> known_fields;
+    std::vector<uint64_t> lost_origins;
 
     ShapedValue() noexcept;
-    ShapedValue(const Runtime::ShapeLayout* l, std::vector<ShapedField> f) noexcept;
+    ShapedValue(const Runtime::ShapeLayout* l, std::vector<ShapedField> f, std::vector<uint64_t> o = {}) noexcept;
     ShapedValue(const ShapedValue&);
     ShapedValue(ShapedValue&&) noexcept;
     ShapedValue& operator=(const ShapedValue&);
@@ -136,7 +137,7 @@ struct AbstractValue {
         return {SymbolicBoundFfi{args_shape, ret_shape, cc}};
     }
     static AbstractValue shaped(const Runtime::ShapeLayout* sl);
-    static AbstractValue shaped(const Runtime::ShapeLayout* sl, std::vector<ShapedField> f);
+    static AbstractValue shaped(const Runtime::ShapeLayout* sl, std::vector<ShapedField> f, std::vector<uint64_t> o = {});
 
     bool is_bottom() const noexcept { return std::holds_alternative<Bottom>(data); }
     bool is_top() const noexcept { return std::holds_alternative<Top>(data); }
@@ -151,8 +152,8 @@ struct ShapedField {
 };
 
 inline ShapedValue::ShapedValue() noexcept = default;
-inline ShapedValue::ShapedValue(const Runtime::ShapeLayout* l, std::vector<ShapedField> f) noexcept
-    : layout(l), known_fields(std::move(f)) {}
+inline ShapedValue::ShapedValue(const Runtime::ShapeLayout* l, std::vector<ShapedField> f, std::vector<uint64_t> o) noexcept
+    : layout(l), known_fields(std::move(f)), lost_origins(std::move(o)) {}
 inline ShapedValue::ShapedValue(const ShapedValue&) = default;
 inline ShapedValue::ShapedValue(ShapedValue&&) noexcept = default;
 inline ShapedValue& ShapedValue::operator=(const ShapedValue&) = default;
@@ -162,8 +163,8 @@ inline ShapedValue::~ShapedValue() = default;
 inline AbstractValue AbstractValue::shaped(const Runtime::ShapeLayout* sl) {
     return {ShapedValue{sl, {}}};
 }
-inline AbstractValue AbstractValue::shaped(const Runtime::ShapeLayout* sl, std::vector<ShapedField> f) {
-    return {ShapedValue{sl, std::move(f)}};
+inline AbstractValue AbstractValue::shaped(const Runtime::ShapeLayout* sl, std::vector<ShapedField> f, std::vector<uint64_t> o) {
+    return {ShapedValue{sl, std::move(f), std::move(o)}};
 }
 
 struct FrameSummary {

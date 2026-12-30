@@ -204,7 +204,10 @@ void test_branch_pruning_and_guards() {
     assert(local.changed && std::holds_alternative<ValueExpr>(local.root->node));
     assert(eval_snap(local.root).u64() == 42);
     auto exit = S({make_raw1(0), make_break(make_raw8(7)), br_pure});
-    assert(Opt::partial_eval(exit).root == exit);
+    auto r_exit = Opt::partial_eval(exit);
+    assert(r_exit.changed);
+    const auto* exit_b = std::get_if<BuiltinExpr>(&r_exit.root->node);
+    assert(exit_b && exit_b->kind == BuiltinKind::Break);
     auto r_pure = check_equiv(br_pure, 42);
     assert(std::holds_alternative<ValueExpr>(r_pure.root->node));
 
@@ -1891,6 +1894,30 @@ static void test_escape_live_lost_provenance_decoupling() {
         assert(sink.is_slot_lost_provenance(kc));
         assert(!sink.is_slot_escaped(kc));
         assert(!sink.is_slot_dead(kc));
+
+        // Subsequent escape of the joined pointer escalates BOTH original slots to escaped.
+        sink.mark_value_escaped(j);
+        assert(sink.is_slot_escaped(ka));
+        assert(sink.is_slot_escaped(kb));
+    }
+
+    // 1b. Storing a joined pointer into an escaped slot also promotes both origins to escaped.
+    {
+        Detail::EscapeSink sink;
+        sink.shapes = &rt.shapes;
+        sink.proto_descs = &rt.proto_descs;
+        AbstractValue sa = AbstractValue::sym_slot({1, 0, 1, {}, raw8, 0});
+        AbstractValue sb = AbstractValue::sym_slot({1, 8, 2, {}, raw8, 0});
+        AbstractValue j = Detail::join_values(rt.shapes, opts, sa, sb, 0, &sink);
+        const Detail::SlotKey ka = Detail::make_slot_key(1, 1);
+        const Detail::SlotKey kb = Detail::make_slot_key(1, 2);
+        const Detail::SlotKey ext = Detail::make_slot_key(99, 1);
+        sink.mark_slot_escaped(ext);
+        assert(!sink.is_slot_escaped(ka));
+        assert(!sink.is_slot_escaped(kb));
+        sink.record_store(ext, j);
+        assert(sink.is_slot_escaped(ka));
+        assert(sink.is_slot_escaped(kb));
     }
 
     // 2. End-to-end: dynamic branch merging two slots keeps both alive after rewrite.
@@ -1931,6 +1958,29 @@ static void test_escape_live_lost_provenance_decoupling() {
         };
         assert(has_sym(rw.root, "a"));
         assert(has_sym(rw.root, "b"));
+    }
+
+    // 3. End-to-end: returning a joined pointer to local slots from #block marks frame_escaped.
+    {
+        auto field_of = [](std::string name) {
+            return B(BuiltinKind::Field, {B(BuiltinKind::This, {}), make_symbol_expr(std::move(name))});
+        };
+        auto leak_blk = make_block(S({
+            make_bind("a", make_raw8(11)),
+            make_bind("b", make_raw8(22)),
+            make_break(B(BuiltinKind::Branch, {
+                DynCond(),
+                P(field_of("a")),
+                P(field_of("b")),
+            })),
+        }));
+        auto prog = RunBlk({
+            make_bind("leaked", make_deref(leak_blk)),
+            make_break(make_raw8(0)),
+        });
+        ConstPropAnalysis a = analyze_ast(prog);
+        const FrameSummary* fsum = a.frame(leak_blk.get());
+        assert(fsum != nullptr && fsum->frame_escaped);
     }
 }
 
@@ -2054,6 +2104,81 @@ static void test_stage4c_ffi_clobber_refinement() {
         ConstPropAnalysis a = analyze_ast(prog);
         RewriteResult rw = rewrite_ast(prog, a);
         assert(has_sym(rw.root, "sib"));
+    }
+
+    // 5. Immutable slot whose pointer is passed to an exact-arg FFI call must be weakened
+    //    (cannot keep reusing stale constant), while an unpassed immutable sibling stays constant.
+    {
+        const Ast::AstShape unit_sh{0, 1, {}};
+        const Ast::AstShape raw1_sh{1, 1, {}};
+        const Ast::AstShape ptr_sh{24, 8, {
+            Ast::AstField{"addr", 0, raw8_sh, 0},
+            Ast::AstField{"shape_ptr", 8, raw8_sh, 0},
+            Ast::AstField{"mutability", 16, raw1_sh, 0},
+            Ast::AstField{"__ptr_tag", 17, unit_sh, 0},
+        }};
+        const Ast::AstShape args_one_ptr{24, 8, {Ast::AstField{"0", 0, ptr_sh, 0}}};
+        auto ffi_ptr_desc = make_expr<ValueExpr>(AstValue{Ast::FfiExternVal{"", "ext_ptr", args_one_ptr, raw8_sh, "c"}});
+        auto call_blk = B(BuiltinKind::Block, {
+            B(BuiltinKind::Proto, {ffi_ptr_desc}),
+            make_raw1(0),
+            make_symbol_expr("0"), field_of("outer_imm"), make_raw1(0),
+        });
+        auto after_esc_imm = make_deref(field_of("outer_imm"));
+        auto after_clean_imm = make_deref(field_of("other_imm"));
+        auto prog = RunBlk({
+            make_bind("outer_imm", make_raw8(7)),
+            make_bind("other_imm", make_raw8(99)),
+            call_blk,
+            make_bind("r1", after_esc_imm),
+            make_bind("r2", after_clean_imm),
+            make_break(make_deref(field_of("r1"))),
+        });
+        ConstPropAnalysis a = analyze_ast(prog);
+        assert(a.rt != nullptr);
+        const ExprInfo* r1_info = a.info(after_esc_imm.get());
+        assert(r1_info != nullptr && !r1_info->value.is_const());
+        assert(a.const_as<uint64_t>(after_clean_imm.get(), a.rt->shapes.raw8_shape) == 99ULL);
+    }
+
+    // 6. Joined pointer (lost_provenance origins) passed to FFI escalates BOTH source slots
+    //    to escaped and weakens them.
+    {
+        const Ast::AstShape unit_sh{0, 1, {}};
+        const Ast::AstShape raw1_sh{1, 1, {}};
+        const Ast::AstShape ptr_sh{24, 8, {
+            Ast::AstField{"addr", 0, raw8_sh, 0},
+            Ast::AstField{"shape_ptr", 8, raw8_sh, 0},
+            Ast::AstField{"mutability", 16, raw1_sh, 0},
+            Ast::AstField{"__ptr_tag", 17, unit_sh, 0},
+        }};
+        const Ast::AstShape args_one_ptr{24, 8, {Ast::AstField{"0", 0, ptr_sh, 0}}};
+        auto ffi_ptr_desc = make_expr<ValueExpr>(AstValue{Ast::FfiExternVal{"", "ext_ptr2", args_one_ptr, raw8_sh, "c"}});
+        auto joined_p = B(BuiltinKind::Branch, {
+            DynCond(),
+            P(field_of("a")),
+            P(field_of("b")),
+        });
+        auto call_blk = B(BuiltinKind::Block, {
+            B(BuiltinKind::Proto, {ffi_ptr_desc}),
+            make_raw1(0),
+            make_symbol_expr("0"), make_deref(field_of("p")), make_raw1(0),
+        });
+        auto read_a = make_deref(field_of("a"));
+        auto read_b = make_deref(field_of("b"));
+        auto prog = RunBlk({
+            make_bind("a", make_raw8(11)),
+            make_bind("b", make_raw8(22)),
+            make_bind("p", joined_p),
+            call_blk,
+            make_bind("ra", read_a),
+            make_bind("rb", read_b),
+            make_break(make_deref(field_of("ra"))),
+        });
+        ConstPropAnalysis a = analyze_ast(prog);
+        assert(a.rt != nullptr);
+        assert(a.info(read_a.get()) && !a.info(read_a.get())->value.is_const());
+        assert(a.info(read_b.get()) && !a.info(read_b.get())->value.is_const());
     }
 }
 
@@ -2210,6 +2335,45 @@ static void test_stage4d_recursive_block_ret_shape() {
         const FrameSummary* fsum = a.frame(outer_call.get());
         assert(fsum != nullptr && fsum->frame_escaped);
     }
+
+    // 5. Differential execution equivalence: partial_eval on a terminating recursive #block
+    //    returning uniform raw8 preserves runtime result.
+    {
+        auto rec_term_body = S({
+            B(BuiltinKind::Branch, {
+                I(AstCmpOp{CmpKind::EqBytes, 8, "n", "z"}),
+                P(B(BuiltinKind::Break, {make_raw8(42)})),
+                P(S({
+                    make_bind("n1", I(AstIntBinOp{IntBinKind::Sub, 8, "n", "one"})),
+                    make_bind("r", make_deref(B(BuiltinKind::Block, {
+                        B(BuiltinKind::Proto, {B(BuiltinKind::Deref, {field_of("self")})}),
+                        make_raw1(0),
+                        make_symbol_expr("self"), make_deref(field_of("self")), make_raw1(0),
+                        make_symbol_expr("n"), make_deref(field_of("n1")), make_raw1(0),
+                        make_symbol_expr("z"), make_raw8(0), make_raw1(0),
+                        make_symbol_expr("one"), make_raw8(1), make_raw1(0),
+                    }))),
+                    B(BuiltinKind::Break, {make_deref(field_of("r"))}),
+                })),
+            }),
+        });
+        auto desc = make_expr<ValueExpr>(AstValue(AstProtoVal{rec_term_body}));
+        auto prog = RunBlk({
+            make_bind("ans", make_deref(B(BuiltinKind::Block, {
+                B(BuiltinKind::Proto, {desc}),
+                make_raw1(0),
+                make_symbol_expr("self"), desc, make_raw1(0),
+                make_symbol_expr("n"), make_raw8(3), make_raw1(0),
+                make_symbol_expr("z"), make_raw8(0), make_raw1(0),
+                make_symbol_expr("one"), make_raw8(1), make_raw1(0),
+            }))),
+            make_break(make_deref(field_of("ans"))),
+        });
+        assert(eval_snap(prog).u64() == 42);
+        auto pe = Opt::partial_eval(prog);
+        assert(eval_snap(pe.root).u64() == 42);
+        assert(eval_snap(Opt::const_propagation(prog).root).u64() == 42);
+    }
 }
 
 static void test_stage5_ctfe_and_mutual_scc() {
@@ -2303,7 +2467,7 @@ static void test_stage5_ctfe_and_mutual_scc() {
     // 3. Mutual-recursion SCC (even <-> odd): folds immutable constant in both members,
     //    preserves termination condition, rejects atomically on data exposure or budget.
     {
-        auto make_scc_prog = [&](bool expose_peer) {
+        auto make_scc_prog = [&](bool expose_peer, bool leading_discard = false) {
             auto call_even = B(K::Evaluate, {B(K::Proto, {make_deref_field("even")})});
             auto call_odd = B(K::Evaluate, {B(K::Proto, {make_deref_field("odd")})});
             auto fold_k = []() { return I(AstIntBinOp{IntBinKind::Add, 8, "c1", "c2"}); };
@@ -2333,23 +2497,25 @@ static void test_stage5_ctfe_and_mutual_scc() {
             });
             auto even_val = make_expr<ValueExpr>(AstValue(AstProtoVal{even_body}));
             auto odd_val = make_expr<ValueExpr>(AstValue(AstProtoVal{odd_body}));
-            return RunBlk({
+            std::vector<Ast::ExprPtr> seq{
                 make_bind("c1", make_raw8(10)),
                 make_bind("c2", make_raw8(20)),
-                make_bind("i", make_raw8(0), 1),
-                make_bind("limit", make_raw8(4)),
-                make_bind("step", make_raw8(1)),
-                make_bind("out", make_raw8(0), 1),
-                make_bind("bonus", make_raw8(0), 1),
-                make_bind("bonus2", make_raw8(0), 1),
-                make_bind("saved", make_expr<ValueExpr>(AstValue(AstProtoVal{make_raw8(0)})), 1),
-                make_bind("even", even_val),
-                make_bind("odd", odd_val),
-                call_even,
-                B(K::Drop, {make_this_field("even")}),
-                B(K::Drop, {make_this_field("odd")}),
-                make_break(I(AstIntBinOp{IntBinKind::Add, 8, "out", "bonus"})),
-            });
+            };
+            if (leading_discard) seq.push_back(fold_k());
+            seq.push_back(make_bind("i", make_raw8(0), 1));
+            seq.push_back(make_bind("limit", make_raw8(4)));
+            seq.push_back(make_bind("step", make_raw8(1)));
+            seq.push_back(make_bind("out", make_raw8(0), 1));
+            seq.push_back(make_bind("bonus", make_raw8(0), 1));
+            seq.push_back(make_bind("bonus2", make_raw8(0), 1));
+            seq.push_back(make_bind("saved", make_expr<ValueExpr>(AstValue(AstProtoVal{make_raw8(0)})), 1));
+            seq.push_back(make_bind("even", even_val));
+            seq.push_back(make_bind("odd", odd_val));
+            seq.push_back(call_even);
+            seq.push_back(B(K::Drop, {make_this_field("even")}));
+            seq.push_back(B(K::Drop, {make_this_field("odd")}));
+            seq.push_back(make_break(I(AstIntBinOp{IntBinKind::Add, 8, "out", "bonus"})));
+            return RunBlk(std::move(seq));
         };
 
         auto prog = make_scc_prog(false);
@@ -2370,6 +2536,64 @@ static void test_stage5_ctfe_and_mutual_scc() {
         auto pe_exp = Opt::partial_eval(exposed);
         assert(pe_exp.stats.recursive_versions == 0);
         assert(eval_snap(pe_exp.root).u64() == 34);
+
+        // Preceded by a foldable non-tail pure expression that gets discarded from `items`
+        // (shifts residual indices relative to original `seq.items` indices).
+        auto shifted_prog = make_scc_prog(false, true);
+        assert(eval_snap(shifted_prog).u64() == 34);
+        auto pe_shifted = Opt::partial_eval(shifted_prog);
+        assert(pe_shifted.stats.recursive_versions == 2);
+        assert(eval_snap(pe_shifted.root).u64() == 34);
+        assert(eval_snap(Opt::const_propagation(shifted_prog).root).u64() == 34);
+
+        // Partial atomic rollback: allow enough residual nodes for the first member clone
+        // while rejecting the second; verify no half-rewritten SCC or leaked counter remains.
+        const size_t full_cloned = pe.stats.cloned_nodes;
+        assert(full_cloned >= 4);
+        Opt::PeOptions mid_budget;
+        mid_budget.max_residual_nodes = full_cloned / 2;
+        auto pe_mid = Opt::partial_eval(prog, {}, mid_budget);
+        assert(pe_mid.stats.recursive_versions == 0);
+        assert(pe_mid.stats.cloned_nodes < full_cloned);
+        assert(pe_mid.stats.budget_rejections >= 1);
+        assert(eval_snap(pe_mid.root).u64() == 34);
+    }
+
+    // 4. Non-tail #break discards unreachable suffix while preserving prefix write and #break.
+    {
+        auto seq = S({
+            B(K::Write, {make_this_field("x"), make_raw8(1)}),
+            make_break(make_raw8(42)),
+            B(K::Write, {make_this_field("x"), make_raw8(2)}),
+        });
+        Opt::ConstPropOptions open_opts;
+        open_opts.open_root = true;
+        auto pe = Opt::partial_eval(seq, open_opts);
+        auto count_writes = [](const Ast::ExprPtr& root) {
+            size_t n = 0;
+            std::function<void(const Ast::ExprPtr&)> walk = [&](const Ast::ExprPtr& e) {
+                if (!e) return;
+                if (const auto* be = std::get_if<BuiltinExpr>(&e->node)) {
+                    if (be->kind == K::Write) ++n;
+                    for (const auto& a : be->args) walk(a);
+                } else if (const auto* se = std::get_if<SequenceExpr>(&e->node)) {
+                    for (const auto& it : se->items) walk(it);
+                } else if (const auto* ve = std::get_if<ValueExpr>(&e->node)) {
+                    if (const auto* ap = std::get_if<AstProtoVal>(&ve->value.data)) walk(ap->ast);
+                }
+            };
+            walk(root);
+            return n;
+        };
+        assert(count_writes(pe.root) == 1);
+        const auto* res_seq = std::get_if<SequenceExpr>(&pe.root->node);
+        assert(res_seq && res_seq->items.size() == 2);
+        const auto* brk = std::get_if<BuiltinExpr>(&res_seq->items[1]->node);
+        assert(brk && brk->kind == K::Break);
+
+        auto blk = RunBlk({make_bind("x", make_raw8(0), 1), seq, make_break(make_deref_field("x"))});
+        assert(eval_snap(blk).u64() == 42);
+        assert(eval_snap(Opt::partial_eval(blk).root).u64() == 42);
     }
 }
 

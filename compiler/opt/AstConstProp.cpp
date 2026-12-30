@@ -26,6 +26,9 @@ bool value_references_frame(const AbstractValue& v, uint32_t fid) noexcept {
     if (const auto* sf = std::get_if<SymbolicFrame>(&v.data)) return sf->frame_id == fid;
     if (const auto* ss = std::get_if<SymbolicSlot>(&v.data)) return ss->frame_id == fid;
     if (const auto* sv = std::get_if<ShapedValue>(&v.data)) {
+        for (uint64_t k : sv->lost_origins) {
+            if (slot_key_frame(k) == fid) return true;
+        }
         for (const auto& [_, fv] : sv->known_fields) {
             if (value_references_frame(fv, fid)) return true;
         }
@@ -216,19 +219,36 @@ EvalRes Analyzer::eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth,
                 bool pure = true;
                 AbstractValue last = AbstractValue::top();
                 std::optional<std::vector<Ast::ExprPtr>> items;
+                std::vector<std::optional<size_t>> orig_to_res;
+                auto ensure_items = [&](auto cur_it) {
+                    if (!items) {
+                        const size_t n = static_cast<size_t>(cur_it - seq.items.begin());
+                        items.emplace(seq.items.begin(), cur_it);
+                        orig_to_res.reserve(seq.items.size());
+                        for (size_t k = 0; k < n; ++k) orig_to_res.push_back(k);
+                    }
+                };
                 for (auto it = seq.items.begin(); it != seq.items.end(); ++it) {
                     const size_t idx = static_cast<size_t>(it - seq.items.begin());
                     const bool non_tail = loop && it + 1 != seq.items.end();
                     EvalRes r;
                     if (source && !loop && fs.cur().flow == FlowState::Normal &&
-                        eval_mutual_scc(seq, idx, fs, depth, items, r)) {
-                        if (fs.cur().flow != FlowState::Normal &&
-                            (!source || fs.cur().flow != FlowState::Broke || it + 1 != seq.items.end())) {
+                        eval_mutual_scc(seq, idx, fs, depth, items, orig_to_res, r)) {
+                        if (fs.cur().flow != FlowState::Normal && fs.cur().flow != FlowState::Broke) {
                             return {AbstractValue::bottom(), false};
                         }
                         pure = pure && r.pure;
                         last = std::move(r.val);
-                        if (items) items->push_back(std::move(r.residual));
+                        if (fs.cur().flow == FlowState::Broke && it + 1 != seq.items.end()) {
+                            ensure_items(it);
+                            orig_to_res.push_back(items->size());
+                            items->push_back(std::move(r.residual));
+                            break;
+                        }
+                        if (items) {
+                            orig_to_res.push_back(items->size());
+                            items->push_back(std::move(r.residual));
+                        }
                         continue;
                     }
                     if (non_tail) ++loop->non_tail_depth;
@@ -238,9 +258,11 @@ EvalRes Analyzer::eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth,
                         read_const<uint8_t>(r.val, rt.shapes.raw1_shape) == 1 &&
                         eval_bound_loop(*it, it[1], it[2], fs, depth, r.residual)) {
                         if (fs.cur().flow != FlowState::Normal) return {AbstractValue::bottom(), false};
-                        if (!items && r.residual != *it) items.emplace(seq.items.begin(), it);
+                        if (!items && r.residual != *it) ensure_items(it);
                         if (items) {
+                            orig_to_res.push_back(items->size());
                             items->push_back(std::move(r.residual));
+                            orig_to_res.push_back(items->size());
                             items->push_back(it[1]);
                         }
                         pure = false;
@@ -249,15 +271,28 @@ EvalRes Analyzer::eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth,
                     }
                     pure = pure && r.pure;
                     if (fs.cur().flow != FlowState::Normal) {
-                        if (!source || fs.cur().flow != FlowState::Broke || it + 1 != seq.items.end())
+                        if (!source || fs.cur().flow != FlowState::Broke)
                             return {AbstractValue::bottom(), false};
+                        if (it + 1 != seq.items.end()) {
+                            last = std::move(r.val);
+                            ensure_items(it);
+                            orig_to_res.push_back(items->size());
+                            items->push_back(std::move(r.residual));
+                            break;
+                        }
                     }
                     last = std::move(r.val);
                     if (!source) continue;
                     const bool discard = it + 1 != seq.items.end() && r.residual &&
                         std::holds_alternative<Ast::ValueExpr>(r.residual->node);
-                    if (!items && (discard || r.residual != *it)) items.emplace(seq.items.begin(), it);
-                    if (items && !discard) items->push_back(std::move(r.residual));
+                    if (!items && (discard || r.residual != *it)) ensure_items(it);
+                    if (items) {
+                        if (discard) orig_to_res.push_back(std::nullopt);
+                        else {
+                            orig_to_res.push_back(items->size());
+                            items->push_back(std::move(r.residual));
+                        }
+                    }
                 }
                 if (items && items->size() > 1)
                     return {std::move(last), pure, Ast::make_expr<Ast::SequenceExpr>(std::move(*items))};
@@ -549,11 +584,20 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> arg
                     } else {
                         const FrameEnv before_rec = *blk_act.rec_call_frame;
                         widen_frame_slots_for_recursion(*blk_act.rec_call_frame, &*iter_act.rec_call_frame);
-                        for (size_t i = 0; i < before_rec.slot_vals.size(); ++i) {
-                            if (!abstract_values_equal(rt.shapes, before_rec.slot_vals[i].value,
-                                                       blk_act.rec_call_frame->slot_vals[i].value)) {
-                                seed_widened = true;
-                                break;
+                        const FrameEnv& after_rec = *blk_act.rec_call_frame;
+                        if (before_rec.has_untracked_layout != after_rec.has_untracked_layout ||
+                            before_rec.has_untracked_binds != after_rec.has_untracked_binds ||
+                            before_rec.dyn.open_shape.size != after_rec.dyn.open_shape.size ||
+                            before_rec.dyn.open_shape.align != after_rec.dyn.open_shape.align ||
+                            before_rec.dyn.entries.size() != after_rec.dyn.entries.size()) {
+                            seed_widened = true;
+                        } else {
+                            for (size_t i = 0; i < before_rec.slot_vals.size(); ++i) {
+                                if (!abstract_values_equal(rt.shapes, before_rec.slot_vals[i].value,
+                                                           after_rec.slot_vals[i].value)) {
+                                    seed_widened = true;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -680,24 +724,40 @@ void Analyzer::widen_frame_slots_for_recursion(FrameEnv& dst, const FrameEnv* re
             for (auto& slot : dst.slot_vals) widen_slot(slot.value);
             return;
         }
+        bool layout_mismatch = rec_frame->has_untracked_layout || rec_frame->has_untracked_binds ||
+                               dst.dyn.entries.size() != rec_frame->dyn.entries.size() ||
+                               dst.dyn.open_shape.size != rec_frame->dyn.open_shape.size ||
+                               dst.dyn.open_shape.align != rec_frame->dyn.open_shape.align;
         for (size_t i = 0; i < dst.dyn.entries.size(); ++i) {
             const FieldEntry& fe = dst.dyn.entries[i];
             AbstractSlot& slot = dst.slot_vals[i];
             bool matched = false;
             if (fe.is_bound()) {
                 if (const FieldEntry* rfe = rec_frame->dyn.field(fe.sym)) {
-                    const AbstractSlot& rslot = rec_frame->slot_for(*rfe);
-                    AbstractValue joined = join_values(rt.shapes, opts, slot.value, rslot.value, 0, &escape);
-                    if (!abstract_values_equal(rt.shapes, slot.value, joined)) {
-                        escape.mark_value_escaped(slot.value);
-                        escape.mark_value_escaped(rslot.value);
-                        const ShapeLayout* sl = joined.shape_layout(rt.shapes);
-                        slot.value = (sl && sl->size > 0) ? AbstractValue::shaped(sl) : joined;
+                    if (rfe->offset() != fe.offset() || rfe->state != fe.state ||
+                        rfe->sub_shape_addr() != fe.sub_shape_addr() || rfe->mutability() != fe.mutability()) {
+                        layout_mismatch = true;
+                    } else {
+                        const AbstractSlot& rslot = rec_frame->slot_for(*rfe);
+                        AbstractValue joined = join_values(rt.shapes, opts, slot.value, rslot.value, 0, &escape);
+                        if (!abstract_values_equal(rt.shapes, slot.value, joined)) {
+                            escape.mark_value_escaped(slot.value);
+                            escape.mark_value_escaped(rslot.value);
+                            const ShapeLayout* sl = joined.shape_layout(rt.shapes);
+                            slot.value = (sl && sl->size > 0) ? AbstractValue::shaped(sl) : joined;
+                        }
+                        matched = true;
                     }
-                    matched = true;
+                } else {
+                    layout_mismatch = true;
                 }
             }
             if (!matched) widen_slot(slot.value);
+        }
+        if (layout_mismatch) {
+            dst.has_untracked_layout = true;
+            dst.has_untracked_binds = true;
+            dst.invalidate_shape_cache();
         }
     }
 
@@ -940,6 +1000,47 @@ EvalRes Analyzer::apply_ffi_call_effects(uint64_t args_shape_addr, uint64_t ret_
         // C FFI lacks LangRtCtx* (cannot mutate frame layout/binds), but can still
         // mutate Lang memory through passed or externally reachable pointers.
         fs.weaken_all_mut(rt.shapes, &escape);
+        for (;;) {
+            const size_t before_esc = escape.escaped.size();
+            bool weakened_any = false;
+            for (size_t fi = 0; fi < fs.frames.size(); ++fi) {
+                auto is_plain = [](const AbstractValue& v, const ShapeLayout* sl) noexcept {
+                    if (!sl) return v.is_top();
+                    if (sl->size == 0) {
+                        const auto* cv = std::get_if<Value>(&v.data);
+                        return cv && cv->shape_addr == addr_of(sl) && cv->ptr == nullptr;
+                    }
+                    const auto* sv = std::get_if<ShapedValue>(&v.data);
+                    return sv && sv->layout == sl && sv->known_fields.empty() && sv->lost_origins.empty();
+                };
+                const FrameEnv& cf = *fs.frames[fi];
+                bool need_detach = false;
+                for (size_t si = 0; si < cf.dyn.entries.size(); ++si) {
+                    const FieldEntry& fe = cf.dyn.entries[si];
+                    if (fe.mutability() || fe.slot_state() != SlotState::Live) continue;
+                    if (!escape.is_slot_escaped(make_slot_key(cf.frame_id, cf.slot_vals[si].alloc_id))) continue;
+                    if (!is_plain(cf.slot_vals[si].value, sl_of(fe.sub_shape_addr()))) {
+                        need_detach = true;
+                        break;
+                    }
+                }
+                if (!need_detach) continue;
+                FrameEnv& f = fs.detach(fi);
+                for (size_t si = 0; si < f.dyn.entries.size(); ++si) {
+                    const FieldEntry& fe = f.dyn.entries[si];
+                    if (fe.mutability() || fe.slot_state() != SlotState::Live) continue;
+                    if (!escape.is_slot_escaped(make_slot_key(f.frame_id, f.slot_vals[si].alloc_id))) continue;
+                    const ShapeLayout* sl = sl_of(fe.sub_shape_addr());
+                    if (is_plain(f.slot_vals[si].value, sl)) continue;
+                    escape.mark_value_escaped(f.slot_vals[si].value);
+                    f.slot_vals[si].value = !sl ? AbstractValue::top()
+                                                : (sl->size == 0 ? AbstractValue::constant(Value{addr_of(sl), nullptr})
+                                                                 : AbstractValue::shaped(sl));
+                    weakened_any = true;
+                }
+            }
+            if (!weakened_any && escape.escaped.size() == before_esc) break;
+        }
         return {ret_shape_addr ? AbstractValue::shaped(sl_of(ret_shape_addr)) : AbstractValue::top(), false};
     }
 

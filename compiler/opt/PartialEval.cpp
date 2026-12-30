@@ -172,7 +172,8 @@ bool Analyzer::eval_bound_loop(const ExprPtr& bind, const ExprPtr& call, const E
 }
 
 bool Analyzer::eval_mutual_scc(const SequenceExpr& seq, size_t eval_idx, FrameStack& fs, size_t depth,
-                               std::optional<std::vector<ExprPtr>>& items, EvalRes& out_res) {
+                               std::optional<std::vector<ExprPtr>>& items,
+                               std::vector<std::optional<size_t>>& orig_to_res, EvalRes& out_res) {
     using K = BuiltinKind;
     if (fs.cur().has_untracked_binds) return false;
     const auto* ev = builtin(seq.items[eval_idx], K::Evaluate);
@@ -362,7 +363,22 @@ bool Analyzer::eval_mutual_scc(const SequenceExpr& seq, size_t eval_idx, FrameSt
         if (!frame_stacks_equal(rt.shapes, *state.entries[j], covered)) return false;
     }
 
-    // 3. Atomic clone under PE budgets (restore counters if any member rejects).
+    // 3. Verify residual Bind targets before cloning under PE budgets.
+    std::vector<size_t> target_idxs(m_count);
+    for (size_t i = 0; i < m_count; ++i) {
+        const size_t orig = scc_cands[i]->bind_idx;
+        if (!items) {
+            if (orig >= eval_idx) return false;
+            target_idxs[i] = orig;
+        } else {
+            if (orig >= orig_to_res.size() || !orig_to_res[orig]) return false;
+            const size_t res_idx = *orig_to_res[orig];
+            if (res_idx >= items->size() || !builtin((*items)[res_idx], K::Bind)) return false;
+            target_idxs[i] = res_idx;
+        }
+    }
+
+    // 4. Atomic clone under PE budgets (restore counters if any member rejects).
     const size_t saved_cloned = stats.cloned_nodes;
     const auto saved_copies = copies;
     std::vector<ExprPtr> versions(m_count);
@@ -375,12 +391,16 @@ bool Analyzer::eval_mutual_scc(const SequenceExpr& seq, size_t eval_idx, FrameSt
         }
     }
 
-    if (!items) items.emplace(seq.items.begin(), seq.items.begin() + static_cast<std::ptrdiff_t>(eval_idx));
+    if (!items) {
+        items.emplace(seq.items.begin(), seq.items.begin() + static_cast<std::ptrdiff_t>(eval_idx));
+        orig_to_res.reserve(seq.items.size());
+        for (size_t k = 0; k < eval_idx; ++k) orig_to_res.push_back(k);
+    }
     for (size_t i = 0; i < m_count; ++i) {
         const auto& c = *scc_cands[i];
         auto desc = make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(versions[i]), c.target->origin_id}));
         auto init = make_expr<BuiltinExpr>(K::AllocateVal, std::vector<ExprPtr>{std::move(desc), c.alloc_expr->args[1]});
-        (*items)[c.bind_idx] = make_expr<BuiltinExpr>(K::Bind, std::vector<ExprPtr>{c.bind_expr->args[0], std::move(init)});
+        (*items)[target_idxs[i]] = make_expr<BuiltinExpr>(K::Bind, std::vector<ExprPtr>{c.bind_expr->args[0], std::move(init)});
     }
     stats.recursive_versions += m_count;
 
