@@ -653,7 +653,10 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
             r.pure = r.pure && fs.cur().flow == FlowState::Normal;
             if (!target || act.reentered || binding) r.residual.reset();
             else if (!branch_arm) {
-                if (fs.cur().flow == FlowState::Normal && !(r.pure && r.val.is_const()))
+                const auto flow = fs.cur().flow;
+                const bool can_specialize = flow == FlowState::Broke ||
+                    (flow == FlowState::Normal && !(r.pure && r.val.is_const()));
+                if (can_specialize)
                     r.residual = specialize(*target, r.residual, {}, versions_before != stats.recursive_versions);
                 else r.residual.reset();
             }

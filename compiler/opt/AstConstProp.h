@@ -195,7 +195,7 @@ struct Diagnostic {
 struct PeOptions {
     size_t max_eval_steps = 1000000;
     size_t max_residual_nodes = 16384;
-    size_t max_specializations_per_proto = 16;
+    size_t max_specializations_per_proto = 64;
 };
 
 struct ConstPropStats {

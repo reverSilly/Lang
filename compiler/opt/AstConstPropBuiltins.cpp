@@ -85,7 +85,12 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
                      (b.kind == Ast::BuiltinKind::Deref && std::holds_alternative<SymbolicFrame>(args[0].val.data))))
             invalidate_loops();
         EvalRes result = apply_builtin(expr, b, args, args_pure, fs, depth);
-        if (!source || (fs.cur().flow != FlowState::Normal && b.kind != Ast::BuiltinKind::Break)) return result;
+        const auto flow = fs.cur().flow;
+        if (!source || (flow != FlowState::Normal &&
+            !(flow == FlowState::Broke &&
+              (b.kind == Ast::BuiltinKind::Break ||
+               b.kind == Ast::BuiltinKind::Evaluate ||
+               b.kind == Ast::BuiltinKind::Branch)))) return result;
 
         using K = Ast::BuiltinKind;
         const auto proto = sl_of(rt.shapes.prototype_shape);

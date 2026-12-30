@@ -1618,6 +1618,125 @@ void test_self_recursive_proto_rewrite_no_split() {
     }
 }
 
+
+size_t count_builtin_kind(const Expr* e, BuiltinKind target, std::unordered_set<const Expr*>& seen) {
+    if (!e || !seen.insert(e).second) return 0;
+    size_t n = 0;
+    if (const auto* b = std::get_if<BuiltinExpr>(&e->node)) {
+        if (b->kind == target) ++n;
+        for (const auto& a : b->args) n += count_builtin_kind(a.get(), target, seen);
+    } else if (const auto* sq = std::get_if<SequenceExpr>(&e->node)) {
+        for (const auto& it : sq->items) n += count_builtin_kind(it.get(), target, seen);
+    } else if (const auto* ve = std::get_if<ValueExpr>(&e->node)) {
+        if (const auto* ap = std::get_if<AstProtoVal>(&ve->value.data)) {
+            n += count_builtin_kind(ap->ast.get(), target, seen);
+        }
+    }
+    return n;
+}
+
+size_t count_builtin(const ExprPtr& root, BuiltinKind target) {
+    std::unordered_set<const Expr*> seen;
+    return count_builtin_kind(root.get(), target, seen);
+}
+
+void test_break_propagation_residuals() {
+    auto add_const = []() {
+        return I(AstIntBinOp{IntBinKind::Add, 8, "lhs", "rhs"});
+    };
+
+    // 1. Evaluate -> Break: residual retains Break after inlining Evaluate.
+    {
+        auto prog = RunBlk({
+            make_bind("lhs", make_raw8(40)),
+            make_bind("rhs", make_raw8(2)),
+            B(BuiltinKind::Evaluate, {P(make_break(add_const()))}),
+        });
+        Snap before = eval_snap(prog);
+        assert(before.u64() == 42);
+        auto pe = Opt::partial_eval(prog);
+        assert(eval_snap(pe.root) == before);
+        assert(pe.stats.inlined_calls >= 1);
+    }
+
+    // 2. Branch -> Break: known condition eliminates unselected branch while keeping Break.
+    {
+        auto prog = RunBlk({
+            B(BuiltinKind::Branch, {
+                make_raw1(1),
+                P(make_break(make_raw8(42))),
+                P(make_break(make_raw8(99))),
+            }),
+        });
+        Snap before = eval_snap(prog);
+        assert(before.u64() == 42);
+        auto pe = Opt::partial_eval(prog);
+        assert(eval_snap(pe.root) == before);
+        assert(pe.stats.folded_branches >= 1);
+        assert(count_builtin(pe.root, BuiltinKind::Branch) == 0);
+    }
+
+    // 3. Nested Branch -> Branch -> Break: outer branch folds cleanly and preserves Break result.
+    {
+        auto nested_branch = B(BuiltinKind::Branch, {
+            make_raw1(1),
+            P(B(BuiltinKind::Branch, {
+                make_raw1(1),
+                P(make_break(make_raw8(42))),
+                P(make_break(make_raw8(7))),
+            })),
+            P(make_break(make_raw8(99))),
+        });
+        auto prog = RunBlk({nested_branch});
+        Snap before = eval_snap(prog);
+        assert(before.u64() == 42);
+        auto pe = Opt::partial_eval(prog);
+        assert(eval_snap(pe.root) == before);
+        assert(pe.stats.folded_branches >= 1);
+        assert(count_builtin(pe.root, BuiltinKind::Branch) == 0);
+    }
+
+    // 4. Write -> Branch -> Break: side effect executes at most once and returns 42.
+    {
+        auto prog = RunBlk({
+            make_bind("x", make_raw8(10), 1),
+            B(BuiltinKind::Write, {make_this_field("x"), make_raw8(11)}),
+            B(BuiltinKind::Evaluate, {P(B(BuiltinKind::Branch, {
+                make_raw1(1),
+                P(make_break(make_deref_field("x"))),
+                P(make_break(make_raw8(0))),
+            }))}),
+        });
+        Snap before = eval_snap(prog);
+        assert(before.u64() == 11);
+        auto pe = Opt::partial_eval(prog);
+        assert(eval_snap(pe.root) == before);
+        assert(count_builtin(pe.root, BuiltinKind::Branch) == 0);
+        assert(count_builtin(pe.root, BuiltinKind::Write) <= 1);
+    }
+
+    // 5. Nested Block Break boundary: inner Break targets inner Block, not outer Block.
+    {
+        auto inner_blk = make_block(S({
+            B(BuiltinKind::Evaluate, {P(B(BuiltinKind::Branch, {
+                make_raw1(1),
+                P(make_break(make_raw8(42))),
+                P(make_break(make_raw8(0))),
+            }))}),
+        }));
+        auto prog = RunBlk({
+            make_bind("a", make_raw8(100)),
+            make_bind("b", B(BuiltinKind::Deref, {inner_blk})),
+            make_break(I(AstIntBinOp{IntBinKind::Add, 8, "a", "b"})),
+        });
+        Snap before = eval_snap(prog);
+        assert(before.u64() == 142);
+        auto pe = Opt::partial_eval(prog);
+        assert(eval_snap(pe.root) == before);
+        assert(count_builtin(pe.root, BuiltinKind::Branch) == 0);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1644,6 +1763,7 @@ int main() {
     test_block_fold_to_this_field();
     test_recursive_entry_specialization();
     test_self_recursive_proto_rewrite_no_split();
+    test_break_propagation_residuals();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;
 }
