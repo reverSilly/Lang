@@ -1,0 +1,639 @@
+From 02379ad7364ff2bfd173cfde3b102eef97c593e1 Mon Sep 17 00:00:00 2001
+From: Gemini <gemini@google.com>
+Date: Wed, 30 Dec 2026 03:09:19 +0000
+Subject: [PATCH 1/2] opt: add SymbolicBoundFfi to separate FFI binder from
+ bound callable
+
+RFC-014 Stage 4A:
+- Represent Stage-2 FfiBindPtrDesc evaluation results with a dedicated
+  SymbolicBoundFfi abstract value carrying (args_shape_addr, ret_shape_addr, cc)
+  instead of degrading to an untyped prototype_shape.
+- Mark the bound fn_slot live when statically tracked instead of spuriously
+  escaping unrelated sibling slots in the binder's frame.
+- On calling SymbolicBoundFfi, match FfiExternDesc side-effect/escape semantics
+  and preserve ret_shape_addr instead of falling through to clobber_all_frames.
+- Add unit tests covering binder output, live/dead sibling isolation, bound
+  invocation return shape, and lattice join/equality.
+---
+ compiler/opt/AstConstProp.cpp          |  23 ++++-
+ compiler/opt/AstConstProp.h            |  15 +++-
+ compiler/opt/AstConstPropLattice.cpp   |  12 +++
+ compiler/tests/test_ast_const_prop.cpp | 118 +++++++++++++++++++++++++
+ 4 files changed, 164 insertions(+), 4 deletions(-)
+
+diff --git a/compiler/opt/AstConstProp.cpp b/compiler/opt/AstConstProp.cpp
+index c92628b..0d34f49 100644
+--- a/compiler/opt/AstConstProp.cpp
++++ b/compiler/opt/AstConstProp.cpp
+@@ -764,10 +764,18 @@ EvalRes Analyzer::eval_proto(const Ast::Expr* site, const AbstractValue& pval, F
+                     if (!ap.ast) return {AbstractValue::top(), false};
+                     return eval_ast_proto_body(ap.ast.get(), fs, depth);
+                 },
+-                [&](const FfiBindPtrDesc&) -> EvalRes {
++                [&](const FfiBindPtrDesc& fb) -> EvalRes {
+                     fs.mark_external_effect();
+-                    escape.mark_frame_escaped(fs.cur().frame_id);
+-                    return {AbstractValue::shaped(sl_of(rt.shapes.prototype_shape)), false};
++                    const FrameEnv& cur = fs.cur();
++                    const FieldEntry* fe = (!cur.has_untracked_binds && !cur.has_untracked_layout)
++                        ? cur.dyn.field(fb.spec.fn_slot)
++                        : nullptr;
++                    if (fe && fe->is_bound()) {
++                        escape.mark_slot_live(make_slot_key(cur.frame_id, cur.slot_for(*fe).alloc_id));
++                    } else {
++                        escape.mark_frame_escaped(cur.frame_id);
++                    }
++                    return {AbstractValue::sym_bound_ffi(fb.spec.args_shape_addr, fb.spec.ret_shape_addr, fb.spec.cc), false};
+                 },
+                 [&](const FfiExternDesc& fe) -> EvalRes {
+                     fs.mark_external_effect();
+@@ -784,6 +792,15 @@ EvalRes Analyzer::eval_proto(const Ast::Expr* site, const AbstractValue& pval, F
+                 },
+             }, sp->desc->payload);
+         }
++        if (const auto* sbf = std::get_if<SymbolicBoundFfi>(&pval.data)) {
++            invalidate_loops();
++            fs.mark_external_effect();
++            escape.mark_frame_escaped(fs.cur().frame_id);
++            for (const auto& slot : fs.cur().slot_vals) escape.mark_value_escaped(slot.value);
++            fs.weaken_all_mut(rt.shapes, &escape);
++            uint64_t ret_addr = sbf->ret_shape_addr;
++            return {ret_addr ? AbstractValue::shaped(sl_of(ret_addr)) : AbstractValue::top(), false};
++        }
+         invalidate_loops();
+         has_unknown_call_ = true;
+         fs.clobber_all_frames(&escape);
+diff --git a/compiler/opt/AstConstProp.h b/compiler/opt/AstConstProp.h
+index 5ccfb5a..68cf410 100644
+--- a/compiler/opt/AstConstProp.h
++++ b/compiler/opt/AstConstProp.h
+@@ -90,6 +90,16 @@ struct SymbolicProto {
+     bool operator==(const SymbolicProto&) const noexcept = default;
+ };
+ 
++// Result of evaluating a `#proto(FfiBindPtrDesc)` binder (RFC-014 Stage 4A).
++// Represents a Stage-2 bound callable (`ffi.bound_ptr`), preserving ABI and
++// return shape while decoupling binder evaluation from bound invocation.
++struct SymbolicBoundFfi {
++    uint64_t args_shape_addr = 0;
++    uint64_t ret_shape_addr = 0;
++    Runtime::SymbolId cc = 0;
++    bool operator==(const SymbolicBoundFfi&) const noexcept = default;
++};
++
+ // Sparse field_idx-sorted known sub-fields; empty = all unknown (zero heap alloc).
+ // Special members are defined inline after `ShapedField` is complete so neither
+ // `std::vector<ShapedField>` nor `std::variant<..., ShapedValue, ...>` instantiates
+@@ -111,7 +121,7 @@ struct AbstractValue {
+     struct Bottom {};
+     struct Top {};
+ 
+-    std::variant<Bottom, Runtime::Value, SymbolicFrame, SymbolicSlot, SymbolicAddr, SymbolicProto, ShapedValue, Top> data = Bottom{};
++    std::variant<Bottom, Runtime::Value, SymbolicFrame, SymbolicSlot, SymbolicAddr, SymbolicProto, SymbolicBoundFfi, ShapedValue, Top> data = Bottom{};
+ 
+     static AbstractValue bottom() noexcept { return {Bottom{}}; }
+     static AbstractValue top() noexcept { return {Top{}}; }
+@@ -122,6 +132,9 @@ struct AbstractValue {
+     static AbstractValue sym_slot(SymbolicSlot s) { return {std::move(s)}; }
+     static AbstractValue sym_addr(const Runtime::ShapeLayout* sl = nullptr) noexcept { return {SymbolicAddr{sl}}; }
+     static AbstractValue sym_proto(const Runtime::ProtoDescObject* d) noexcept { return {SymbolicProto{d}}; }
++    static AbstractValue sym_bound_ffi(uint64_t args_shape, uint64_t ret_shape, Runtime::SymbolId cc) noexcept {
++        return {SymbolicBoundFfi{args_shape, ret_shape, cc}};
++    }
+     static AbstractValue shaped(const Runtime::ShapeLayout* sl);
+     static AbstractValue shaped(const Runtime::ShapeLayout* sl, std::vector<ShapedField> f);
+ 
+diff --git a/compiler/opt/AstConstPropLattice.cpp b/compiler/opt/AstConstPropLattice.cpp
+index 7e8b79e..14fea13 100644
+--- a/compiler/opt/AstConstPropLattice.cpp
++++ b/compiler/opt/AstConstPropLattice.cpp
+@@ -21,6 +21,7 @@ const ShapeLayout* AbstractValue::shape_layout(const ShapeArena& shapes) const n
+         [&](const SymbolicSlot&) -> const ShapeLayout* { return reinterpret_cast<const ShapeLayout*>(shapes.pointer_shape); },
+         [&](const SymbolicAddr&) -> const ShapeLayout* { return reinterpret_cast<const ShapeLayout*>(shapes.raw8_shape); },
+         [&](const SymbolicProto&) -> const ShapeLayout* { return reinterpret_cast<const ShapeLayout*>(shapes.prototype_shape); },
++        [&](const SymbolicBoundFfi&) -> const ShapeLayout* { return reinterpret_cast<const ShapeLayout*>(shapes.prototype_shape); },
+         [](const ShapedValue& sv) -> const ShapeLayout* { return sv.layout; },
+     }, data);
+ }
+@@ -517,6 +518,14 @@ AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
+     if (std::holds_alternative<SymbolicProto>(b.data)) {
+         return AbstractValue::shaped(sl);
+     }
++    if (const auto* ba = std::get_if<SymbolicBoundFfi>(&a.data)) {
++        const auto* bb = std::get_if<SymbolicBoundFfi>(&b.data);
++        if (bb && *ba == *bb) return a;
++        return AbstractValue::shaped(sl);
++    }
++    if (std::holds_alternative<SymbolicBoundFfi>(b.data)) {
++        return AbstractValue::shaped(sl);
++    }
+ 
+     const auto* ca = std::get_if<Value>(&a.data);
+     const auto* cb = std::get_if<Value>(&b.data);
+@@ -834,6 +843,9 @@ bool abstract_values_equal(const ShapeArena& shapes, const AbstractValue& a, con
+     if (const auto* pa = std::get_if<SymbolicProto>(&a.data)) {
+         return *pa == std::get<SymbolicProto>(b.data);
+     }
++    if (const auto* ba = std::get_if<SymbolicBoundFfi>(&a.data)) {
++        return *ba == std::get<SymbolicBoundFfi>(b.data);
++    }
+     const auto& sha = std::get<ShapedValue>(a.data);
+     const auto& shb = std::get<ShapedValue>(b.data);
+     if (sha.layout != shb.layout || sha.known_fields.size() != shb.known_fields.size()) return false;
+diff --git a/compiler/tests/test_ast_const_prop.cpp b/compiler/tests/test_ast_const_prop.cpp
+index f754abf..0a20d4a 100644
+--- a/compiler/tests/test_ast_const_prop.cpp
++++ b/compiler/tests/test_ast_const_prop.cpp
+@@ -1,12 +1,14 @@
+ #include "../ast/Ast.h"
+ #include "../eval/Evaluator.h"
+ #include "../opt/AstConstProp.h"
++#include "../opt/AstConstPropInternal.h"
+ #include "../runtime/Runtime.h"
+ #include "TestHelpers.h"
+ 
+ #include <cassert>
+ #include <cstdint>
+ #include <cstring>
++#include <functional>
+ #include <iostream>
+ #include <unordered_set>
+ #include <vector>
+@@ -1737,6 +1739,121 @@ void test_break_propagation_residuals() {
+     }
+ }
+ 
++
++static void test_symbolic_bound_ffi() {
++    using namespace Opt;
++
++    const Ast::AstShape raw8_sh{8, 8, {}};
++    const Ast::AstShape raw1_sh{1, 1, {}};
++    auto bind_desc = make_expr<ValueExpr>(AstValue{Ast::FfiBindPtrVal{"target_fn", raw8_sh, raw8_sh, "c"}});
++    auto field_of = [](std::string name) {
++        return B(BuiltinKind::Field, {B(BuiltinKind::This, {}), make_symbol_expr(std::move(name))});
++    };
++
++    // 1. Binder produces SymbolicBoundFfi (not SymbolicProto or const), preserving ABI & return shape.
++    //    Calling the bound callable preserves ret_shape_addr as ShapedValue (not Top).
++    {
++        auto bind_expr = B(BuiltinKind::Evaluate, {B(BuiltinKind::Proto, {bind_desc})});
++        auto call_expr = B(BuiltinKind::Evaluate, {B(BuiltinKind::Deref, {field_of("bound")})});
++        auto prog = RunBlk({
++            make_bind("target_fn", make_raw8(0x1234)),
++            make_bind("unused_sibling", make_raw8(99)),
++            make_bind("bound", bind_expr),
++            make_bind("res", call_expr),
++        });
++
++        ConstPropAnalysis a = analyze_ast(prog);
++        assert(a.rt != nullptr);
++        const auto& shapes = a.rt->shapes;
++        const ExprInfo* bind_info = a.info(bind_expr.get());
++        assert(bind_info != nullptr);
++        const auto* sbf = std::get_if<SymbolicBoundFfi>(&bind_info->value.data);
++        assert(sbf != nullptr);
++        assert(sbf->args_shape_addr == shapes.raw8_shape);
++        assert(sbf->ret_shape_addr == shapes.raw8_shape);
++        assert(sbf->cc == a.rt->symbols.intern("c"));
++        assert(!bind_info->value.is_const());
++        assert(bind_info->value.shape_layout(shapes) ==
++               reinterpret_cast<const Runtime::ShapeLayout*>(shapes.prototype_shape));
++
++        const ExprInfo* call_info = a.info(call_expr.get());
++        assert(call_info != nullptr);
++        assert(call_info->value.shape_layout(shapes) ==
++               reinterpret_cast<const Runtime::ShapeLayout*>(shapes.raw8_shape));
++        assert(!call_info->value.is_top());
++    }
++
++    // 2. Binder marks fn_slot live (not dead) without spuriously escaping an unrelated sibling slot.
++    {
++        auto prog = RunBlk({
++            make_bind("target_fn", make_raw8(0x1234)),
++            make_bind("unused_sibling", make_raw8(99)),
++            make_bind("bound", B(BuiltinKind::Evaluate, {B(BuiltinKind::Proto, {bind_desc})})),
++            make_break(make_raw8(0)),
++        });
++        ConstPropAnalysis a = analyze_ast(prog);
++        RewriteResult rw = rewrite_ast(prog, a);
++        // Only unused_sibling (and possibly bound) should be eliminated; target_fn stays live.
++        assert(rw.stats.eliminated_dead_binds >= 1);
++        auto check_has_sym = [&](const Ast::ExprPtr& root, const std::string& target) {
++            bool found = false;
++            std::function<void(const Ast::ExprPtr&)> walk = [&](const Ast::ExprPtr& e) {
++                if (!e || found) return;
++                if (const auto* ve = std::get_if<ValueExpr>(&e->node)) {
++                    if (const auto* sv = std::get_if<SymbolVal>(&ve->value.data); sv && sv->name == target) {
++                        found = true;
++                        return;
++                    }
++                    if (const auto* ap = std::get_if<AstProtoVal>(&ve->value.data)) {
++                        walk(ap->ast);
++                    }
++                } else if (const auto* be = std::get_if<BuiltinExpr>(&e->node)) {
++                    for (const auto& arg : be->args) walk(arg);
++                } else if (const auto* se = std::get_if<SequenceExpr>(&e->node)) {
++                    for (const auto& item : se->items) walk(item);
++                }
++            };
++            walk(root);
++            return found;
++        };
++        assert(check_has_sym(rw.root, "target_fn"));
++        assert(!check_has_sym(rw.root, "unused_sibling"));
++    }
++
++    // 3. Lattice join / equality on SymbolicBoundFfi.
++    {
++        Runtime::RuntimeContext rt;
++        const Runtime::SymbolId fn_sym = rt.symbols.intern("target_fn");
++        const Runtime::SymbolId cc_sym = rt.symbols.intern("c");
++        const uint64_t other_desc_addr = rt.proto_descs.intern_ffi_bind_ptr(
++            Runtime::FfiBindPtrSpec{fn_sym, rt.shapes.raw8_shape, rt.shapes.raw1_shape, cc_sym});
++
++        ConstPropOptions opts;
++        AbstractValue v1 = AbstractValue::sym_bound_ffi(rt.shapes.raw8_shape, rt.shapes.raw8_shape, cc_sym);
++        AbstractValue v1b = AbstractValue::sym_bound_ffi(rt.shapes.raw8_shape, rt.shapes.raw8_shape, cc_sym);
++        AbstractValue v2 = AbstractValue::sym_bound_ffi(rt.shapes.raw8_shape, rt.shapes.raw1_shape, cc_sym);
++        AbstractValue vp = AbstractValue::sym_proto(rt.proto_descs.get(other_desc_addr));
++
++        assert(Opt::Detail::abstract_values_equal(rt.shapes, v1, v1b));
++        assert(!Opt::Detail::abstract_values_equal(rt.shapes, v1, v2));
++        assert(!Opt::Detail::abstract_values_equal(rt.shapes, v1, vp));
++
++        AbstractValue j_same = Opt::Detail::join_values(rt.shapes, opts, v1, v1b);
++        assert(std::holds_alternative<SymbolicBoundFfi>(j_same.data));
++
++        AbstractValue j_diff = Opt::Detail::join_values(rt.shapes, opts, v1, v2);
++        assert(std::holds_alternative<ShapedValue>(j_diff.data));
++        assert(j_diff.shape_layout(rt.shapes) ==
++               reinterpret_cast<const Runtime::ShapeLayout*>(rt.shapes.prototype_shape));
++
++        AbstractValue j_mixed = Opt::Detail::join_values(rt.shapes, opts, v1, vp);
++        assert(std::holds_alternative<ShapedValue>(j_mixed.data));
++        assert(j_mixed.shape_layout(rt.shapes) ==
++               reinterpret_cast<const Runtime::ShapeLayout*>(rt.shapes.prototype_shape));
++    }
++    (void)raw1_sh;
++}
++
+ } // namespace
+ 
+ int main() {
+@@ -1764,6 +1881,7 @@ int main() {
+     test_recursive_entry_specialization();
+     test_self_recursive_proto_rewrite_no_split();
+     test_break_propagation_residuals();
++    test_symbolic_bound_ffi();
+     std::cout << "test_ast_const_prop: all tests passed!\n";
+     return 0;
+ }
+-- 
+2.39.5
+
+
+From 4c7b72ec1aa932d7fea12a4b99c41b6646862aba Mon Sep 17 00:00:00 2001
+From: Gemini <gemini@google.com>
+Date: Wed, 30 Dec 2026 03:18:27 +0000
+Subject: [PATCH 2/2] opt: decouple lost_provenance from escaped in EscapeSink
+
+RFC-014 Stage 4B:
+- Track lost pointer provenance separately from true escape via
+  EscapeSink::lost_provenance with monotonic deps propagation.
+- Update is_slot_dead to require !live && !escaped && !lost_provenance.
+- Keep clobber_escaped_frames sound by checking is_slot_aliased_or_escaped
+  (escaped || lost_provenance) so joined pointers passed to unknown calls
+  still invalidate their possible target slots.
+- Switch precision-loss sites in join_values and write_field_at from
+  mark_value_escaped to mark_value_lost_provenance while preserving
+  AstProtoDesc escape scanning and raw-address escape marking.
+- Add unit and end-to-end tests for lost_provenance decoupling.
+---
+ compiler/opt/AstConstPropInternal.h    | 21 +++++--
+ compiler/opt/AstConstPropLattice.cpp   | 71 ++++++++++++++++++----
+ compiler/tests/test_ast_const_prop.cpp | 81 ++++++++++++++++++++++++++
+ 3 files changed, 158 insertions(+), 15 deletions(-)
+
+diff --git a/compiler/opt/AstConstPropInternal.h b/compiler/opt/AstConstPropInternal.h
+index 0696caf..01a0a61 100644
+--- a/compiler/opt/AstConstPropInternal.h
++++ b/compiler/opt/AstConstPropInternal.h
+@@ -58,8 +58,9 @@ inline constexpr uint32_t slot_key_alloc(SlotKey k) noexcept {
+ }
+ 
+ struct EscapeSink {
+-    // Frame-level escape uses alloc_id == 0 (next_alloc_id starts at 1).
++    // Frame-level escape/loss uses alloc_id == 0 (next_alloc_id starts at 1).
+     std::unordered_set<SlotKey> escaped;
++    std::unordered_set<SlotKey> lost_provenance;
+     std::unordered_set<SlotKey> live_slots;
+     std::unordered_map<SlotKey, std::unordered_set<SlotKey>> deps;
+     std::unordered_set<const Ast::Expr*> escaped_protos;
+@@ -69,6 +70,8 @@ struct EscapeSink {
+ 
+     void mark_frame_escaped(uint32_t fid);
+     void mark_slot_escaped(SlotKey k);
++    void mark_frame_lost_provenance(uint32_t fid);
++    void mark_slot_lost_provenance(SlotKey k);
+     void mark_slot_live(SlotKey k) { live_slots.insert(k); }
+     void mark_proto_escaped(const Ast::Expr* ast) {
+         if (ast && escaped_protos.insert(ast).second) {
+@@ -80,10 +83,20 @@ struct EscapeSink {
+     bool is_slot_escaped(SlotKey k) const noexcept {
+         return escaped.contains(k) || is_frame_escaped(slot_key_frame(k));
+     }
++    bool is_frame_lost_provenance(uint32_t fid) const noexcept {
++        return lost_provenance.contains(make_frame_key(fid));
++    }
++    bool is_slot_lost_provenance(SlotKey k) const noexcept {
++        return lost_provenance.contains(k) || is_frame_lost_provenance(slot_key_frame(k));
++    }
++    bool is_slot_aliased_or_escaped(SlotKey k) const noexcept {
++        return is_slot_escaped(k) || is_slot_lost_provenance(k);
++    }
+     bool is_slot_dead(SlotKey k) const noexcept {
+-        return !live_slots.contains(k) && !is_slot_escaped(k);
++        return !live_slots.contains(k) && !is_slot_escaped(k) && !is_slot_lost_provenance(k);
+     }
+     void mark_value_escaped(const AbstractValue& v);
++    void mark_value_lost_provenance(const AbstractValue& v);
+ };
+ 
+ AbstractValue field_at_idx(const AbstractValue& av, Runtime::ShapeArena& shapes,
+@@ -238,7 +251,7 @@ struct FrameStack {
+                 }
+                 bool any_slot_esc = false;
+                 for (const auto& slot : cf.slot_vals) {
+-                    if (sink->is_slot_escaped(make_slot_key(cf.frame_id, slot.alloc_id))) {
++                    if (sink->is_slot_aliased_or_escaped(make_slot_key(cf.frame_id, slot.alloc_id))) {
+                         any_slot_esc = true;
+                         break;
+                     }
+@@ -250,7 +263,7 @@ struct FrameStack {
+                     f.has_untracked_binds = true;
+                     f.invalidate_shape_cache();
+                     for (auto& slot : f.slot_vals) {
+-                        if (sink->is_slot_escaped(make_slot_key(f.frame_id, slot.alloc_id))) {
++                        if (sink->is_slot_aliased_or_escaped(make_slot_key(f.frame_id, slot.alloc_id))) {
+                             sink->mark_value_escaped(slot.value);
+                             const Runtime::ShapeLayout* sl = slot.value.shape_layout(shapes);
+                             slot.value = !sl ? AbstractValue::top()
+diff --git a/compiler/opt/AstConstPropLattice.cpp b/compiler/opt/AstConstPropLattice.cpp
+index 14fea13..b877a2e 100644
+--- a/compiler/opt/AstConstPropLattice.cpp
++++ b/compiler/opt/AstConstPropLattice.cpp
+@@ -97,6 +97,33 @@ void EscapeSink::mark_slot_escaped(SlotKey k) {
+     drain_escape_worklist(*this, wl);
+ }
+ 
++static void drain_lost_provenance_worklist(EscapeSink& sink, std::vector<SlotKey>& wl) {
++    while (!wl.empty()) {
++        const SlotKey cur = wl.back();
++        wl.pop_back();
++        if (!sink.lost_provenance.insert(cur).second) continue;
++        auto it = sink.deps.find(cur);
++        if (it != sink.deps.end()) {
++            for (SlotKey t : it->second) {
++                if (!sink.lost_provenance.contains(t)) wl.push_back(t);
++            }
++        }
++    }
++}
++
++void EscapeSink::mark_frame_lost_provenance(uint32_t fid) {
++    const SlotKey fk = make_frame_key(fid);
++    if (lost_provenance.contains(fk)) return;
++    std::vector<SlotKey> wl{fk};
++    drain_lost_provenance_worklist(*this, wl);
++}
++
++void EscapeSink::mark_slot_lost_provenance(SlotKey k) {
++    if (lost_provenance.contains(k)) return;
++    std::vector<SlotKey> wl{k};
++    drain_lost_provenance_worklist(*this, wl);
++}
++
+ void EscapeSink::record_store(SlotKey dst, const AbstractValue& val) {
+     if (!has_value_targets(val)) return;
+     std::vector<SlotKey> targets;
+@@ -105,6 +132,9 @@ void EscapeSink::record_store(SlotKey dst, const AbstractValue& val) {
+         drain_escape_worklist(*this, targets);
+         return;
+     }
++    if (is_slot_lost_provenance(dst)) {
++        drain_lost_provenance_worklist(*this, targets);
++    }
+     const uint32_t dst_fid = slot_key_frame(dst);
+     const SlotKey dst_fk = make_frame_key(dst_fid);
+     auto& sd = deps[dst];
+@@ -160,6 +190,25 @@ void EscapeSink::mark_value_escaped(const AbstractValue& v) {
+     }
+ }
+ 
++void EscapeSink::mark_value_lost_provenance(const AbstractValue& v) {
++    if (const auto* sf = std::get_if<SymbolicFrame>(&v.data)) {
++        mark_frame_lost_provenance(sf->frame_id);
++    } else if (const auto* ss = std::get_if<SymbolicSlot>(&v.data)) {
++        if (ss->alloc_id != 0) mark_slot_lost_provenance(make_slot_key(ss->frame_id, ss->alloc_id));
++        else mark_frame_lost_provenance(ss->frame_id);
++    } else if (const auto* sp = std::get_if<SymbolicProto>(&v.data)) {
++        if (sp->desc) {
++            if (const auto* ap = std::get_if<Runtime::AstProtoDesc>(&sp->desc->payload); ap && ap->ast) {
++                mark_proto_escaped(ap->ast.get());
++            }
++        }
++    } else if (const auto* cv = std::get_if<Runtime::Value>(&v.data)) {
++        scan_value_for_escaped_protos(*this, cv->shape(), cv->ptr);
++    } else if (const auto* sv = std::get_if<ShapedValue>(&v.data)) {
++        for (const auto& [_, fv] : sv->known_fields) mark_value_lost_provenance(fv);
++    }
++}
++
+ AbstractValue field_at_idx(const AbstractValue& av, ShapeArena& shapes, const ShapeLayout* sl, uint32_t idx, EscapeSink* sink) {
+     if (!sl || idx >= sl->fields.count) return AbstractValue::top();
+     const FieldEntry& fe = sl->fields.entries_begin()[idx];
+@@ -374,7 +423,7 @@ AbstractValue write_field_at(Utility::VirtualStack& pool, const ConstPropOptions
+     const ShapeLayout* sl = root.shape_layout(shapes);
+     const uint32_t idx = path[depth];
+     if (!sl || idx >= sl->fields.count) {
+-        if (sink) { sink->mark_value_escaped(root); sink->mark_value_escaped(new_val); }
++        if (sink) { sink->mark_value_lost_provenance(root); sink->mark_value_lost_provenance(new_val); }
+         return AbstractValue::top();
+     }
+ 
+@@ -396,7 +445,7 @@ AbstractValue write_field_at(Utility::VirtualStack& pool, const ConstPropOptions
+         }
+     }
+     if (depth >= opts.max_struct_depth || sl->fields.count > opts.max_struct_fields) {
+-        if (sink) { sink->mark_value_escaped(root); sink->mark_value_escaped(sub_next); }
++        if (sink) { sink->mark_value_lost_provenance(root); sink->mark_value_lost_provenance(sub_next); }
+         return AbstractValue::shaped(sl);
+     }
+     std::vector<ShapedField> known;
+@@ -445,13 +494,13 @@ AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
+     if (a.is_bottom()) return b;
+     if (b.is_bottom()) return a;
+     if (a.is_top() || b.is_top()) {
+-        if (sink) { sink->mark_value_escaped(a); sink->mark_value_escaped(b); }
++        if (sink) { sink->mark_value_lost_provenance(a); sink->mark_value_lost_provenance(b); }
+         return AbstractValue::top();
+     }
+ 
+     const ShapeLayout* sl = a.shape_layout(shapes);
+     if (!sl || sl != b.shape_layout(shapes)) {
+-        if (sink) { sink->mark_value_escaped(a); sink->mark_value_escaped(b); }
++        if (sink) { sink->mark_value_lost_provenance(a); sink->mark_value_lost_provenance(b); }
+         return AbstractValue::top();
+     }
+     if (sl->size == 0) return AbstractValue::constant(Value{addr_of(sl), nullptr});
+@@ -459,7 +508,7 @@ AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
+     if (const auto* fa = std::get_if<SymbolicFrame>(&a.data)) {
+         const auto* fb = std::get_if<SymbolicFrame>(&b.data);
+         if (!fb || fa->frame_id != fb->frame_id) {
+-            if (sink) { sink->mark_value_escaped(a); sink->mark_value_escaped(b); }
++            if (sink) { sink->mark_value_lost_provenance(a); sink->mark_value_lost_provenance(b); }
+             return AbstractValue::shaped(sl);
+         }
+         if (fa->shape == fb->shape) return a;
+@@ -492,7 +541,7 @@ AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
+             pa->target_shape == pb->target_shape && pa->mutability == pb->mutability) {
+             return a;
+         }
+-        if (sink) { sink->mark_value_escaped(a); sink->mark_value_escaped(b); }
++        if (sink) { sink->mark_value_lost_provenance(a); sink->mark_value_lost_provenance(b); }
+         return AbstractValue::shaped(sl);
+     }
+     if (const auto* aa = std::get_if<SymbolicAddr>(&a.data)) {
+@@ -537,7 +586,7 @@ AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
+     if ((!ca && !sa) || (!cb && !sb) || sl->is_leaf() ||
+         depth >= opts.max_struct_depth || sl->fields.count > opts.max_struct_fields ||
+         (sa && sa->known_fields.empty()) || (sb && sb->known_fields.empty())) {
+-        if (sink) { sink->mark_value_escaped(a); sink->mark_value_escaped(b); }
++        if (sink) { sink->mark_value_lost_provenance(a); sink->mark_value_lost_provenance(b); }
+         return AbstractValue::shaped(sl);
+     }
+ 
+@@ -550,16 +599,16 @@ AbstractValue join_values(ShapeArena& shapes, const ConstPropOptions& opts,
+         size_t i = 0, j = 0;
+         while (i < sa->known_fields.size() && j < sb->known_fields.size()) {
+             if (sa->known_fields[i].first < sb->known_fields[j].first) {
+-                if (sink) sink->mark_value_escaped(sa->known_fields[i].second);
++                if (sink) sink->mark_value_lost_provenance(sa->known_fields[i].second);
+                 ++i;
+             } else if (sa->known_fields[i].first > sb->known_fields[j].first) {
+-                if (sink) sink->mark_value_escaped(sb->known_fields[j].second);
++                if (sink) sink->mark_value_lost_provenance(sb->known_fields[j].second);
+                 ++j;
+             } else { merge_idx(sa->known_fields[i].first); ++i; ++j; }
+         }
+         if (sink) {
+-            while (i < sa->known_fields.size()) sink->mark_value_escaped(sa->known_fields[i++].second);
+-            while (j < sb->known_fields.size()) sink->mark_value_escaped(sb->known_fields[j++].second);
++            while (i < sa->known_fields.size()) sink->mark_value_lost_provenance(sa->known_fields[i++].second);
++            while (j < sb->known_fields.size()) sink->mark_value_lost_provenance(sb->known_fields[j++].second);
+         }
+     } else if (sa || sb) {
+         for (const auto& [idx, _] : (sa ? sa->known_fields : sb->known_fields)) {
+diff --git a/compiler/tests/test_ast_const_prop.cpp b/compiler/tests/test_ast_const_prop.cpp
+index 0a20d4a..f8c6c14 100644
+--- a/compiler/tests/test_ast_const_prop.cpp
++++ b/compiler/tests/test_ast_const_prop.cpp
+@@ -1854,6 +1854,86 @@ static void test_symbolic_bound_ffi() {
+     (void)raw1_sh;
+ }
+ 
++
++static void test_escape_live_lost_provenance_decoupling() {
++    using namespace Opt;
++    Runtime::RuntimeContext rt;
++    const auto* raw8 = reinterpret_cast<const Runtime::ShapeLayout*>(rt.shapes.raw8_shape);
++    ConstPropOptions opts;
++
++    // 1. Joining two distinct SymbolicSlots sets lost_provenance (not escaped),
++    //    keeps both non-dead, and marks both aliased_or_escaped.
++    {
++        Detail::EscapeSink sink;
++        sink.shapes = &rt.shapes;
++        sink.proto_descs = &rt.proto_descs;
++
++        AbstractValue sa = AbstractValue::sym_slot({1, 0, 1, {}, raw8, 0});
++        AbstractValue sb = AbstractValue::sym_slot({1, 8, 2, {}, raw8, 0});
++        AbstractValue j = Detail::join_values(rt.shapes, opts, sa, sb, 0, &sink);
++        assert(std::holds_alternative<ShapedValue>(j.data));
++
++        const Detail::SlotKey ka = Detail::make_slot_key(1, 1);
++        const Detail::SlotKey kb = Detail::make_slot_key(1, 2);
++        assert(!sink.is_slot_escaped(ka));
++        assert(!sink.is_slot_escaped(kb));
++        assert(sink.is_slot_lost_provenance(ka));
++        assert(sink.is_slot_lost_provenance(kb));
++        assert(sink.is_slot_aliased_or_escaped(ka));
++        assert(sink.is_slot_aliased_or_escaped(kb));
++        assert(!sink.is_slot_dead(ka));
++        assert(!sink.is_slot_dead(kb));
++
++        // Storing a third slot into a lost_provenance slot propagates lost_provenance, not escaped.
++        const Detail::SlotKey kc = Detail::make_slot_key(1, 3);
++        AbstractValue sc = AbstractValue::sym_slot({1, 16, 3, {}, raw8, 0});
++        sink.record_store(ka, sc);
++        assert(sink.is_slot_lost_provenance(kc));
++        assert(!sink.is_slot_escaped(kc));
++        assert(!sink.is_slot_dead(kc));
++    }
++
++    // 2. End-to-end: dynamic branch merging two slots keeps both alive after rewrite.
++    {
++        auto field_of = [](std::string name) {
++            return B(BuiltinKind::Field, {B(BuiltinKind::This, {}), make_symbol_expr(std::move(name))});
++        };
++        auto prog = RunBlk({
++            make_bind("a", make_raw8(11)),
++            make_bind("b", make_raw8(22)),
++            make_bind("p", B(BuiltinKind::Branch, {
++                DynCond(),
++                P(field_of("a")),
++                P(field_of("b")),
++            })),
++            make_break(B(BuiltinKind::Deref, {B(BuiltinKind::Deref, {field_of("p")})})),
++        });
++        ConstPropAnalysis a = analyze_ast(prog);
++        RewriteResult rw = rewrite_ast(prog, a);
++        auto has_sym = [&](const Ast::ExprPtr& root, const std::string& target) {
++            bool found = false;
++            std::function<void(const Ast::ExprPtr&)> walk = [&](const Ast::ExprPtr& e) {
++                if (!e || found) return;
++                if (const auto* ve = std::get_if<ValueExpr>(&e->node)) {
++                    if (const auto* sv = std::get_if<SymbolVal>(&ve->value.data); sv && sv->name == target) {
++                        found = true;
++                    } else if (const auto* ap = std::get_if<AstProtoVal>(&ve->value.data)) {
++                        walk(ap->ast);
++                    }
++                } else if (const auto* be = std::get_if<BuiltinExpr>(&e->node)) {
++                    for (const auto& arg : be->args) walk(arg);
++                } else if (const auto* se = std::get_if<SequenceExpr>(&e->node)) {
++                    for (const auto& item : se->items) walk(item);
++                }
++            };
++            walk(root);
++            return found;
++        };
++        assert(has_sym(rw.root, "a"));
++        assert(has_sym(rw.root, "b"));
++    }
++}
++
+ } // namespace
+ 
+ int main() {
+@@ -1882,6 +1962,7 @@ int main() {
+     test_self_recursive_proto_rewrite_no_split();
+     test_break_propagation_residuals();
+     test_symbolic_bound_ffi();
++    test_escape_live_lost_provenance_decoupling();
+     std::cout << "test_ast_const_prop: all tests passed!\n";
+     return 0;
+ }
+-- 
+2.39.5
+
