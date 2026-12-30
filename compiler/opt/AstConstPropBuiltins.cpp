@@ -43,11 +43,27 @@ bool try_drop_direct_this_field(RuntimeContext& rt, const Ast::ExprPtr& ptr_arg,
 
 EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, FrameStack& fs, size_t depth,
                                const Ast::ExprPtr* source) {
-        if (loop && is_backedge(b, fs.cur())) {
-            if (loop->non_tail_depth != 0) loop->safe = false;
-            auto r = eval_ast_proto_body(loop->target->ast.get(), fs, depth);
-            if (source) r.residual = *source;
-            return r;
+        if (loop) {
+            if (loop->scc) {
+                if (auto target_idx = match_scc_backedge(b, fs.cur())) {
+                    if (loop->non_tail_depth != 0) loop->safe = false;
+                    auto& scc = *loop->scc;
+                    if (fs.cur().flow == FlowState::Normal) {
+                        if (!scc.back_entries[*target_idx]) scc.back_entries[*target_idx] = fs;
+                        else join_loop_stacks(rt.shapes, opts, *scc.back_entries[*target_idx], fs, false, &escape);
+                    }
+                    fs.mark_external_effect();
+                    fs.weaken_all_mut(rt.shapes, &escape);
+                    EvalRes r{scc.ret_in[*target_idx], false};
+                    if (source) r.residual = *source;
+                    return r;
+                }
+            } else if (is_backedge(b, fs.cur())) {
+                if (loop->non_tail_depth != 0) loop->safe = false;
+                auto r = eval_ast_proto_body(loop->target->ast.get(), fs, depth);
+                if (source) r.residual = *source;
+                return r;
+            }
         }
         std::array<EvalRes, 4> args_inline;
         std::vector<EvalRes> args_heap;
@@ -79,7 +95,7 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
         if (loop && b.kind == Ast::BuiltinKind::Field) {
             const auto sym = read_const<SymbolId>(args[1].val, rt.shapes.symbol_shape);
             for (auto* scope = loop; scope; scope = scope->parent)
-                if (!sym || *sym == scope->sym) scope->safe = false;
+                if (!sym || scope_mentions_sym(*scope, *sym)) scope->safe = false;
         }
         if (loop && (b.kind == Ast::BuiltinKind::New || b.kind == Ast::BuiltinKind::Resume ||
                      (b.kind == Ast::BuiltinKind::Deref && std::holds_alternative<SymbolicFrame>(args[0].val.data))))

@@ -520,6 +520,12 @@ Runtime::Value build_opt_module(Runtime::RuntimeContext& rt) {
                 if (o->try_field_ptr("max_specializations_per_proto")) {
                     pe.max_specializations_per_proto = static_cast<size_t>(o->u64("max_specializations_per_proto"));
                 }
+                if (o->try_field_ptr("max_const_eval_steps")) {
+                    pe.max_const_eval_steps = static_cast<size_t>(o->u64("max_const_eval_steps"));
+                }
+                if (o->try_field_ptr("max_recursive_unroll")) {
+                    pe.max_recursive_unroll = static_cast<size_t>(o->u64("max_recursive_unroll"));
+                }
             }
             Opt::RewriteResult res = Opt::partial_eval(expr, opts, pe);
             return build_struct(r, {

@@ -217,9 +217,22 @@ EvalRes Analyzer::eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth,
                 AbstractValue last = AbstractValue::top();
                 std::optional<std::vector<Ast::ExprPtr>> items;
                 for (auto it = seq.items.begin(); it != seq.items.end(); ++it) {
+                    const size_t idx = static_cast<size_t>(it - seq.items.begin());
                     const bool non_tail = loop && it + 1 != seq.items.end();
+                    EvalRes r;
+                    if (source && !loop && fs.cur().flow == FlowState::Normal &&
+                        eval_mutual_scc(seq, idx, fs, depth, items, r)) {
+                        if (fs.cur().flow != FlowState::Normal &&
+                            (!source || fs.cur().flow != FlowState::Broke || it + 1 != seq.items.end())) {
+                            return {AbstractValue::bottom(), false};
+                        }
+                        pure = pure && r.pure;
+                        last = std::move(r.val);
+                        if (items) items->push_back(std::move(r.residual));
+                        continue;
+                    }
                     if (non_tail) ++loop->non_tail_depth;
-                    EvalRes r = eval_expr(it->get(), fs, depth, source ? &*it : nullptr);
+                    r = eval_expr(it->get(), fs, depth, source ? &*it : nullptr);
                     if (non_tail) --loop->non_tail_depth;
                     if (source && seq.items.end() - it >= 3 && fs.cur().flow == FlowState::Normal &&
                         read_const<uint8_t>(r.val, rt.shapes.raw1_shape) == 1 &&
@@ -449,15 +462,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> arg
         const bool is_outermost = (outer_act == nullptr);
         if (!is_outermost) {
             outer_act->reentered = true;
-            const bool can_unroll = !outer_act->in_fixpoint && rec_count < kMaxConstUnroll &&
-                                    outer_act->unroll_steps < kMaxUnrollSteps &&
-                                    dynamic_branch_depth_ == outer_act->entry_dyn_depth &&
-                                    depth < kMaxUnrollDepth;
-            if (can_unroll) {
-                ++stats.recursive_unrolls;
-                for (auto& ap_e : active_protos_) ++ap_e.unroll_steps;
-            }
-            if (!can_unroll) {
+            if (!can_unroll_rec(*outer_act, rec_count, depth)) {
                 mark_all_seeds_unknown();
                 for (size_t i = 2; i < args.size(); i += 3) escape.mark_value_escaped(args[i + 1].val);
                 outer_act->hit_rec = true;
@@ -719,15 +724,7 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
             const bool same_frame = !outer_act->is_block &&
                                     fs.cur().frame_id == outer_act->entry_frame_id &&
                                     fs.frames.size() == outer_act->entry_stack_depth;
-            const bool can_unroll = !outer_act->in_fixpoint && rec_count < kMaxConstUnroll &&
-                                    outer_act->unroll_steps < kMaxUnrollSteps &&
-                                    dynamic_branch_depth_ == outer_act->entry_dyn_depth &&
-                                    depth < kMaxUnrollDepth;
-            if (can_unroll) {
-                ++stats.recursive_unrolls;
-                for (auto& ap_e : active_protos_) ++ap_e.unroll_steps;
-            }
-            if (!can_unroll) {
+            if (!can_unroll_rec(*outer_act, rec_count, depth)) {
                 if (same_frame) {
                     outer_act->hit_rec = true;
                     if (fs.cur().flow == FlowState::Normal) {

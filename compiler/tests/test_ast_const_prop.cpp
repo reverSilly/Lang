@@ -2212,6 +2212,167 @@ static void test_stage4d_recursive_block_ret_shape() {
     }
 }
 
+static void test_stage5_ctfe_and_mutual_scc() {
+    using K = BuiltinKind;
+
+    // 1. Pure constant recursive #block (sum(5) == 15) folds under CTFE budgets;
+    //    tightening max_recursive_unroll or max_const_eval_steps rejects unroll cleanly
+    //    without altering runtime result.
+    {
+        auto sum_body = B(K::Branch, {
+            I(AstCmpOp{CmpKind::EqBytes, 8, "n", "z"}),
+            P(B(K::Break, {make_raw8(0)})),
+            P(S({
+                make_bind("n1", I(AstIntBinOp{IntBinKind::Sub, 8, "n", "one"})),
+                make_bind("sub", make_deref(B(K::Block, {
+                    B(K::Proto, {make_deref_field("self")}),
+                    make_raw1(0),
+                    make_symbol_expr("self"), make_deref_field("self"), make_raw1(0),
+                    make_symbol_expr("n"), make_deref_field("n1"), make_raw1(0),
+                    make_symbol_expr("z"), make_raw8(0), make_raw1(0),
+                    make_symbol_expr("one"), make_raw8(1), make_raw1(0),
+                }))),
+                B(K::Break, {I(AstIntBinOp{IntBinKind::Add, 8, "n", "sub"})}),
+            })),
+        });
+        auto sum_desc = make_expr<ValueExpr>(AstValue(AstProtoVal{sum_body}));
+        auto prog = RunBlk({
+            make_bind("ans", make_deref(B(K::Block, {
+                B(K::Proto, {sum_desc}),
+                make_raw1(0),
+                make_symbol_expr("self"), sum_desc, make_raw1(0),
+                make_symbol_expr("n"), make_raw8(5), make_raw1(0),
+                make_symbol_expr("z"), make_raw8(0), make_raw1(0),
+                make_symbol_expr("one"), make_raw8(1), make_raw1(0),
+            }))),
+            make_break(make_deref_field("ans")),
+        });
+        assert(eval_snap(prog).u64() == 15);
+
+        auto pe_full = Opt::partial_eval(prog);
+        assert(pe_full.stats.recursive_unrolls >= 5);
+        assert(pe_full.stats.folded_constants >= 1);
+        assert(eval_snap(pe_full.root).u64() == 15);
+
+        Opt::PeOptions low_unroll;
+        low_unroll.max_recursive_unroll = 2;
+        auto pe_unroll = Opt::partial_eval(prog, {}, low_unroll);
+        assert(pe_unroll.stats.budget_rejections >= 1);
+        assert(pe_unroll.stats.recursive_unrolls == 2);
+        assert(eval_snap(pe_unroll.root).u64() == 15);
+
+        Opt::PeOptions low_steps;
+        low_steps.max_const_eval_steps = 1;
+        auto pe_steps = Opt::partial_eval(prog, {}, low_steps);
+        assert(pe_steps.stats.budget_rejections >= 1);
+        assert(pe_steps.stats.recursive_unrolls == 1);
+        assert(eval_snap(pe_steps.root).u64() == 15);
+    }
+
+    // 2. Counter-example: specialized entry n=3, recursive countdown reaching n=0
+    //    must preserve termination condition and avoid infinite recursion.
+    {
+        auto call = B(K::Evaluate, {B(K::Proto, {make_deref_field("__code")})});
+        auto body = B(K::Branch, {
+            I(AstCmpOp{CmpKind::ULt, 8, "z", "n"}),
+            P(S({
+                B(K::Write, {make_this_field("acc"), I(AstIntBinOp{IntBinKind::Add, 8, "acc", "n"})}),
+                B(K::Write, {make_this_field("n"), I(AstIntBinOp{IntBinKind::Sub, 8, "n", "one"})}),
+                call,
+            })),
+            P(B(K::This, {})),
+        });
+        auto code = make_expr<ValueExpr>(AstValue(AstProtoVal{body}));
+        auto prog = RunBlk({
+            make_bind("n", make_raw8(3), 1),
+            make_bind("z", make_raw8(0)),
+            make_bind("one", make_raw8(1)),
+            make_bind("acc", make_raw8(0), 1),
+            make_bind("__code", code),
+            call,
+            B(K::Drop, {make_this_field("__code")}),
+            make_break(make_deref_field("acc")),
+        });
+        assert(eval_snap(prog).u64() == 6);
+        auto pe = Opt::partial_eval(prog);
+        assert(eval_snap(pe.root).u64() == 6);
+        auto cp = Opt::const_propagation(prog);
+        assert(eval_snap(cp.root).u64() == 6);
+    }
+
+    // 3. Mutual-recursion SCC (even <-> odd): folds immutable constant in both members,
+    //    preserves termination condition, rejects atomically on data exposure or budget.
+    {
+        auto make_scc_prog = [&](bool expose_peer) {
+            auto call_even = B(K::Evaluate, {B(K::Proto, {make_deref_field("even")})});
+            auto call_odd = B(K::Evaluate, {B(K::Proto, {make_deref_field("odd")})});
+            auto fold_k = []() { return I(AstIntBinOp{IntBinKind::Add, 8, "c1", "c2"}); };
+            auto even_then = S({
+                B(K::Write, {make_this_field("out"), I(AstIntBinOp{IntBinKind::Add, 8, "out", "step"})}),
+                B(K::Write, {make_this_field("bonus"), fold_k()}),
+                B(K::Write, {make_this_field("i"), I(AstIntBinOp{IntBinKind::Add, 8, "i", "step"})}),
+                call_odd,
+            });
+            if (expose_peer) {
+                even_then = S({B(K::Write, {make_this_field("saved"), make_deref_field("odd")}), even_then});
+            }
+            auto even_body = B(K::Branch, {
+                I(AstCmpOp{CmpKind::ULt, 8, "i", "limit"}),
+                P(even_then),
+                P(B(K::This, {})),
+            });
+            auto odd_body = B(K::Branch, {
+                I(AstCmpOp{CmpKind::ULt, 8, "i", "limit"}),
+                P(S({
+                    B(K::Write, {make_this_field("out"), I(AstIntBinOp{IntBinKind::Add, 8, "out", "step"})}),
+                    B(K::Write, {make_this_field("bonus2"), fold_k()}),
+                    B(K::Write, {make_this_field("i"), I(AstIntBinOp{IntBinKind::Add, 8, "i", "step"})}),
+                    call_even,
+                })),
+                P(B(K::This, {})),
+            });
+            auto even_val = make_expr<ValueExpr>(AstValue(AstProtoVal{even_body}));
+            auto odd_val = make_expr<ValueExpr>(AstValue(AstProtoVal{odd_body}));
+            return RunBlk({
+                make_bind("c1", make_raw8(10)),
+                make_bind("c2", make_raw8(20)),
+                make_bind("i", make_raw8(0), 1),
+                make_bind("limit", make_raw8(4)),
+                make_bind("step", make_raw8(1)),
+                make_bind("out", make_raw8(0), 1),
+                make_bind("bonus", make_raw8(0), 1),
+                make_bind("bonus2", make_raw8(0), 1),
+                make_bind("saved", make_expr<ValueExpr>(AstValue(AstProtoVal{make_raw8(0)})), 1),
+                make_bind("even", even_val),
+                make_bind("odd", odd_val),
+                call_even,
+                B(K::Drop, {make_this_field("even")}),
+                B(K::Drop, {make_this_field("odd")}),
+                make_break(I(AstIntBinOp{IntBinKind::Add, 8, "out", "bonus"})),
+            });
+        };
+
+        auto prog = make_scc_prog(false);
+        assert(eval_snap(prog).u64() == 34);
+        auto pe = Opt::partial_eval(prog);
+        assert(pe.stats.recursive_versions == 2);
+        assert(pe.stats.folded_constants >= 2);
+        assert(eval_snap(pe.root).u64() == 34);
+        assert(eval_snap(Opt::const_propagation(prog).root).u64() == 34);
+
+        Opt::PeOptions zero_budget;
+        zero_budget.max_residual_nodes = 0;
+        auto pe_rej = Opt::partial_eval(prog, {}, zero_budget);
+        assert(pe_rej.stats.recursive_versions == 0 && pe_rej.stats.budget_rejections >= 1);
+        assert(eval_snap(pe_rej.root).u64() == 34);
+
+        auto exposed = make_scc_prog(true);
+        auto pe_exp = Opt::partial_eval(exposed);
+        assert(pe_exp.stats.recursive_versions == 0);
+        assert(eval_snap(pe_exp.root).u64() == 34);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2243,6 +2404,7 @@ int main() {
     test_escape_live_lost_provenance_decoupling();
     test_stage4c_ffi_clobber_refinement();
     test_stage4d_recursive_block_ret_shape();
+    test_stage5_ctfe_and_mutual_scc();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;
 }

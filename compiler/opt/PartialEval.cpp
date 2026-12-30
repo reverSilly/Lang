@@ -2,6 +2,7 @@
 #include "../runtime/AstValueBridge.h"
 #include "../runtime/Profiler.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <stdexcept>
 #include <string_view>
@@ -70,6 +71,44 @@ bool has_local_backedge(const ExprPtr& body, std::string_view name) {
     }
     return false;
 }
+
+void collect_local_tail_calls(const ExprPtr& expr, const std::vector<std::string_view>& names, std::vector<size_t>& out) {
+    const ExprPtr& tail = tail_expr(expr);
+    if (const auto* ev = builtin(tail, BuiltinKind::Evaluate)) {
+        if (const auto* sym = local_call(*ev)) {
+            for (size_t i = 0; i < names.size(); ++i) {
+                if (names[i] == sym->name) {
+                    if (std::find(out.begin(), out.end(), i) == out.end()) out.push_back(i);
+                    return;
+                }
+            }
+        }
+        return;
+    }
+    if (const auto* branch = builtin(tail, BuiltinKind::Branch)) {
+        for (size_t i = 1; i <= 2; ++i) {
+            const auto* p = builtin(branch->args[i], BuiltinKind::Proto);
+            const auto* v = p ? std::get_if<ValueExpr>(&p->args[0]->node) : nullptr;
+            const auto* arm = v ? std::get_if<AstProtoVal>(&v->value.data) : nullptr;
+            if (arm && arm->ast) collect_local_tail_calls(arm->ast, names, out);
+        }
+    }
+}
+
+void mark_reachable(const std::vector<std::vector<size_t>>& adj, size_t start, std::vector<bool>& seen) {
+    std::vector<size_t> wl{start};
+    seen[start] = true;
+    while (!wl.empty()) {
+        const size_t u = wl.back();
+        wl.pop_back();
+        for (size_t v : adj[u]) {
+            if (!seen[v]) {
+                seen[v] = true;
+                wl.push_back(v);
+            }
+        }
+    }
+}
 }
 
 namespace Detail {
@@ -82,6 +121,32 @@ bool Analyzer::is_backedge(const BuiltinExpr& call, const FrameEnv& frame) const
     const auto& slot = frame.slot_for(*fe);
     auto addr = read_const<uint64_t>(slot.value, rt.shapes.proto_desc_shape);
     return slot.alloc_id == loop->alloc_id && addr && *addr == loop->desc;
+}
+
+std::optional<size_t> Analyzer::match_scc_backedge(const BuiltinExpr& call, const FrameEnv& frame) const {
+    if (!loop || !loop->scc || frame.frame_id != loop->frame_id) return std::nullopt;
+    const auto* name = local_call(call);
+    if (!name) return std::nullopt;
+    const auto& members = loop->scc->members;
+    for (size_t i = 0; i < members.size(); ++i) {
+        const auto& m = members[i];
+        if (name->name != rt.symbols.name(m.sym)) continue;
+        const auto* fe = frame.dyn.field(m.sym);
+        if (!fe || fe->slot_state() != Runtime::SlotState::Live) return std::nullopt;
+        const auto& slot = frame.slot_for(*fe);
+        auto addr = read_const<uint64_t>(slot.value, rt.shapes.proto_desc_shape);
+        if (slot.alloc_id == m.alloc_id && addr && *addr == m.desc) return i;
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+bool Analyzer::scope_mentions_sym(const LoopBinding& scope, Runtime::SymbolId sym) const noexcept {
+    if (!scope.scc) return sym == scope.sym;
+    for (const auto& m : scope.scc->members) {
+        if (m.sym == sym) return true;
+    }
+    return false;
 }
 
 bool Analyzer::eval_bound_loop(const ExprPtr& bind, const ExprPtr& call, const ExprPtr& drop,
@@ -103,6 +168,232 @@ bool Analyzer::eval_bound_loop(const ExprPtr& bind, const ExprPtr& call, const E
         auto init = make_expr<BuiltinExpr>(K::AllocateVal, std::vector<ExprPtr>{result->residual, alloc->args[1]});
         residual_bind = make_expr<BuiltinExpr>(K::Bind, std::vector<ExprPtr>{b->args[0], std::move(init)});
     }
+    return true;
+}
+
+bool Analyzer::eval_mutual_scc(const SequenceExpr& seq, size_t eval_idx, FrameStack& fs, size_t depth,
+                               std::optional<std::vector<ExprPtr>>& items, EvalRes& out_res) {
+    using K = BuiltinKind;
+    if (fs.cur().has_untracked_binds) return false;
+    const auto* ev = builtin(seq.items[eval_idx], K::Evaluate);
+    const auto* entry_sym = ev ? local_call(*ev) : nullptr;
+    if (!entry_sym) return false;
+
+    // Collect contiguous local immutable AstProtoVal binds immediately preceding `eval_idx`.
+    struct Cand {
+        std::string_view name;
+        Runtime::SymbolId sym;
+        uint32_t alloc_id;
+        uint64_t desc;
+        const AstProtoVal* target;
+        size_t bind_idx;
+        const BuiltinExpr* bind_expr;
+        const BuiltinExpr* alloc_expr;
+    };
+    std::vector<Cand> cands;
+    size_t scan = eval_idx;
+    while (scan > 0) {
+        const auto* b = builtin(seq.items[scan - 1], K::Bind);
+        const auto* nm = b ? symbol(b->args[0]) : nullptr;
+        const auto* al = b ? builtin(b->args[1], K::AllocateVal) : nullptr;
+        const auto* v = al ? std::get_if<ValueExpr>(&al->args[0]->node) : nullptr;
+        const auto* ap = v ? std::get_if<AstProtoVal>(&v->value.data) : nullptr;
+        if (!nm || !ap || !ap->ast) break;
+        const Runtime::SymbolId sid = rt.symbols.intern(nm->name);
+        const auto* fe = fs.cur().dyn.field(sid);
+        if (!fe || fe->mutability() || fe->slot_state() != Runtime::SlotState::Live) break;
+        const auto& slot = fs.cur().slot_for(*fe);
+        auto addr = read_const<uint64_t>(slot.value, rt.shapes.proto_desc_shape);
+        const auto* desc = addr ? rt.proto_descs.get(*addr) : nullptr;
+        const auto* d_ast = desc ? std::get_if<Runtime::AstProtoDesc>(&desc->payload) : nullptr;
+        if (!d_ast || d_ast->ast != ap->ast) break;
+        cands.push_back({nm->name, sid, slot.alloc_id, *addr, ap, scan - 1, b, al});
+        --scan;
+    }
+    if (cands.size() < 2) return false;
+    std::reverse(cands.begin(), cands.end());
+
+    // Locate entry candidate and verify names are distinct and not already active.
+    std::optional<size_t> entry_cand;
+    std::vector<std::string_view> names;
+    names.reserve(cands.size());
+    for (size_t i = 0; i < cands.size(); ++i) {
+        if (std::find(names.begin(), names.end(), cands[i].name) != names.end()) return false;
+        if (find_outermost_active(cands[i].target->ast.get()).first) return false;
+        names.push_back(cands[i].name);
+        if (cands[i].name == entry_sym->name) entry_cand = i;
+    }
+    if (!entry_cand) return false;
+
+    // Require matching Drops immediately after `eval_idx` for all candidates so descriptors stay local.
+    std::vector<bool> dropped(cands.size(), false);
+    for (size_t di = eval_idx + 1; di < seq.items.size() && di <= eval_idx + cands.size(); ++di) {
+        const auto* dr = builtin(seq.items[di], K::Drop);
+        const auto* fsym = dr ? local_field(dr->args[0]) : nullptr;
+        if (!fsym) break;
+        for (size_t i = 0; i < cands.size(); ++i) {
+            if (cands[i].name == fsym->name) dropped[i] = true;
+        }
+    }
+
+    // Build tail-call graph and extract the mutual-recursion SCC containing `entry_cand`.
+    std::vector<std::vector<size_t>> adj(cands.size()), rev(cands.size());
+    for (size_t i = 0; i < cands.size(); ++i) {
+        collect_local_tail_calls(cands[i].target->ast, names, adj[i]);
+        for (size_t t : adj[i]) rev[t].push_back(i);
+    }
+    std::vector<bool> fwd_ok(cands.size(), false), rev_ok(cands.size(), false);
+    mark_reachable(adj, *entry_cand, fwd_ok);
+    mark_reachable(rev, *entry_cand, rev_ok);
+
+    SccState state;
+    std::vector<const Cand*> scc_cands;
+    std::optional<size_t> entry_pos;
+    for (size_t i = 0; i < cands.size(); ++i) {
+        if (!fwd_ok[i] || !rev_ok[i]) continue;
+        if (!dropped[i]) return false;
+        if (i == *entry_cand) entry_pos = state.members.size();
+        state.members.push_back({cands[i].sym, cands[i].alloc_id, cands[i].desc, cands[i].target, cands[i].bind_idx});
+        scc_cands.push_back(&cands[i]);
+    }
+    if (!entry_pos || state.members.size() < 2) return false;
+
+    const size_t m_count = state.members.size();
+    state.entries.resize(m_count);
+    state.ret_in.assign(m_count, AbstractValue::bottom());
+    state.back_entries.resize(m_count);
+    state.entries[*entry_pos] = fs;
+
+    LoopBinding scope{0, fs.cur().frame_id, 0, 0, nullptr, loop, true, false, 0, &state};
+    loop = &scope;
+    auto restore_loop = [&]() { loop = scope.parent; };
+
+    // 1. Bounded fixpoint over per-member entry FrameStacks and return values.
+    const int max_scc_iters = static_cast<int>(std::min<size_t>(16, 4 + m_count));
+    bool converged = false;
+    for (int iter = 0; iter < max_scc_iters; ++iter) {
+        ++stats.fixpoint_iterations;
+        for (auto& b : state.back_entries) b.reset();
+        std::vector<AbstractValue> next_ret = state.ret_in;
+        std::vector<std::optional<FrameStack>> next_entries = state.entries;
+
+        for (size_t i = 0; i < m_count; ++i) {
+            if (!state.entries[i]) continue;
+            FrameStack probe = *state.entries[i];
+            EvalRes r = eval_expr(state.members[i].target->ast.get(), probe, depth);
+            if (!scope.safe || !same_complete_frame_shape(probe.cur(), state.entries[i]->cur())) {
+                restore_loop();
+                return false;
+            }
+            next_ret[i] = join_values(rt.shapes, opts, next_ret[i], r.val, 0, &escape);
+            if (iter >= 1 && !abstract_values_equal(rt.shapes, state.ret_in[i], next_ret[i])) {
+                escape.mark_value_escaped(next_ret[i]);
+                const Runtime::ShapeLayout* sl = next_ret[i].shape_layout(rt.shapes);
+                if (!sl) next_ret[i] = AbstractValue::top();
+                else if (sl->size > 0) next_ret[i] = AbstractValue::shaped(sl);
+            }
+        }
+        for (size_t j = 0; j < m_count; ++j) {
+            if (!state.back_entries[j]) continue;
+            if (!next_entries[j]) next_entries[j] = *state.back_entries[j];
+            else join_loop_stacks(rt.shapes, opts, *next_entries[j], *state.back_entries[j], iter >= 1, &escape);
+        }
+
+        bool same = true;
+        for (size_t i = 0; i < m_count; ++i) {
+            if (state.entries[i].has_value() != next_entries[i].has_value() ||
+                (state.entries[i] && !frame_stacks_equal(rt.shapes, *state.entries[i], *next_entries[i])) ||
+                !abstract_values_equal(rt.shapes, state.ret_in[i], next_ret[i])) {
+                same = false;
+                break;
+            }
+        }
+        state.entries = std::move(next_entries);
+        state.ret_in = std::move(next_ret);
+        if (same) {
+            converged = true;
+            break;
+        }
+    }
+    if (!converged || !scope.safe) {
+        restore_loop();
+        return false;
+    }
+    for (const auto& ent : state.entries) {
+        if (!ent) {
+            restore_loop();
+            return false;
+        }
+    }
+
+    // 2. Emit phase: specialize every SCC member and verify Entry(spec) covers all backedges.
+    for (auto& b : state.back_entries) b.reset();
+    scope.emitting = true;
+    std::vector<ExprPtr> raw_bodies(m_count);
+    bool any_normal = false;
+    bool any_broke = false;
+    AbstractValue merged_break = AbstractValue::bottom();
+    for (size_t i = 0; i < m_count; ++i) {
+        FrameStack probe = *state.entries[i];
+        EvalRes cand = eval_expr(state.members[i].target->ast.get(), probe, depth, &state.members[i].target->ast);
+        if (!scope.safe || !cand.residual || !same_complete_frame_shape(probe.cur(), state.entries[i]->cur())) {
+            restore_loop();
+            return false;
+        }
+        const auto flow = probe.cur().flow;
+        if (flow == FlowState::Normal) any_normal = true;
+        else if (flow == FlowState::Broke) {
+            any_broke = true;
+            merged_break = join_values(rt.shapes, opts, merged_break, probe.cur().break_acc, 0, &escape);
+        }
+        AbstractValue joined_ret = join_values(rt.shapes, opts, state.ret_in[i], cand.val, 0, &escape);
+        if (!abstract_values_equal(rt.shapes, state.ret_in[i], joined_ret)) {
+            restore_loop();
+            return false;
+        }
+        raw_bodies[i] = std::move(cand.residual);
+    }
+    restore_loop();
+
+    for (size_t j = 0; j < m_count; ++j) {
+        if (!state.back_entries[j]) continue;
+        FrameStack covered = *state.entries[j];
+        join_loop_stacks(rt.shapes, opts, covered, *state.back_entries[j], false, &escape);
+        if (!frame_stacks_equal(rt.shapes, *state.entries[j], covered)) return false;
+    }
+
+    // 3. Atomic clone under PE budgets (restore counters if any member rejects).
+    const size_t saved_cloned = stats.cloned_nodes;
+    const auto saved_copies = copies;
+    std::vector<ExprPtr> versions(m_count);
+    for (size_t i = 0; i < m_count; ++i) {
+        versions[i] = clone_version(*state.members[i].target, raw_bodies[i], 3);
+        if (!versions[i]) {
+            stats.cloned_nodes = saved_cloned;
+            copies = saved_copies;
+            return false;
+        }
+    }
+
+    if (!items) items.emplace(seq.items.begin(), seq.items.begin() + static_cast<std::ptrdiff_t>(eval_idx));
+    for (size_t i = 0; i < m_count; ++i) {
+        const auto& c = *scc_cands[i];
+        auto desc = make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(versions[i]), c.target->origin_id}));
+        auto init = make_expr<BuiltinExpr>(K::AllocateVal, std::vector<ExprPtr>{std::move(desc), c.alloc_expr->args[1]});
+        (*items)[c.bind_idx] = make_expr<BuiltinExpr>(K::Bind, std::vector<ExprPtr>{c.bind_expr->args[0], std::move(init)});
+    }
+    stats.recursive_versions += m_count;
+
+    fs = *state.entries[*entry_pos];
+    fs.mark_external_effect();
+    fs.weaken_all_mut(rt.shapes, &escape);
+    if (!any_normal && any_broke) {
+        fs.cur_mut().flow = FlowState::Broke;
+        fs.cur_mut().break_acc = join_values(rt.shapes, opts, fs.cur().break_acc, merged_break, 0, &escape);
+    } else if (any_broke) {
+        fs.cur_mut().break_acc = join_values(rt.shapes, opts, fs.cur().break_acc, merged_break, 0, &escape);
+    }
+    out_res = EvalRes{state.ret_in[*entry_pos], false, seq.items[eval_idx]};
     return true;
 }
 

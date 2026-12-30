@@ -209,6 +209,8 @@ struct PeOptions {
     size_t max_eval_steps = 1000000;
     size_t max_residual_nodes = 16384;
     size_t max_specializations_per_proto = 64;
+    size_t max_const_eval_steps = 65536;
+    size_t max_recursive_unroll = 8;
 };
 
 struct ConstPropStats {

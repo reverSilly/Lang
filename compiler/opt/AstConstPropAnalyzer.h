@@ -82,16 +82,30 @@ public:
     struct EvalBudgetExhausted {};
     const PeOptions* pe = nullptr;
     std::unordered_map<const Ast::Expr*, size_t> copies;
+    struct SccMember {
+        Runtime::SymbolId sym = 0;
+        uint32_t alloc_id = 0;
+        uint64_t desc = 0;
+        const Ast::AstProtoVal* target = nullptr;
+        size_t bind_idx = 0;
+    };
+    struct SccState {
+        std::vector<SccMember> members;
+        std::vector<std::optional<FrameStack>> entries;
+        std::vector<AbstractValue> ret_in;
+        std::vector<std::optional<FrameStack>> back_entries;
+    };
     struct LoopBinding {
-        Runtime::SymbolId sym;
-        uint32_t frame_id;
-        uint32_t alloc_id;
-        uint64_t desc;
-        const Ast::AstProtoVal* target;
-        LoopBinding* parent;
+        Runtime::SymbolId sym = 0;
+        uint32_t frame_id = 0;
+        uint32_t alloc_id = 0;
+        uint64_t desc = 0;
+        const Ast::AstProtoVal* target = nullptr;
+        LoopBinding* parent = nullptr;
         bool safe = true;
         bool emitting = false;
         size_t non_tail_depth = 0;
+        SccState* scc = nullptr;
     };
     struct LoopVersion {
         Runtime::SymbolId sym;
@@ -106,9 +120,13 @@ public:
     }
     bool eval_bound_loop(const Ast::ExprPtr& bind, const Ast::ExprPtr& call, const Ast::ExprPtr& drop,
                          FrameStack& fs, size_t depth, Ast::ExprPtr& residual_bind);
+    bool eval_mutual_scc(const Ast::SequenceExpr& seq, size_t eval_idx, FrameStack& fs, size_t depth,
+                         std::optional<std::vector<Ast::ExprPtr>>& items, EvalRes& out_res);
     bool eval_seed_loop(const Ast::ExprPtr& body, std::span<EvalRes> args, FrameStack& fs, size_t depth);
     std::optional<EvalRes> eval_local_call(Runtime::SymbolId sym, const Ast::ExprPtr& code, FrameStack& fs, size_t depth);
     bool is_backedge(const Ast::BuiltinExpr& call, const FrameEnv& frame) const;
+    std::optional<size_t> match_scc_backedge(const Ast::BuiltinExpr& call, const FrameEnv& frame) const;
+    bool scope_mentions_sym(const LoopBinding& scope, Runtime::SymbolId sym) const noexcept;
     Ast::ExprPtr recursive_version(LoopBinding& binding, const FrameStack& entry, const AbstractValue& ret, size_t depth);
     Ast::ExprPtr clone_version(const Ast::AstProtoVal& target, const Ast::ExprPtr& candidate, size_t overhead);
     EvalRes eval_arm(const Ast::Expr* site, EvalRes& arg, FrameStack& fs, size_t depth);
@@ -144,6 +162,23 @@ private:
         bool reentered = false;
     };
 
+    bool can_unroll_rec(const ActiveProto& outer_act, size_t rec_count, size_t depth) {
+        if (outer_act.in_fixpoint || dynamic_branch_depth_ != outer_act.entry_dyn_depth || depth >= kMaxUnrollDepth) {
+            return false;
+        }
+        const size_t max_unroll = pe ? pe->max_recursive_unroll : kMaxConstUnroll;
+        const bool within_steps = pe ? (const_eval_steps_ < pe->max_const_eval_steps)
+                                     : (outer_act.unroll_steps < kMaxUnrollSteps);
+        if (rec_count >= max_unroll || !within_steps) {
+            if (pe) ++stats.budget_rejections;
+            return false;
+        }
+        ++stats.recursive_unrolls;
+        if (pe) ++const_eval_steps_;
+        for (auto& ap_e : active_protos_) ++ap_e.unroll_steps;
+        return true;
+    }
+
     std::pair<ActiveProto*, size_t> find_outermost_active(const Ast::Expr* body) noexcept {
         ActiveProto* first = nullptr;
         size_t count = 0;
@@ -160,6 +195,7 @@ private:
     std::unordered_map<const Ast::Expr*, AbstractValue> value_expr_cache_;
     uint32_t next_block_frame_id_ = 1;
     uint32_t dynamic_branch_depth_ = 0;
+    size_t const_eval_steps_ = 0;
     bool has_unknown_call_ = false;
     bool in_escaped_pass_ = false;
 
