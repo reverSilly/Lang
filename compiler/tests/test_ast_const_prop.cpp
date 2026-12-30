@@ -1934,6 +1934,284 @@ static void test_escape_live_lost_provenance_decoupling() {
     }
 }
 
+static void test_stage4c_ffi_clobber_refinement() {
+    using namespace Opt;
+
+    const Ast::AstShape raw8_sh{8, 8, {}};
+    const Ast::AstShape args_one_raw8{8, 8, {Ast::AstField{"0", 0, raw8_sh, 0}}};
+    auto ffi_extern_desc = make_expr<ValueExpr>(AstValue{Ast::FfiExternVal{"", "ext_mutate", args_one_raw8, raw8_sh, "c"}});
+    auto ffi_bind_desc = make_expr<ValueExpr>(AstValue{Ast::FfiBindPtrVal{"fn_ptr", args_one_raw8, raw8_sh, "c"}});
+    auto field_of = [](std::string name) {
+        return B(BuiltinKind::Field, {B(BuiltinKind::This, {}), make_symbol_expr(std::move(name))});
+    };
+    auto has_sym = [](const Ast::ExprPtr& root, const std::string& target) {
+        bool found = false;
+        std::function<void(const Ast::ExprPtr&)> walk = [&](const Ast::ExprPtr& e) {
+            if (!e || found) return;
+            if (const auto* ve = std::get_if<ValueExpr>(&e->node)) {
+                if (const auto* sv = std::get_if<SymbolVal>(&ve->value.data); sv && sv->name == target) {
+                    found = true;
+                } else if (const auto* ap = std::get_if<AstProtoVal>(&ve->value.data)) {
+                    walk(ap->ast);
+                }
+            } else if (const auto* be = std::get_if<BuiltinExpr>(&e->node)) {
+                for (const auto& arg : be->args) walk(arg);
+            } else if (const auto* se = std::get_if<SequenceExpr>(&e->node)) {
+                for (const auto& item : se->items) walk(item);
+            }
+        };
+        walk(root);
+        return found;
+    };
+
+    // 1. FFI call mutating an outer mutable slot via pointer: old constant must NOT be reused after call,
+    //    while an unrelated immutable sibling in the same call frame is NOT spuriously kept alive / escaped.
+    {
+        auto call_blk = B(BuiltinKind::Block, {
+            B(BuiltinKind::Proto, {ffi_extern_desc}),
+            make_raw1(0),
+            make_symbol_expr("0"), make_raw8(0), make_raw1(0),
+            make_symbol_expr("unused_sib"), make_raw8(99), make_raw1(0),
+        });
+        auto after_read = make_deref(field_of("outer_mut"));
+        auto imm_read = make_deref(field_of("outer_imm"));
+        auto prog = RunBlk({
+            make_bind("outer_mut", make_raw8(10), 1),
+            make_bind("outer_imm", make_raw8(7)),
+            call_blk,
+            make_bind("after_m", after_read),
+            make_bind("after_i", imm_read),
+            make_break(make_deref(field_of("after_m"))),
+        });
+        ConstPropAnalysis a = analyze_ast(prog);
+        assert(a.rt != nullptr);
+        const ExprInfo* after_m_info = a.info(after_read.get());
+        assert(after_m_info != nullptr);
+        assert(!after_m_info->value.is_const());
+        assert(after_m_info->value.shape_layout(a.rt->shapes) ==
+               reinterpret_cast<const Runtime::ShapeLayout*>(a.rt->shapes.raw8_shape));
+        const ExprInfo* after_i_info = a.info(imm_read.get());
+        assert(after_i_info != nullptr);
+        assert(a.const_as<uint64_t>(imm_read.get(), a.rt->shapes.raw8_shape) == 7ULL);
+
+        // Call block itself does not escape its whole frame just because of FfiExternDesc.
+        const FrameSummary* fsum = a.frame(call_blk.get());
+        assert(fsum != nullptr);
+        assert(fsum->is_static_layout);
+        assert(!fsum->frame_escaped);
+    }
+
+    // 2. Unused immutable sibling in the exact frame calling FfiExternDesc stays dead (DCE removes it).
+    {
+        auto prog = RunBlk({
+            make_bind("0", make_raw8(123)),
+            make_bind("dead_imm", make_raw8(456)),
+            B(BuiltinKind::Evaluate, {B(BuiltinKind::Proto, {ffi_extern_desc})}),
+            make_break(make_raw8(0)),
+        });
+        ConstPropAnalysis a = analyze_ast(prog);
+        RewriteResult rw = rewrite_ast(prog, a);
+        assert(has_sym(rw.root, "0"));
+        assert(!has_sym(rw.root, "dead_imm"));
+    }
+
+    // 3. SymbolicBoundFfi obeys the same contract: weakens outer mutable slot, keeps unrelated immutable
+    //    sibling dead, and preserves return shape.
+    {
+        auto bind_expr = B(BuiltinKind::Evaluate, {B(BuiltinKind::Proto, {ffi_bind_desc})});
+        auto bound_call = B(BuiltinKind::Evaluate, {B(BuiltinKind::Deref, {field_of("bound")})});
+        auto after_read = make_deref(field_of("m"));
+        auto prog = RunBlk({
+            make_bind("m", make_raw8(11), 1),
+            make_bind("fn_ptr", make_raw8(0x1234)),
+            make_bind("0", make_raw8(42)),
+            make_bind("dead_imm", make_raw8(77)),
+            make_bind("bound", bind_expr),
+            make_bind("ret", bound_call),
+            make_bind("after", after_read),
+            make_break(make_deref(field_of("after"))),
+        });
+        ConstPropAnalysis a = analyze_ast(prog);
+        assert(a.rt != nullptr);
+        const ExprInfo* ret_info = a.info(bound_call.get());
+        assert(ret_info != nullptr);
+        assert(ret_info->value.shape_layout(a.rt->shapes) ==
+               reinterpret_cast<const Runtime::ShapeLayout*>(a.rt->shapes.raw8_shape));
+        const ExprInfo* after_info = a.info(after_read.get());
+        assert(after_info != nullptr && !after_info->value.is_const());
+        RewriteResult rw = rewrite_ast(prog, a);
+        assert(has_sym(rw.root, "0"));
+        assert(!has_sym(rw.root, "dead_imm"));
+    }
+
+    // 4. Missing ABI slot falls back conservatively to whole-frame escape (does not drop sibling).
+    {
+        auto prog = RunBlk({
+            make_bind("sib", make_raw8(88)),
+            B(BuiltinKind::Evaluate, {B(BuiltinKind::Proto, {ffi_extern_desc})}),
+            make_break(make_raw8(0)),
+        });
+        ConstPropAnalysis a = analyze_ast(prog);
+        RewriteResult rw = rewrite_ast(prog, a);
+        assert(has_sym(rw.root, "sib"));
+    }
+}
+
+
+static void test_stage4d_recursive_block_ret_shape() {
+    using namespace Opt;
+
+    auto field_of = [](std::string name) {
+        return B(BuiltinKind::Field, {B(BuiltinKind::This, {}), make_symbol_expr(std::move(name))});
+    };
+
+    // 1. Recursive #block returning uniform raw8 across base case and recursive call converges
+    //    to raw8_shape, so caller gets a typed SymbolicSlot and stays closed-world / non-escaped.
+    {
+        auto self_rec_body = S({
+            B(BuiltinKind::Branch, {
+                DynCond(),
+                P(B(BuiltinKind::Break, {make_raw8(42)})),
+                P(S({
+                    make_bind("r", make_deref(B(BuiltinKind::Block, {
+                        B(BuiltinKind::Proto, {B(BuiltinKind::Deref, {field_of("self")})}),
+                        make_raw1(0),
+                        make_symbol_expr("self"), make_deref(field_of("self")), make_raw1(0),
+                        make_symbol_expr("n"), make_raw8(1), make_raw1(0),
+                    }))),
+                    B(BuiltinKind::Break, {make_deref(field_of("r"))}),
+                })),
+            }),
+        });
+        auto rec_desc = make_expr<ValueExpr>(AstValue(AstProtoVal{self_rec_body}));
+        auto outer_call = B(BuiltinKind::Block, {
+            B(BuiltinKind::Proto, {rec_desc}),
+            make_raw1(0),
+            make_symbol_expr("self"), rec_desc, make_raw1(0),
+            make_symbol_expr("n"), make_raw8(10), make_raw1(0),
+        });
+        auto prog = RunBlk({
+            make_bind("ans", make_deref(outer_call)),
+            make_break(make_deref(field_of("ans"))),
+        });
+        ConstPropAnalysis a = analyze_ast(prog);
+        assert(a.rt != nullptr);
+        const auto* raw8 = reinterpret_cast<const Runtime::ShapeLayout*>(a.rt->shapes.raw8_shape);
+        const ExprInfo* call_info = a.info(outer_call.get());
+        assert(call_info != nullptr);
+        const auto* ss = std::get_if<SymbolicSlot>(&call_info->value.data);
+        assert(ss != nullptr && ss->target_shape == raw8);
+        const FrameSummary* outer_fsum = a.frame(outer_call.get());
+        assert(outer_fsum != nullptr && outer_fsum->break_shape == raw8);
+    }
+
+    // 2. Recursive #block where normal close-frame ({a: raw8}) and #break (raw8) return different shapes
+    //    must fall back to Unknown / dynamic layout (untyped slot, frame escaped).
+    {
+        auto mismatch_body = S({
+            B(BuiltinKind::Branch, {
+                DynCond(),
+                P(S({
+                    make_bind("a", make_raw8(1)),
+                    make_bind("b", make_raw8(2)),
+                })),
+                P(S({
+                    make_bind("r", B(BuiltinKind::Block, {
+                        B(BuiltinKind::Proto, {B(BuiltinKind::Deref, {field_of("self")})}),
+                        make_raw1(0),
+                        make_symbol_expr("self"), make_deref(field_of("self")), make_raw1(0),
+                    })),
+                    B(BuiltinKind::Break, {make_raw8(9)}),
+                })),
+            }),
+        });
+        auto mismatch_desc = make_expr<ValueExpr>(AstValue(AstProtoVal{mismatch_body}));
+        auto outer_call = B(BuiltinKind::Block, {
+            B(BuiltinKind::Proto, {mismatch_desc}),
+            make_raw1(0),
+            make_symbol_expr("self"), mismatch_desc, make_raw1(0),
+        });
+        auto prog = RunBlk({
+            make_bind("ans", outer_call),
+            make_break(make_raw8(0)),
+        });
+        ConstPropAnalysis a = analyze_ast(prog);
+        const ExprInfo* call_info = a.info(outer_call.get());
+        assert(call_info != nullptr);
+        const auto* ss = std::get_if<SymbolicSlot>(&call_info->value.data);
+        assert(ss != nullptr && ss->target_shape == nullptr);
+        const FrameSummary* fsum = a.frame(outer_call.get());
+        assert(fsum != nullptr && fsum->frame_escaped);
+    }
+
+    // 3. Return shape fixed != whole FrameLayout fixed: a recursive #block with dynamic internal layout
+    //    can still converge on break_shape = raw8_shape while keeping is_static_layout == false.
+    {
+        auto dyn_layout_body = S({
+            B(BuiltinKind::Branch, {
+                DynCond(),
+                P(S({
+                    B(BuiltinKind::AllocateVal, {make_raw8(1), DynCond()}),
+                    B(BuiltinKind::Break, {make_raw8(7)}),
+                })),
+                P(S({
+                    make_bind("r", make_deref(B(BuiltinKind::Block, {
+                        B(BuiltinKind::Proto, {B(BuiltinKind::Deref, {field_of("self")})}),
+                        make_raw1(0),
+                        make_symbol_expr("self"), make_deref(field_of("self")), make_raw1(0),
+                    }))),
+                    B(BuiltinKind::Break, {make_deref(field_of("r"))}),
+                })),
+            }),
+        });
+        auto desc = make_expr<ValueExpr>(AstValue(AstProtoVal{dyn_layout_body}));
+        auto outer_call = B(BuiltinKind::Block, {
+            B(BuiltinKind::Proto, {desc}),
+            make_raw1(0),
+            make_symbol_expr("self"), desc, make_raw1(0),
+        });
+        auto prog = RunBlk({
+            make_bind("ans", make_deref(outer_call)),
+            make_break(make_deref(field_of("ans"))),
+        });
+        ConstPropAnalysis a = analyze_ast(prog);
+        assert(a.rt != nullptr);
+        const auto* raw8 = reinterpret_cast<const Runtime::ShapeLayout*>(a.rt->shapes.raw8_shape);
+        const FrameSummary* fsum = a.frame(outer_call.get());
+        assert(fsum != nullptr);
+        assert(fsum->break_shape == raw8);
+        assert(!fsum->is_static_layout);
+    }
+
+    // 4. Recursive #block with no base case (fixed at Bottom) falls back safely to untyped slot.
+    {
+        auto no_base_body = B(BuiltinKind::Break, {
+            make_deref(B(BuiltinKind::Block, {
+                B(BuiltinKind::Proto, {B(BuiltinKind::Deref, {field_of("self")})}),
+                make_raw1(0),
+                make_symbol_expr("self"), make_deref(field_of("self")), make_raw1(0),
+            })),
+        });
+        auto desc = make_expr<ValueExpr>(AstValue(AstProtoVal{no_base_body}));
+        auto outer_call = B(BuiltinKind::Block, {
+            B(BuiltinKind::Proto, {desc}),
+            make_raw1(0),
+            make_symbol_expr("self"), desc, make_raw1(0),
+        });
+        auto prog = RunBlk({
+            make_bind("ans", outer_call),
+            make_break(make_raw8(0)),
+        });
+        ConstPropAnalysis a = analyze_ast(prog);
+        const ExprInfo* call_info = a.info(outer_call.get());
+        assert(call_info != nullptr);
+        const auto* ss = std::get_if<SymbolicSlot>(&call_info->value.data);
+        assert(ss != nullptr && ss->target_shape == nullptr);
+        const FrameSummary* fsum = a.frame(outer_call.get());
+        assert(fsum != nullptr && fsum->frame_escaped);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1963,6 +2241,8 @@ int main() {
     test_break_propagation_residuals();
     test_symbolic_bound_ffi();
     test_escape_live_lost_provenance_decoupling();
+    test_stage4c_ffi_clobber_refinement();
+    test_stage4d_recursive_block_ret_shape();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;
 }

@@ -233,6 +233,12 @@ EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b
                     if (b.kind == K::AllocateVal) escape.record_store(k, args[0].val);
                     return {AbstractValue::sym_slot({cur.frame_id, off, aid, {}, sl, static_cast<uint8_t>(*mb != 0)}), false};
                 }
+                if (b.kind == K::AllocateVal && args[0].val.is_bottom() && mb && fs.cur().flow == FlowState::Normal) {
+                    uint32_t aid = 0;
+                    FrameEnv& cur = fs.cur_mut();
+                    const uint64_t off = cur.alloc_slot(0, SlotState::Live, *mb != 0, AbstractValue::bottom(), aid);
+                    return {AbstractValue::sym_slot({cur.frame_id, off, aid, {}, nullptr, static_cast<uint8_t>(*mb != 0)}), false};
+                }
                 mark_unknown_slot_op(expr, fs, b.kind == K::AllocateVal ? &args[0].val : nullptr);
                 uint32_t aid = 0;
                 const SlotState st = (b.kind == K::AllocateVal) ? SlotState::Live : SlotState::Uninitialized;

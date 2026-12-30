@@ -250,6 +250,7 @@ private:
     EvalRes eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, size_t depth,
                                 const Ast::AstProtoVal* target = nullptr, LoopBinding* binding = nullptr,
                                 bool branch_arm = false);
+    EvalRes apply_ffi_call_effects(uint64_t args_shape_addr, uint64_t ret_shape_addr, FrameStack& fs);
     EvalRes eval_proto(const Ast::Expr* site, const AbstractValue& pval, FrameStack& fs, size_t depth);
     std::optional<Diagnostic::Kind> check_int_ub(const Runtime::IntBinOp& op, Runtime::Value av, Runtime::Value bv) const noexcept;
     EvalRes eval_intrinsic_abs(const Ast::Expr* site, const Runtime::IntrinsicSpec& spec, FrameStack& fs, size_t depth);
