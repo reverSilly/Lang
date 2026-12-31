@@ -315,10 +315,11 @@ private:
     EvalRes eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, FrameStack& fs, size_t depth,
                          const Ast::ExprPtr* source);
     EvalRes apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, std::span<EvalRes> args,
-                          bool args_pure, FrameStack& fs, size_t depth);
+                          bool args_pure, FrameStack& fs, size_t depth, bool emit_residual = false);
     EvalRes eval_branch(const Ast::Expr* expr, std::span<EvalRes> args,
                         bool args_pure, FrameStack& fs, size_t depth);
-    EvalRes eval_block(const Ast::Expr* block_expr, std::span<EvalRes> args, FrameStack& fs, size_t depth);
+    EvalRes eval_block(const Ast::Expr* block_expr, std::span<EvalRes> args, FrameStack& fs, size_t depth,
+                       bool emit_residual = false);
     const Ast::Expr* resolve_ast_proto_expr(const AbstractValue& pval) const noexcept;
     void widen_frame_slots_for_recursion(FrameEnv& dst, const FrameEnv* rec_frame);
     void clobber_current_frame(FrameEnv& f);

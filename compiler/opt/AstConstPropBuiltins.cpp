@@ -126,7 +126,7 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
         if (loop && (b.kind == Ast::BuiltinKind::New || b.kind == Ast::BuiltinKind::Resume ||
                      (b.kind == Ast::BuiltinKind::Deref && std::holds_alternative<SymbolicFrame>(args[0].val.data))))
             invalidate_loops();
-        EvalRes result = apply_builtin(expr, b, args, args_pure, fs, depth);
+        EvalRes result = apply_builtin(expr, b, args, args_pure, fs, depth, source != nullptr);
         const auto flow = fs.cur().flow;
         if (!source || (flow != FlowState::Normal &&
             !(flow == FlowState::Broke &&
@@ -194,7 +194,7 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
     }
 
 EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, std::span<EvalRes> args,
-                                bool args_pure, FrameStack& fs, size_t depth) {
+                                bool args_pure, FrameStack& fs, size_t depth, bool emit_residual) {
         const auto ptr_sl = sl_of(rt.shapes.pointer_shape);
         const auto raw1_sl = sl_of(rt.shapes.raw1_shape);
         const auto sym_sl = sl_of(rt.shapes.symbol_shape);
@@ -735,7 +735,7 @@ EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b
             }
 
             case K::Branch: return eval_branch(expr, args, args_pure, fs, depth);
-            case K::Block:  return eval_block(expr, args, fs, depth);
+            case K::Block:  return eval_block(expr, args, fs, depth, emit_residual);
         }
         return {AbstractValue::top(), false};
     }

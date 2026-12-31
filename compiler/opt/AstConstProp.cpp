@@ -333,7 +333,8 @@ EvalRes Analyzer::eval_branch(const Ast::Expr* expr, std::span<EvalRes> args,
     }
 
 
-EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> args, FrameStack& fs, size_t depth) {
+EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> args, FrameStack& fs, size_t depth,
+                             bool emit_residual) {
         const auto ptr_sl = sl_of(rt.shapes.pointer_shape);
         const auto proto_sl = sl_of(rt.shapes.prototype_shape);
         const auto raw1_sl = sl_of(rt.shapes.raw1_shape);
@@ -675,12 +676,22 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> arg
         }
         record_frame_summary(block_expr, std::move(fsum));
 
-        const bool block_ext = done.has_external_effect || !is_mut.has_value() || done.flow == FlowState::Unreachable;
-        if (block_ext) fs.mark_external_effect();
+        const uint32_t cur_idx = static_cast<uint32_t>(fs.frames.size() - 1);
+        const bool mut_local = done.min_mutated_depth != UINT32_MAX;
+        const bool mut_outside_parent = mut_local && done.min_mutated_depth < cur_idx;
+        const bool hard_ext = done.has_external_effect || !is_mut.has_value() || done.flow == FlowState::Unreachable;
+        const bool block_ext = hard_ext || mut_local;
+        if (hard_ext) {
+            fs.mark_external_effect();
+        } else if (mut_outside_parent && fs.cur().min_mutated_depth > done.min_mutated_depth) {
+            fs.cur_mut().min_mutated_depth = done.min_mutated_depth;
+        }
         Ast::ExprPtr residual;
-        if (target && !blk_act.reentered) {
-            if (!block_ext) residual = fold_block(args, bval, fs.cur());
-            if (!residual) residual = specialize(*target, candidate, args, versions_before != stats.recursive_versions);
+        if (pe && emit_residual && !blk_act.hit_rec && !block_ext) {
+            residual = fold_block(args, bval, fs.cur());
+        }
+        if (!residual && target && !blk_act.reentered) {
+            residual = specialize(*target, candidate, args, versions_before != stats.recursive_versions);
         }
         if (const ShapeLayout* res_sl = bval.shape_layout(rt.shapes); res_sl && is_mut) {
             uint32_t aid = 0;

@@ -182,6 +182,7 @@ struct FrameEnv : AbstractFrameShape {
     void alloc_unknown_placeholder();
     bool drop_slot(uint64_t offset, uint64_t expected_shape_addr);
     bool has_external_effect = false;
+    uint32_t min_mutated_depth = UINT32_MAX;
     void clobber_all(EscapeSink* sink = nullptr);
     bool needs_weaken_mut() const noexcept;
     void weaken_mut_slots(const Runtime::ShapeArena& shapes, EscapeSink* sink = nullptr);
@@ -193,7 +194,8 @@ inline bool frame_meta_would_change(const FrameEnv& d, const FrameEnv& o) noexce
            o.dyn.open_shape.align > d.dyn.open_shape.align ||
            (o.has_untracked_layout && !d.has_untracked_layout) ||
            (o.has_untracked_binds && !d.has_untracked_binds) ||
-           (o.has_external_effect && !d.has_external_effect);
+           (o.has_external_effect && !d.has_external_effect) ||
+           o.min_mutated_depth < d.min_mutated_depth;
 }
 
 struct FrameStack {
@@ -233,9 +235,17 @@ struct FrameStack {
         }
     }
     void mark_outer_mutation(uint32_t target_fid) {
+        size_t target_idx = frames.size();
         for (size_t i = frames.size(); i-- > 0;) {
-            if (frames[i]->frame_id == target_fid) break;
-            if (!frames[i]->has_external_effect) detach(i).has_external_effect = true;
+            if (frames[i]->frame_id == target_fid) { target_idx = i; break; }
+        }
+        if (target_idx == frames.size()) {
+            mark_external_effect();
+            return;
+        }
+        const uint32_t d = static_cast<uint32_t>(target_idx);
+        for (size_t i = frames.size(); i-- > target_idx + 1;) {
+            if (frames[i]->min_mutated_depth > d) detach(i).min_mutated_depth = d;
         }
     }
     void clobber_all_frames(EscapeSink* sink = nullptr) {

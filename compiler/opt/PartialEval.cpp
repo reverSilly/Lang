@@ -517,7 +517,12 @@ ExprPtr Analyzer::fold_block(std::span<const EvalRes> args, const AbstractValue&
     }
     if (!out) return {};
     std::vector<ExprPtr> effects;
-    for (const auto& arg : args) if (!arg.pure) effects.push_back(arg.residual);
+    for (const auto& arg : args) {
+        if (!arg.pure) {
+            if (!arg.residual) return {};
+            effects.push_back(arg.residual);
+        }
+    }
     auto alloc = make_expr<BuiltinExpr>(BuiltinKind::AllocateVal,
         std::vector<ExprPtr>{std::move(out), reify_constant(args[1].val)});
     ++stats.folded_constants;

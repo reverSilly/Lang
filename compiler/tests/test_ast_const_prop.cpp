@@ -2369,6 +2369,83 @@ void test_nested_while_branch_arm_not_corrupted() {
     assert(eval_snap(rw.root).u64() == 42);
 }
 
+void test_scoped_outer_mutation_and_pure_recursive_fold() {
+    using K = BuiltinKind;
+    auto W = [](const char* s) { return make_expr<ValueExpr>(AstValue(SymbolVal{std::string(s)})); };
+    auto wrap_brk = [&](ExprPtr op) { return P(make_break(B(K::Evaluate, {std::move(op)}))); };
+    auto add8_op = wrap_brk(B(K::Proto, {make_expr<ValueExpr>(AstValue(IntrinsicVal{AstIntBinOp{IntBinKind::Add, 8, "a", "b"}}))}));
+    auto sub8_op = wrap_brk(B(K::Proto, {make_expr<ValueExpr>(AstValue(IntrinsicVal{AstIntBinOp{IntBinKind::Sub, 8, "a", "b"}}))}));
+    auto lt8_op = wrap_brk(B(K::Proto, {make_expr<ValueExpr>(AstValue(IntrinsicVal{AstCmpOp{CmpKind::ULt, 8, "a", "b"}}))}));
+    auto eval_add8 = [&](ExprPtr a, ExprPtr b) {
+        return make_deref(B(K::Block, {add8_op, make_raw1(0), W("a"), std::move(a), make_raw1(0), W("b"), std::move(b), make_raw1(0)}));
+    };
+    auto eval_sub8 = [&](ExprPtr a, ExprPtr b) {
+        return make_deref(B(K::Block, {sub8_op, make_raw1(0), W("a"), std::move(a), make_raw1(0), W("b"), std::move(b), make_raw1(0)}));
+    };
+    auto eval_lt8 = [&](ExprPtr a, ExprPtr b) {
+        return make_deref(B(K::Block, {lt8_op, make_raw1(0), W("a"), std::move(a), make_raw1(0), W("b"), std::move(b), make_raw1(0)}));
+    };
+
+    // 1. Child #block mutating a slot of its immediate parent frame keeps the parent
+    //    externally pure so PartialEval folds the parent #block to a constant.
+    {
+        auto mut_child = B(K::Block, {
+            P(S({
+                B(K::Write, {B(K::Field, {make_deref_field("p"), W("acc")}), make_raw8(42)}),
+                B(K::Drop, {make_this_field("p")}),
+                make_break(make_raw8(0)),
+            })),
+            make_raw1(0), W("p"), B(K::This, {}), make_raw1(0),
+        });
+        auto parent_body = S({
+            make_bind("acc", make_raw8(0), 1),
+            std::move(mut_child),
+            make_break(make_deref_field("acc")),
+        });
+        auto prog = RunBlk({
+            make_bind("res", make_deref(B(K::Block, {P(std::move(parent_body)), make_raw1(0)})), 0),
+            make_break(make_deref_field("res")),
+        });
+        auto pe = Opt::partial_eval(prog);
+        assert(pe.stats.folded_constants >= 1);
+        assert(count_builtin(pe.root, K::Write) == 0);
+        assert(eval_snap(pe.root).u64() == 42);
+    }
+
+    // 2. Pure recursive #block called through a bound prototype (non-direct target)
+    //    folds to its constant value once all recursive calls terminate (hit_rec == false),
+    //    even though the block was re-entered during evaluation.
+    {
+        auto rec_call = make_deref(B(K::Block, {
+            make_deref_field("fn"), make_raw1(0),
+            W("fn"), make_deref_field("fn"), make_raw1(0),
+            W("n"), eval_sub8(make_deref_field("n"), make_raw8(1)), make_raw1(0),
+        }));
+        auto sum_body = S({
+            make_bind("acc", make_raw8(0), 1),
+            B(K::Branch, {
+                eval_lt8(make_deref_field("n"), make_raw8(1)),
+                P(make_break(make_raw8(0))),
+                P(B(K::Write, {make_this_field("acc"), eval_add8(make_deref_field("n"), std::move(rec_call))})),
+            }),
+            make_break(make_deref_field("acc")),
+        });
+        auto prog = RunBlk({
+            make_bind("sum_fn", P(std::move(sum_body)), 0),
+            make_bind("ans", make_deref(B(K::Block, {
+                make_deref_field("sum_fn"), make_raw1(0),
+                W("fn"), make_deref_field("sum_fn"), make_raw1(0),
+                W("n"), make_raw8(6), make_raw1(0),
+            })), 0),
+            make_break(make_deref_field("ans")),
+        });
+        auto pe = Opt::partial_eval(prog);
+        assert(pe.stats.folded_constants >= 1);
+        assert(count_builtin(pe.root, K::Branch) == 0);
+        assert(eval_snap(pe.root).u64() == 21);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2403,6 +2480,7 @@ int main() {
     test_stage5_ctfe_and_mutual_scc();
     test_symbolic_addr_frame_ops_and_shape_ptr();
     test_nested_while_branch_arm_not_corrupted();
+    test_scoped_outer_mutation_and_pure_recursive_fold();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;
 }

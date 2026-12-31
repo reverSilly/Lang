@@ -338,6 +338,7 @@ void merge_frame_meta(FrameEnv& d, const FrameEnv& o) {
     d.has_untracked_layout |= o.has_untracked_layout;
     d.has_untracked_binds |= o.has_untracked_binds;
     d.has_external_effect |= o.has_external_effect;
+    d.min_mutated_depth = std::min(d.min_mutated_depth, o.min_mutated_depth);
     d.invalidate_shape_cache();
 }
 
@@ -350,6 +351,7 @@ void merge_frame_env_slots(ShapeArena& shapes, const ConstPropOptions& opts,
     dst.has_untracked_layout |= other.has_untracked_layout;
     dst.has_untracked_binds |= other.has_untracked_binds;
     dst.has_external_effect |= other.has_external_effect;
+    dst.min_mutated_depth = std::min(dst.min_mutated_depth, other.min_mutated_depth);
     dst.dyn.open_shape.size = std::max(dst.dyn.open_shape.size, other.dyn.open_shape.size);
     dst.dyn.peak_size = std::max(dst.dyn.peak_size, other.dyn.peak_size);
     dst.dyn.open_shape.align = std::max(dst.dyn.open_shape.align, other.dyn.open_shape.align);
@@ -986,6 +988,7 @@ bool frame_stacks_equal(const ShapeArena& shapes, const FrameStack& a, const Fra
             fa.has_untracked_layout != fb.has_untracked_layout ||
             fa.has_untracked_binds != fb.has_untracked_binds ||
             fa.has_external_effect != fb.has_external_effect ||
+            fa.min_mutated_depth != fb.min_mutated_depth ||
             (!fa.has_untracked_layout && (
                 fa.dyn.open_shape.size != fb.dyn.open_shape.size ||
                 fa.dyn.open_shape.align != fb.dyn.open_shape.align ||
