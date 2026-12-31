@@ -460,7 +460,7 @@ std::optional<EvalRes> Analyzer::eval_local_call(Runtime::SymbolId sym, const Ex
 
 EvalRes Analyzer::eval_arm(const Expr* site, EvalRes& arg, FrameStack& fs, size_t depth) {
     const auto* ap = loop && loop->emitting ? direct_target(arg) : nullptr;
-    if (!ap) return eval_proto(site, arg.val, fs, depth);
+    if (!ap) return eval_proto(site, arg.val, fs, depth, /*branch_arm=*/true);
     auto arm = eval_ast_proto_body(ap->ast.get(), fs, depth, ap, nullptr, true);
     if (arm.residual && arm.residual != ap->ast) {
         if (auto body = clone_version(*ap, arm.residual, 2)) {

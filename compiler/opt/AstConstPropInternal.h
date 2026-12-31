@@ -78,6 +78,7 @@ struct EscapeSink {
     std::unordered_set<SlotKey> escaped;
     std::unordered_set<SlotKey> lost_provenance;
     std::unordered_set<SlotKey> live_slots;
+    std::unordered_set<uint32_t> live_frames;
     std::unordered_map<SlotKey, std::unordered_set<SlotKey>> deps;
     std::unordered_set<const Ast::Expr*> escaped_protos;
     std::vector<const Ast::Expr*> escaped_proto_queue;
@@ -89,6 +90,7 @@ struct EscapeSink {
     void mark_frame_lost_provenance(uint32_t fid);
     void mark_slot_lost_provenance(SlotKey k);
     void mark_slot_live(SlotKey k) { live_slots.insert(k); }
+    void mark_frame_live(uint32_t fid) { live_frames.insert(fid); }
     void mark_proto_escaped(const Ast::Expr* ast) {
         if (ast && escaped_protos.insert(ast).second) {
             escaped_proto_queue.push_back(ast);
@@ -109,7 +111,8 @@ struct EscapeSink {
         return is_slot_escaped(k) || is_slot_lost_provenance(k);
     }
     bool is_slot_dead(SlotKey k) const noexcept {
-        return !live_slots.contains(k) && !is_slot_escaped(k) && !is_slot_lost_provenance(k);
+        return !live_slots.contains(k) && !live_frames.contains(slot_key_frame(k)) &&
+               !is_slot_escaped(k) && !is_slot_lost_provenance(k);
     }
     void mark_value_escaped(const AbstractValue& v);
     void mark_value_lost_provenance(const AbstractValue& v);

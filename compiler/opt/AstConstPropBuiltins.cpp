@@ -39,6 +39,32 @@ bool try_drop_direct_this_field(RuntimeContext& rt, const Ast::ExprPtr& ptr_arg,
     return true;
 }
 
+// Reconstructs a direct SymbolicSlot from a ShapedValue(PointerLayout) whose `addr`
+// field is a frame-based SymbolicAddr with a live matching `alloc_id` and `shape_ptr`.
+std::optional<SymbolicSlot> try_resolve_frame_addr_slot(const AbstractValue& ptr_av,
+                                                        ShapeArena& shapes,
+                                                        const ShapeLayout* ptr_sl,
+                                                        const FrameStack& fs,
+                                                        bool require_known_mut) {
+    const auto* sv = std::get_if<ShapedValue>(&ptr_av.data);
+    if (!sv || sv->layout != ptr_sl) return std::nullopt;
+    const AbstractValue addr_av = field_at_idx(ptr_av, shapes, ptr_sl, 0);
+    const auto* aa = std::get_if<SymbolicAddr>(&addr_av.data);
+    if (!aa || !aa->has_frame || aa->alloc_id == 0) return std::nullopt;
+    const FrameEnv* f = fs.find(aa->frame_id);
+    if (!f) return std::nullopt;
+    const FieldEntry* fe = f->dyn.find_direct_slot(aa->offset);
+    if (!fe || f->slot_for(*fe).alloc_id != aa->alloc_id) return std::nullopt;
+    const AbstractValue sp_av = field_at_idx(ptr_av, shapes, ptr_sl, 1);
+    const auto* sp_sym = std::get_if<SymbolicAddr>(&sp_av.data);
+    if (!sp_sym || !sp_sym->shape || addr_of(sp_sym->shape) != fe->sub_shape_addr()) return std::nullopt;
+    const AbstractValue mut_av = field_at_idx(ptr_av, shapes, ptr_sl, 2);
+    const auto m0 = read_const<uint8_t>(mut_av, shapes.raw1_shape);
+    if (require_known_mut && !m0) return std::nullopt;
+    const uint8_t eff_mut = (m0 && *m0 != 0 && fe->mutability()) ? 1 : 0;
+    return SymbolicSlot{aa->frame_id, aa->offset, aa->alloc_id, {}, sp_sym->shape, eff_mut};
+}
+
 } // namespace
 
 EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, FrameStack& fs, size_t depth,
@@ -174,6 +200,29 @@ EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b
         const auto sym_sl = sl_of(rt.shapes.symbol_shape);
 
         using K = Ast::BuiltinKind;
+        switch (b.kind) {
+            case K::Touch:
+            case K::Drop:
+            case K::Move:
+            case K::Deref:
+                if (auto slot = try_resolve_frame_addr_slot(args[0].val, rt.shapes, ptr_sl, fs, false)) {
+                    args[0].val = AbstractValue::sym_slot(std::move(*slot));
+                }
+                break;
+            case K::Field:
+            case K::Write:
+                if (auto slot = try_resolve_frame_addr_slot(args[0].val, rt.shapes, ptr_sl, fs, true)) {
+                    args[0].val = AbstractValue::sym_slot(std::move(*slot));
+                }
+                break;
+            case K::Bind:
+                if (auto slot = try_resolve_frame_addr_slot(args[1].val, rt.shapes, ptr_sl, fs, false)) {
+                    args[1].val = AbstractValue::sym_slot(std::move(*slot));
+                }
+                break;
+            default:
+                break;
+        }
         switch (b.kind) {
             case K::This:
                 return {AbstractValue::sym_frame(fs.cur().frame_id, fs.cur().snapshot_shape()), args_pure};

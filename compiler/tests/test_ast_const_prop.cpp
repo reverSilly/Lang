@@ -2145,6 +2145,230 @@ static void test_stage5_ctfe_and_mutual_scc() {
     }
 }
 
+void test_symbolic_addr_frame_ops_and_shape_ptr() {
+    using K = BuiltinKind;
+    auto W = [](const char* s) { return make_expr<ValueExpr>(AstValue(SymbolVal{std::string(s)})); };
+    auto wrap_brk = [&](ExprPtr op) { return P(make_break(B(K::Evaluate, {std::move(op)}))); };
+    auto add8_op = wrap_brk(B(K::Proto, {make_expr<ValueExpr>(AstValue(IntrinsicVal{AstIntBinOp{IntBinKind::Add, 8, "a", "b"}}))}));
+    auto sub8_op = wrap_brk(B(K::Proto, {make_expr<ValueExpr>(AstValue(IntrinsicVal{AstIntBinOp{IntBinKind::Sub, 8, "a", "b"}}))}));
+    auto eq8_op = wrap_brk(B(K::Proto, {make_expr<ValueExpr>(AstValue(IntrinsicVal{AstCmpOp{CmpKind::EqBytes, 8, "a", "b"}}))}));
+    auto fm_at_op = wrap_brk(B(K::Proto, {make_expr<ValueExpr>(AstValue(IntrinsicVal{AstRuntimeOp{RuntimeIntrinsicKind::FieldMapAt}}))}));
+
+    auto mk_ptr = [&](ExprPtr addr_e, ExprPtr sp_e, ExprPtr mut_e) {
+        return make_deref(B(K::Block, {
+            P(S({make_bind("__ptr_tag", make_deref(make_block(B(K::This, {}))))})),
+            make_raw1(0),
+            W("addr"), std::move(addr_e), make_raw1(0),
+            W("shape_ptr"), std::move(sp_e), make_raw1(0),
+            W("mutability"), std::move(mut_e), make_raw1(0),
+        }));
+    };
+    auto eval_add8 = [&](ExprPtr a, ExprPtr b) {
+        return make_deref(B(K::Block, {add8_op, make_raw1(0), W("a"), std::move(a), make_raw1(0), W("b"), std::move(b), make_raw1(0)}));
+    };
+    auto eval_sub8 = [&](ExprPtr a, ExprPtr b) {
+        return make_deref(B(K::Block, {sub8_op, make_raw1(0), W("a"), std::move(a), make_raw1(0), W("b"), std::move(b), make_raw1(0)}));
+    };
+    auto eval_eq8 = [&](ExprPtr a, ExprPtr b) {
+        return make_deref(B(K::Block, {eq8_op, make_raw1(0), W("a"), std::move(a), make_raw1(0), W("b"), std::move(b), make_raw1(0)}));
+    };
+
+    // 1. FieldEntry::ptr.addr stays concrete raw8, add8(fp.addr, off) + #drop promotes to SymbolicSlot
+    //    without clobbering sibling immutable bindings, and eq8(fp.addr + off, 0) folds to 0.
+    {
+        auto read_keep = make_deref_field("keep");
+        auto is_null_e = eval_eq8(make_deref(B(K::Field, {make_this_field("ep"), W("addr")})), make_raw8(0));
+        auto prog = RunBlk({
+            make_bind("keep", make_raw8(42), 0),
+            make_bind("victim", make_raw8(9), 0),
+            make_bind("fp", B(K::This, {})),
+            make_bind("meta_s", B(K::Shape, {make_deref(B(K::Shape, {make_raw8(0)}))}), 0),
+            make_bind("f_sh", mk_ptr(
+                make_deref(B(K::Field, {make_this_field("fp"), W("shape_ptr")})),
+                make_deref(B(K::Field, {make_this_field("meta_s"), W("addr")})),
+                make_raw1(0))),
+            make_bind("fe", make_deref(B(K::Block, {
+                fm_at_op, make_raw1(0),
+                W("map"), make_deref(B(K::Field, {make_deref_field("f_sh"), W("fields")})), make_raw1(0),
+                W("index"), make_raw8(1), make_raw1(0),
+            }))),
+            make_bind("ep", mk_ptr(
+                eval_add8(make_deref(B(K::Field, {make_this_field("fp"), W("addr")})),
+                          make_deref(B(K::Field, {B(K::Field, {make_this_field("fe"), W("ptr")}), W("addr")}))),
+                make_deref(B(K::Field, {B(K::Field, {make_this_field("fe"), W("ptr")}), W("shape_ptr")})),
+                make_deref(B(K::Field, {B(K::Field, {make_this_field("fe"), W("ptr")}), W("mutability")}))),
+                0),
+            make_bind("is_null", is_null_e, 0),
+            B(K::Drop, {make_deref_field("ep")}),
+            make_break(read_keep),
+        });
+        auto an = Opt::analyze_ast(prog);
+        assert(eval_snap(prog).u64() == 42);
+        const auto& is_null_v = an.exprs.at(is_null_e.get()).value;
+        assert(is_null_v.is_const() && std::get<Runtime::Value>(is_null_v.data).ptr[0] == 0);
+        const auto& keep_v = an.exprs.at(read_keep.get()).value;
+        assert(keep_v.is_const());
+        uint64_t kv = 0;
+        std::memcpy(&kv, std::get<Runtime::Value>(keep_v.data).ptr, 8);
+        assert(kv == 42);
+    }
+
+    // 2. Bounded sub8/add8 identity & ABA guard: dropping slot `a` and reallocating `b` at the
+    //    same offset must prevent a stale frame-addr pointer from being promoted as `b`.
+    {
+        auto read_b = make_deref_field("b");
+        auto stale_deref = make_deref(make_deref_field("stale_p"));
+        auto huge_eq = eval_eq8(eval_add8(make_deref(B(K::Field, {make_this_field("fp"), W("addr")})),
+                                          make_raw8(1ULL << 33)),
+                                make_raw8(0));
+        auto rt_eq = eval_eq8(eval_sub8(eval_add8(make_deref(B(K::Field, {make_this_field("fp"), W("addr")})),
+                                                  make_raw8(8)),
+                                        make_raw8(8)),
+                              make_raw8(0));
+        auto prog = RunBlk({
+            make_bind("fp", B(K::This, {})),
+            make_bind("a", make_raw8(7), 0),
+            make_bind("stale_a", eval_add8(make_deref(B(K::Field, {make_this_field("fp"), W("addr")})), make_raw8(24)), 0),
+            B(K::Drop, {make_this_field("a")}),
+            make_bind("b", make_raw8(99), 0),
+            make_bind("r8_s", B(K::Shape, {make_raw8(0)}), 0),
+            make_bind("stale_p", mk_ptr(
+                make_deref_field("stale_a"),
+                make_deref(B(K::Field, {make_this_field("r8_s"), W("addr")})),
+                make_raw1(0)), 0),
+            make_bind("h", huge_eq, 0),
+            make_bind("rt", rt_eq, 0),
+            make_bind("sd", stale_deref, 0),
+            make_break(read_b),
+        });
+        auto an = Opt::analyze_ast(prog);
+        assert(!an.exprs.at(huge_eq.get()).value.is_const());
+        const auto& rt_v = an.exprs.at(rt_eq.get()).value;
+        assert(rt_v.is_const() && std::get<Runtime::Value>(rt_v.data).ptr[0] == 0);
+        // Stale pointer must not fold to `b` (99) via alloc_id mismatch.
+        assert(!an.exprs.at(stale_deref.get()).value.is_const());
+    }
+
+    // 3. Reading SymbolicFrame.shape_ptr marks the frame live for DCE without transitively
+    //    escaping its __parent, so an unrelated unknown #drop cannot wipe the parent's binding.
+    {
+        auto read_k = make_deref_field("k");
+        auto child_body = S({
+            make_bind("unused_meta", make_raw8(123), 0),
+            make_bind("me", B(K::This, {}), 0),
+            make_bind("s_ptr", make_deref(B(K::Field, {make_this_field("me"), W("shape_ptr")})), 0),
+            make_break(make_deref_field("s_ptr")),
+        });
+        auto prog = RunBlk({
+            make_bind("k", make_raw8(77), 0),
+            make_bind("child_s", make_deref(B(K::Block, {
+                P(child_body), make_raw1(0),
+                W("__parent"), B(K::This, {}), make_raw1(0),
+            })), 0),
+            // Unknown #drop inside an unrelated child frame triggers clobber_escaped_frames;
+            // parent must NOT be transitively escaped by child_body reading me.shape_ptr.
+            B(K::Block, {
+                P(B(K::Drop, {mk_ptr(make_deref_field("x"), make_raw8(0), make_raw1(0))})),
+                make_raw1(0),
+                W("x"), make_deref_field("child_s"), make_raw1(0),
+            }),
+            make_break(read_k),
+        });
+        auto an = Opt::analyze_ast(prog);
+        const auto& kv = an.exprs.at(read_k.get()).value;
+        assert(kv.is_const());
+        uint64_t val = 0;
+        std::memcpy(&val, std::get<Runtime::Value>(kv.data).ptr, 8);
+        assert(val == 77);
+        auto rw = Opt::rewrite_ast(prog, an);
+        assert(rw.stats.eliminated_dead_slots == 0);
+    }
+}
+
+void test_nested_while_branch_arm_not_corrupted() {
+    using K = BuiltinKind;
+    auto W = [](const char* s) { return make_expr<ValueExpr>(AstValue(SymbolVal{std::string(s)})); };
+    auto wrap_brk = [&](ExprPtr op) { return P(make_break(B(K::Evaluate, {std::move(op)}))); };
+    auto add8_op = wrap_brk(B(K::Proto, {make_expr<ValueExpr>(AstValue(IntrinsicVal{AstIntBinOp{IntBinKind::Add, 8, "a", "b"}}))}));
+    auto lt8_op = wrap_brk(B(K::Proto, {make_expr<ValueExpr>(AstValue(IntrinsicVal{AstCmpOp{CmpKind::ULt, 8, "a", "b"}}))}));
+    auto eval_add8 = [&](ExprPtr a, ExprPtr b) {
+        return make_deref(B(K::Block, {add8_op, make_raw1(0), W("a"), std::move(a), make_raw1(0), W("b"), std::move(b), make_raw1(0)}));
+    };
+    auto eval_lt8 = [&](ExprPtr a, ExprPtr b) {
+        return make_deref(B(K::Block, {lt8_op, make_raw1(0), W("a"), std::move(a), make_raw1(0), W("b"), std::move(b), make_raw1(0)}));
+    };
+    auto make_while = [&](const char* loop_name, const char* c_name, ExprPtr cond, ExprPtr body) {
+        auto then_arm = S({
+            B(K::Drop, {make_this_field(c_name)}),
+            std::move(body),
+            B(K::Evaluate, {make_deref_field(loop_name)}),
+        });
+        auto else_arm = S({
+            B(K::Drop, {make_this_field(c_name)}),
+            B(K::This, {}),
+        });
+        auto loop_body = S({
+            make_bind(c_name, std::move(cond), 0),
+            B(K::Branch, {make_deref_field(c_name), P(std::move(then_arm)), P(std::move(else_arm))}),
+        });
+        return S({
+            make_bind(loop_name, P(std::move(loop_body)), 0),
+            B(K::Evaluate, {make_deref_field(loop_name)}),
+            B(K::Drop, {make_this_field(loop_name)}),
+        });
+    };
+
+    // Unrolled loop enters its own branch arm dynamically after inner loop widens `j` / `flag`.
+    // Previously, short-circuiting `then_arm` skipped #drop(__if_c) and poisoned the root frame,
+    // causing unrelated immutable `keep` to lose its constant value.
+    auto read_keep = make_deref_field("keep");
+    auto inner_body = B(K::Write, {make_this_field("j"), eval_add8(make_deref_field("j"), make_raw8(1))});
+    auto inner_loop = make_while("inner_lp", "__if_c_in", eval_lt8(make_deref_field("j"), make_deref_field("n")), std::move(inner_body));
+    auto middle_body = S({
+        make_bind("j", make_raw8(0), 1),
+        std::move(inner_loop),
+        B(K::Write, {make_this_field("flag"), B(K::Branch, {
+            eval_lt8(make_deref_field("j"), make_raw8(3)),
+            P(make_raw1(1)),
+            P(make_raw1(0)),
+        })}),
+        B(K::Drop, {make_this_field("j")}),
+        B(K::Write, {make_this_field("d"), eval_add8(make_deref_field("d"), make_raw8(1))}),
+    });
+    auto middle_cond = B(K::Branch, {
+        make_deref_field("flag"),
+        P(eval_lt8(make_deref_field("d"), make_raw8(100))),
+        P(make_raw1(0)),
+    });
+    auto middle_loop = make_while("mid_lp", "__if_c_mid", std::move(middle_cond), std::move(middle_body));
+
+    auto outer_body = S({
+        make_bind("d", make_raw8(0), 1),
+        make_bind("flag", make_raw1(1), 1),
+        std::move(middle_loop),
+        B(K::Drop, {make_this_field("flag")}),
+        B(K::Drop, {make_this_field("d")}),
+        B(K::Write, {make_this_field("n"), eval_add8(make_deref_field("n"), make_raw8(1))}),
+    });
+    auto outer_loop = make_while("out_lp", "__if_c_out", eval_lt8(make_deref_field("n"), make_raw8(40)), std::move(outer_body));
+
+    auto prog = RunBlk({
+        make_bind("keep", make_raw8(42), 0),
+        make_bind("n", make_raw8(2), 1),
+        std::move(outer_loop),
+        make_break(read_keep),
+    });
+    auto an = Opt::analyze_ast(prog);
+    const auto& kv = an.exprs.at(read_keep.get()).value;
+    assert(kv.is_const());
+    uint64_t val = 0;
+    std::memcpy(&val, std::get<Runtime::Value>(kv.data).ptr, 8);
+    assert(val == 42);
+    auto rw = Opt::rewrite_ast(prog, an);
+    assert(rw.root != nullptr);
+    assert(eval_snap(rw.root).u64() == 42);
+}
+
 } // namespace
 
 int main() {
@@ -2177,6 +2401,8 @@ int main() {
     test_stage4c_ffi_clobber_refinement();
     test_stage4d_recursive_block_ret_shape();
     test_stage5_ctfe_and_mutual_scc();
+    test_symbolic_addr_frame_ops_and_shape_ptr();
+    test_nested_while_branch_arm_not_corrupted();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;
 }

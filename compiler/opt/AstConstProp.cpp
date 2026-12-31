@@ -783,6 +783,14 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
                                     fs.cur().frame_id == outer_act->entry_frame_id &&
                                     fs.frames.size() == outer_act->entry_stack_depth;
             if (!can_unroll_rec(*outer_act, rec_count, depth)) {
+                if (same_frame && branch_arm && can_bypass_branch_arm(body, fs)) {
+                    active_protos_.push_back(ActiveProto{body, false, false, false, false, dynamic_branch_depth_, 0,
+                                                         fs.cur().frame_id, fs.frames.size(), std::nullopt, std::nullopt,
+                                                         AbstractValue::bottom(), false, /*is_branch_arm=*/true, /*is_unroll=*/true});
+                    EvalRes r = eval_expr(body, fs, depth + 1);
+                    active_protos_.pop_back();
+                    return {std::move(r.val), r.pure && fs.cur().flow == FlowState::Normal};
+                }
                 if (same_frame) {
                     outer_act->hit_rec = true;
                     if (fs.cur().flow == FlowState::Normal) {
@@ -817,7 +825,8 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
                 return {AbstractValue::top(), false};
             }
             active_protos_.push_back(ActiveProto{body, false, false, false, false, dynamic_branch_depth_, 0,
-                                                 fs.cur().frame_id, fs.frames.size(), std::nullopt, std::nullopt});
+                                                 fs.cur().frame_id, fs.frames.size(), std::nullopt, std::nullopt,
+                                                 AbstractValue::bottom(), false, branch_arm, /*is_unroll=*/true});
             EvalRes r = eval_expr(body, fs, depth + 1);
             active_protos_.pop_back();
             return {std::move(r.val), r.pure && fs.cur().flow == FlowState::Normal};
@@ -827,7 +836,8 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
         FrameStack iter_in = fs;
         FrameStack cur_fs = iter_in;
         active_protos_.push_back(ActiveProto{body, false, false, false, false, dynamic_branch_depth_, 0,
-                                             cur_fs.cur().frame_id, cur_fs.frames.size(), std::nullopt, std::nullopt});
+                                             cur_fs.cur().frame_id, cur_fs.frames.size(), std::nullopt, std::nullopt,
+                                             AbstractValue::bottom(), false, branch_arm, /*is_unroll=*/false});
         const size_t versions_before = stats.recursive_versions;
         active_protos_.back().in_fixpoint = binding != nullptr;
         EvalRes r = eval_expr(body, cur_fs, depth, target && !binding ? &target->ast : nullptr);
@@ -1032,7 +1042,8 @@ EvalRes Analyzer::apply_ffi_call_effects(uint64_t args_shape_addr, uint64_t ret_
     }
 
 
-EvalRes Analyzer::eval_proto(const Ast::Expr* site, const AbstractValue& pval, FrameStack& fs, size_t depth) {
+EvalRes Analyzer::eval_proto(const Ast::Expr* site, const AbstractValue& pval, FrameStack& fs, size_t depth,
+                              bool branch_arm) {
         if (const auto* sp = std::get_if<SymbolicProto>(&pval.data); sp && sp->desc) {
             if (!std::holds_alternative<IntrinsicDesc>(sp->desc->payload) &&
                 !std::holds_alternative<AstProtoDesc>(sp->desc->payload)) invalidate_loops();
@@ -1040,7 +1051,7 @@ EvalRes Analyzer::eval_proto(const Ast::Expr* site, const AbstractValue& pval, F
                 [&](const IntrinsicDesc& id) -> EvalRes { return eval_intrinsic_abs(site, id.spec, fs, depth); },
                 [&](const AstProtoDesc& ap) -> EvalRes {
                     if (!ap.ast) return {AbstractValue::top(), false};
-                    return eval_ast_proto_body(ap.ast.get(), fs, depth);
+                    return eval_ast_proto_body(ap.ast.get(), fs, depth, nullptr, nullptr, branch_arm);
                 },
                 [&](const FfiBindPtrDesc& fb) -> EvalRes {
                     fs.mark_external_effect();
@@ -1144,15 +1155,55 @@ EvalRes Analyzer::eval_intrinsic_abs(const Ast::Expr* site, const IntrinsicSpec&
                 cmp && cmp->op == CmpKind::EqBytes && cmp->width == 8 && abs_args[0] && abs_args[1]) {
                 const auto* aa = std::get_if<SymbolicAddr>(&abs_args[0]->data);
                 const auto* ab = std::get_if<SymbolicAddr>(&abs_args[1]->data);
-                if (aa && ab && aa->shape && ab->shape) {
-                    ++stats.intrinsic_evals;
-                    return {push_const<uint8_t>(pool, rt.shapes.raw1_shape, aa->shape == ab->shape ? 1 : 0), true};
+                if (aa && ab) {
+                    if (aa->shape && ab->shape) {
+                        ++stats.intrinsic_evals;
+                        return {push_const<uint8_t>(pool, rt.shapes.raw1_shape, aa->shape == ab->shape ? 1 : 0), true};
+                    }
+                    if ((aa->shape && ab->has_frame) || (aa->has_frame && ab->shape)) {
+                        ++stats.intrinsic_evals;
+                        return {push_const<uint8_t>(pool, rt.shapes.raw1_shape, 0), true};
+                    }
                 }
                 auto z0 = read_const<uint64_t>(*abs_args[0], rt.shapes.raw8_shape);
                 auto z1 = read_const<uint64_t>(*abs_args[1], rt.shapes.raw8_shape);
-                if ((aa && z1 && *z1 == 0) || (ab && z0 && *z0 == 0)) {
+                const bool aa_nonnull = aa && (!aa->has_frame || aa->offset == 0 || aa->alloc_id != 0 || aa->offset < (1ULL << 32));
+                const bool ab_nonnull = ab && (!ab->has_frame || ab->offset == 0 || ab->alloc_id != 0 || ab->offset < (1ULL << 32));
+                if ((aa_nonnull && z1 && *z1 == 0) || (ab_nonnull && z0 && *z0 == 0)) {
                     ++stats.intrinsic_evals;
                     return {push_const<uint8_t>(pool, rt.shapes.raw1_shape, 0), true};
+                }
+            }
+            if (const auto* ib = std::get_if<IntBinOp>(&spec);
+                ib && ib->width == 8 && (ib->op == IntBinKind::Add || ib->op == IntBinKind::Sub) &&
+                abs_args[0] && abs_args[1]) {
+                auto fold_frame_offset = [&](const SymbolicAddr& base, uint64_t delta, bool is_sub) -> std::optional<AbstractValue> {
+                    if (!base.has_frame || delta >= (1ULL << 32)) return std::nullopt;
+                    if (is_sub && delta > base.offset) return std::nullopt;
+                    const uint64_t new_off = is_sub ? (base.offset - delta) : (base.offset + delta);
+                    if (new_off >= (1ULL << 32)) return std::nullopt;
+                    uint32_t new_aid = base.alloc_id;
+                    if (delta != 0) {
+                        new_aid = 0;
+                        if (base.offset == 0 && base.alloc_id == 0) {
+                            if (const FrameEnv* tf = fs.find(base.frame_id)) {
+                                if (const FieldEntry* fe = tf->dyn.find_direct_slot(new_off)) {
+                                    new_aid = tf->slot_for(*fe).alloc_id;
+                                }
+                            }
+                        }
+                    }
+                    ++stats.intrinsic_evals;
+                    return AbstractValue::sym_frame_addr(base.frame_id, new_off, new_aid);
+                };
+                const auto* aa = std::get_if<SymbolicAddr>(&abs_args[0]->data);
+                const auto* ab = std::get_if<SymbolicAddr>(&abs_args[1]->data);
+                auto ca = read_const<uint64_t>(*abs_args[0], rt.shapes.raw8_shape);
+                auto cb = read_const<uint64_t>(*abs_args[1], rt.shapes.raw8_shape);
+                if (aa && cb) {
+                    if (auto r = fold_frame_offset(*aa, *cb, ib->op == IntBinKind::Sub)) return {*r, true};
+                } else if (ib->op == IntBinKind::Add && ab && ca) {
+                    if (auto r = fold_frame_offset(*ab, *ca, false)) return {*r, true};
                 }
             }
             if (has_unverified_arg || sig.may_oob || std::holds_alternative<IntBinOp>(spec)) fs.mark_external_effect();

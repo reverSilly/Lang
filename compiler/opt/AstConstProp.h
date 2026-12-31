@@ -76,10 +76,16 @@ struct SymbolicSlot {
 };
 
 // Non-null compile-time address identity (shape = raw8_shape).
-// shape != nullptr: canonical ShapeLayout* identity; shape == nullptr: known non-null address.
-// Supports eq_bytes(8) folding without ever materializing process-local raw8 literals in AST.
+//   - shape != nullptr: canonical ShapeLayout* metadata address.
+//   - has_frame:        frame base (alloc_id == 0) or direct slot address (alloc_id != 0) plus offset.
+//   - otherwise:        unknown non-null address.
+// Supports eq_bytes(8) and bounded wrapping add/sub without materializing process-local addresses.
 struct SymbolicAddr {
     const Runtime::ShapeLayout* shape = nullptr;
+    uint32_t frame_id = 0;
+    uint32_t alloc_id = 0;
+    uint64_t offset = 0;
+    bool has_frame = false;
     bool operator==(const SymbolicAddr&) const noexcept = default;
 };
 
@@ -132,6 +138,9 @@ struct AbstractValue {
     }
     static AbstractValue sym_slot(SymbolicSlot s) { return {std::move(s)}; }
     static AbstractValue sym_addr(const Runtime::ShapeLayout* sl = nullptr) noexcept { return {SymbolicAddr{sl}}; }
+    static AbstractValue sym_frame_addr(uint32_t fid, uint64_t off = 0, uint32_t aid = 0) noexcept {
+        return {SymbolicAddr{nullptr, fid, aid, off, true}};
+    }
     static AbstractValue sym_proto(const Runtime::ProtoDescObject* d) noexcept { return {SymbolicProto{d}}; }
     static AbstractValue sym_bound_ffi(uint64_t args_shape, uint64_t ret_shape, Runtime::SymbolId cc) noexcept {
         return {SymbolicBoundFfi{args_shape, ret_shape, cc}};
@@ -207,11 +216,11 @@ struct Diagnostic {
 };
 
 struct PeOptions {
-    size_t max_eval_steps = 1000000;
+    size_t max_eval_steps = 10000000;
     size_t max_residual_nodes = 16384;
     size_t max_specializations_per_proto = 64;
-    size_t max_const_eval_steps = 65536;
-    size_t max_recursive_unroll = 8;
+    size_t max_const_eval_steps = 1000000;
+    size_t max_recursive_unroll = 32;
 };
 
 struct ConstPropStats {

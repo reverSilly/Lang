@@ -143,9 +143,9 @@ public:
     struct ConstResolvedSlot { const FrameEnv* frame = nullptr; const Runtime::FieldEntry* fe = nullptr; const AbstractSlot* slot = nullptr; bool trapped = false; };
 
 private:
-    static constexpr size_t kMaxConstUnroll = 8;
-    static constexpr size_t kMaxUnrollDepth = 64;
-    static constexpr size_t kMaxUnrollSteps = 16;
+    static constexpr size_t kMaxConstUnroll = 32;
+    static constexpr size_t kMaxUnrollDepth = 192;
+    static constexpr size_t kMaxUnrollSteps = 1024;
 
     struct ActiveProto {
         const Ast::Expr* body = nullptr;
@@ -161,7 +161,45 @@ private:
         std::optional<FrameEnv> rec_call_frame;
         AbstractValue ret_val = AbstractValue::bottom();
         bool reentered = false;
+        bool is_branch_arm = false;
+        bool is_unroll = false;
     };
+
+    bool can_bypass_branch_arm(const Ast::Expr* body, const FrameStack& fs) const noexcept {
+        size_t outer_idx = active_protos_.size();
+        for (size_t i = 0; i < active_protos_.size(); ++i) {
+            if (active_protos_[i].body == body) { outer_idx = i; break; }
+        }
+        if (outer_idx == active_protos_.size()) return false;
+        const ActiveProto& outer = active_protos_[outer_idx];
+        if (!outer.is_branch_arm || outer.in_fixpoint || dynamic_branch_depth_ <= outer.entry_dyn_depth) {
+            return false;
+        }
+        for (size_t u = active_protos_.size(); u-- > outer_idx + 1;) {
+            const ActiveProto& unroll = active_protos_[u];
+            if (!unroll.is_unroll || unroll.is_branch_arm ||
+                unroll.entry_frame_id != fs.cur().frame_id ||
+                unroll.entry_stack_depth != fs.frames.size()) {
+                continue;
+            }
+            bool has_outer_header = false;
+            for (size_t h = 0; h < outer_idx; ++h) {
+                const ActiveProto& hdr = active_protos_[h];
+                if (hdr.body == unroll.body &&
+                    hdr.entry_frame_id == unroll.entry_frame_id &&
+                    hdr.entry_stack_depth == unroll.entry_stack_depth) {
+                    has_outer_header = true;
+                    break;
+                }
+            }
+            if (!has_outer_header) continue;
+            for (size_t k = u + 1; k < active_protos_.size(); ++k) {
+                if (active_protos_[k].body == body) return false;
+            }
+            return true;
+        }
+        return false;
+    }
 
     bool can_unroll_rec(const ActiveProto& outer_act, size_t rec_count, size_t depth) {
         if (outer_act.in_fixpoint || dynamic_branch_depth_ != outer_act.entry_dyn_depth || depth >= kMaxUnrollDepth) {
@@ -288,7 +326,8 @@ private:
                                 const Ast::AstProtoVal* target = nullptr, LoopBinding* binding = nullptr,
                                 bool branch_arm = false);
     EvalRes apply_ffi_call_effects(uint64_t args_shape_addr, uint64_t ret_shape_addr, FrameStack& fs);
-    EvalRes eval_proto(const Ast::Expr* site, const AbstractValue& pval, FrameStack& fs, size_t depth);
+    EvalRes eval_proto(const Ast::Expr* site, const AbstractValue& pval, FrameStack& fs, size_t depth,
+                       bool branch_arm = false);
     std::optional<Diagnostic::Kind> check_int_ub(const Runtime::IntBinOp& op, Runtime::Value av, Runtime::Value bv) const noexcept;
     EvalRes eval_intrinsic_abs(const Ast::Expr* site, const Runtime::IntrinsicSpec& spec, FrameStack& fs, size_t depth);
 };
