@@ -497,7 +497,6 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> arg
         auto [outer_act, rec_count] = find_outermost_active(body);
         const bool is_outermost = (outer_act == nullptr);
         if (!is_outermost) {
-            outer_act->reentered = true;
             if (!can_unroll_rec(*outer_act, rec_count, depth)) {
                 mark_all_seeds_unknown();
                 for (size_t i = 2; i < args.size(); i += 3) escape.mark_value_escaped(args[i + 1].val);
@@ -690,7 +689,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> arg
         if (pe && emit_residual && !blk_act.hit_rec && !block_ext) {
             residual = fold_block(args, bval, fs.cur());
         }
-        if (!residual && target && !blk_act.reentered) {
+        if (!residual && target && !blk_act.hit_rec && !blk_act.hit_cross_frame_rec) {
             residual = specialize(*target, candidate, args, versions_before != stats.recursive_versions);
         }
         if (const ShapeLayout* res_sl = bval.shape_layout(rt.shapes); res_sl && is_mut) {
@@ -787,9 +786,23 @@ void Analyzer::clobber_current_frame(FrameEnv& f) {
 
 EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, size_t depth,
                                       const Ast::AstProtoVal* target, LoopBinding* binding, bool branch_arm) {
+        auto finish_specialize = [&](EvalRes& res, const FrameStack& out_fs, size_t versions_before, bool blocked) {
+            res.pure = res.pure && out_fs.cur().flow == FlowState::Normal;
+            if (!target || binding || blocked) {
+                res.residual.reset();
+            } else if (!branch_arm) {
+                const auto flow = out_fs.cur().flow;
+                const bool can_specialize = flow == FlowState::Broke ||
+                    (flow == FlowState::Normal && !(res.pure && res.val.is_const()));
+                if (can_specialize) {
+                    res.residual = specialize(*target, res.residual, {}, versions_before != stats.recursive_versions);
+                } else {
+                    res.residual.reset();
+                }
+            }
+        };
         auto [outer_act, rec_count] = find_outermost_active(body);
         if (outer_act) {
-            outer_act->reentered = true;
             const bool same_frame = !outer_act->is_block &&
                                     fs.cur().frame_id == outer_act->entry_frame_id &&
                                     fs.frames.size() == outer_act->entry_stack_depth;
@@ -797,7 +810,7 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
                 if (same_frame && branch_arm && can_bypass_branch_arm(body, fs)) {
                     active_protos_.push_back(ActiveProto{body, false, false, false, false, dynamic_branch_depth_, 0,
                                                          fs.cur().frame_id, fs.frames.size(), std::nullopt, std::nullopt,
-                                                         AbstractValue::bottom(), false, /*is_branch_arm=*/true, /*is_unroll=*/true});
+                                                         AbstractValue::bottom(), /*is_branch_arm=*/true, /*is_unroll=*/true});
                     EvalRes r = eval_expr(body, fs, depth + 1);
                     active_protos_.pop_back();
                     return {std::move(r.val), r.pure && fs.cur().flow == FlowState::Normal};
@@ -837,10 +850,12 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
             }
             active_protos_.push_back(ActiveProto{body, false, false, false, false, dynamic_branch_depth_, 0,
                                                  fs.cur().frame_id, fs.frames.size(), std::nullopt, std::nullopt,
-                                                 AbstractValue::bottom(), false, branch_arm, /*is_unroll=*/true});
-            EvalRes r = eval_expr(body, fs, depth + 1);
+                                                 AbstractValue::bottom(), branch_arm, /*is_unroll=*/true});
+            const size_t versions_before = stats.recursive_versions;
+            EvalRes r = eval_expr(body, fs, depth + 1, target && !binding ? &target->ast : nullptr);
             active_protos_.pop_back();
-            return {std::move(r.val), r.pure && fs.cur().flow == FlowState::Normal};
+            finish_specialize(r, fs, versions_before, outer_act->hit_rec || outer_act->hit_cross_frame_rec);
+            return r;
         }
 
         constexpr int kMaxFixpointIters = 4;
@@ -848,7 +863,7 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
         FrameStack cur_fs = iter_in;
         active_protos_.push_back(ActiveProto{body, false, false, false, false, dynamic_branch_depth_, 0,
                                              cur_fs.cur().frame_id, cur_fs.frames.size(), std::nullopt, std::nullopt,
-                                             AbstractValue::bottom(), false, branch_arm, /*is_unroll=*/false});
+                                             AbstractValue::bottom(), branch_arm, /*is_unroll=*/false});
         const size_t versions_before = stats.recursive_versions;
         active_protos_.back().in_fixpoint = binding != nullptr;
         EvalRes r = eval_expr(body, cur_fs, depth, target && !binding ? &target->ast : nullptr);
@@ -873,16 +888,7 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
                 return {std::move(r.val), false};
             }
             fs = std::move(cur_fs);
-            r.pure = r.pure && fs.cur().flow == FlowState::Normal;
-            if (!target || act.reentered || binding) r.residual.reset();
-            else if (!branch_arm) {
-                const auto flow = fs.cur().flow;
-                const bool can_specialize = flow == FlowState::Broke ||
-                    (flow == FlowState::Normal && !(r.pure && r.val.is_const()));
-                if (can_specialize)
-                    r.residual = specialize(*target, r.residual, {}, versions_before != stats.recursive_versions);
-                else r.residual.reset();
-            }
+            finish_specialize(r, fs, versions_before, false);
             return r;
         }
 

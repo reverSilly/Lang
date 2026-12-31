@@ -94,12 +94,55 @@ void test_pe_budgets() {
     assert(disabled.root == root && !disabled.changed);
 }
 
+void test_bounded_reentrant_shared_wrapper() {
+    // Mimics p_raii_apply_body: two distinct functions share one wrapper AST across nested #block frames.
+    auto call_in_block = [](const ExprPtr& body, const ExprPtr& fn_expr, const ExprPtr& dst_expr) {
+        auto proto = make_expr<BuiltinExpr>(BuiltinKind::Proto,
+            std::vector<ExprPtr>{make_expr<ValueExpr>(AstValue(AstProtoVal{body}))});
+        return make_expr<BuiltinExpr>(BuiltinKind::Block, std::vector<ExprPtr>{
+            proto, make_raw1(0),
+            make_symbol_expr("fn"), fn_expr, make_raw1(0),
+            make_symbol_expr("dst"), dst_expr, make_raw1(0),
+        });
+    };
+
+    auto eval_expr_proto = [](const ExprPtr& proto_desc_expr) {
+        auto proto = make_expr<BuiltinExpr>(BuiltinKind::Proto, std::vector<ExprPtr>{proto_desc_expr});
+        return make_expr<BuiltinExpr>(BuiltinKind::Evaluate, std::vector<ExprPtr>{proto});
+    };
+
+    auto wrapper = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_bind("saved", make_deref_field("fn"), 0),
+        make_break(eval_expr_proto(make_deref_field("saved"))),
+    });
+    auto inner = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_expr<BuiltinExpr>(BuiltinKind::Write,
+            std::vector<ExprPtr>{make_deref_field("dst"), make_raw8(99)}),
+        make_raw8(99),
+    });
+    auto outer = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_bind("inner_fn", make_expr<ValueExpr>(AstValue(AstProtoVal{inner})), 0),
+        call_in_block(call(wrapper), make_deref_field("inner_fn"), make_deref_field("dst")),
+    });
+    auto root = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_bind("x", make_raw8(0), 1),
+        make_bind("outer_fn", make_expr<ValueExpr>(AstValue(AstProtoVal{outer})), 0),
+        call_in_block(call(wrapper), make_deref_field("outer_fn"), make_this_field("x")),
+    });
+
+    auto pe = Opt::partial_eval(root);
+    assert(pe.changed);
+    assert(pe.stats.inlined_calls >= 2);
+    assert(run(root) == 99 && run(pe.root) == 99);
+}
+
 } // namespace
 
 int main() {
     test_shared_effectful_calls();
     test_nested_proto_boundary();
     test_pe_budgets();
+    test_bounded_reentrant_shared_wrapper();
     std::cout << "test_partial_eval: ALL PASSED\n";
     return 0;
 }

@@ -217,8 +217,8 @@ struct Diagnostic {
 
 struct PeOptions {
     size_t max_eval_steps = 10000000;
-    size_t max_residual_nodes = 16384;
-    size_t max_specializations_per_proto = 64;
+    size_t max_residual_nodes = 262144;
+    size_t max_specializations_per_proto = 256;
     size_t max_const_eval_steps = 1000000;
     size_t max_recursive_unroll = 32;
 };

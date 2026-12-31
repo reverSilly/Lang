@@ -160,7 +160,6 @@ private:
         std::optional<FrameStack> back_acc;
         std::optional<FrameEnv> rec_call_frame;
         AbstractValue ret_val = AbstractValue::bottom();
-        bool reentered = false;
         bool is_branch_arm = false;
         bool is_unroll = false;
     };

@@ -555,7 +555,7 @@ ExprPtr Analyzer::clone_version(const AstProtoVal& target, const ExprPtr& candid
 ExprPtr Analyzer::specialize(const AstProtoVal& target, const ExprPtr& candidate, std::span<const EvalRes> block_args, bool contains_loop) {
     const bool block = !block_args.empty();
     if (!candidate || (block && candidate == target.ast)) return {};
-    size_t limit = candidate == target.ast ? 12 : 64;
+    size_t limit = candidate == target.ast ? 12 : 4096;
     if (!contains_loop && !fits_spine(candidate, limit)) return {};
     auto body = clone_version(target, candidate, block ? 3 : 0);
     if (!body) return {};
