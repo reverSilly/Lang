@@ -219,6 +219,12 @@ void test_eval_target_and_self_recursion() {
     assert(ei && !ei->value.is_const());
     assert(ei->value.shape_layout(rec.rt->shapes) == reinterpret_cast<const Runtime::ShapeLayout*>(rec.rt->shapes.raw8_shape));
     assert_analysis_valid(rec_root, rec);
+
+    ExprPtr nested_eval = make_raw8(42);
+    for (size_t i = 0; i < 32; ++i) {
+        nested_eval = B(BuiltinKind::Evaluate, {P(std::move(nested_eval))});
+    }
+    check_equiv(RunBlk({make_break(std::move(nested_eval))}), 42);
 }
 
 // 6. Diagnostics, TrapPolicy, and uncalled #new coroutine body coverage
