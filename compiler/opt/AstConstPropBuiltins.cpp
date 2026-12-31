@@ -728,6 +728,16 @@ EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b
                     return trap(expr, Diagnostic::Kind::InvalidBuiltinArgShape, "#evaluate arg not Prototype", fs, depth);
                 }
                 const auto* target = direct_target(args[0]);
+                Ast::AstProtoVal active_target;
+                if (!target && pe && emit_residual && args[0].pure) {
+                    if (const auto* sp = std::get_if<SymbolicProto>(&args[0].val.data); sp && sp->desc) {
+                        if (const auto* ap = std::get_if<AstProtoDesc>(&sp->desc->payload);
+                            ap && ap->ast && find_outermost_active(ap->ast.get()).first) {
+                            active_target.ast = ap->ast;
+                            target = &active_target;
+                        }
+                    }
+                }
                 EvalRes r = target ? eval_ast_proto_body(target->ast.get(), fs, depth, target)
                                    : eval_proto(expr, args[0].val, fs, depth);
                 r.pure = args_pure && r.pure;
