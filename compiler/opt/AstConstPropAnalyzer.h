@@ -6,6 +6,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstring>
+#include <deque>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -229,7 +230,7 @@ private:
         return {first, count};
     }
 
-    std::vector<ActiveProto> active_protos_;
+    std::deque<ActiveProto> active_protos_;
     std::unordered_map<const Ast::Expr*, AbstractValue> value_expr_cache_;
     uint32_t next_block_frame_id_ = 1;
     uint32_t dynamic_branch_depth_ = 0;
