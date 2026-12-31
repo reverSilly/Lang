@@ -304,7 +304,7 @@ lang_add_unit_test(test_virtual_stack lang_rt_core)
 lang_add_unit_test(test_ast_codec lang_interpreter)
 lang_add_unit_test(test_aot_bridge lang_aot_rt)
 
-foreach(t IN ITEMS test_ast_inline test_ast_const_prop test_ast_printer test_step1 test_step2 test_step3
+foreach(t IN ITEMS test_partial_eval test_ast_const_prop test_ast_printer test_step1 test_step2 test_step3
                    test_capabilities test_ffi test_llvm_backend test_static_analysis)
     lang_add_unit_test(${t} lang_compiler)
 endforeach()

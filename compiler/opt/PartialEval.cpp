@@ -260,6 +260,20 @@ bool Analyzer::eval_mutual_scc(const SequenceExpr& seq, size_t eval_idx, FrameSt
     if (!entry_pos || state.members.size() < 2) return false;
 
     const size_t m_count = state.members.size();
+    std::vector<size_t> target_idxs(m_count);
+    for (size_t i = 0; i < m_count; ++i) {
+        const size_t orig = scc_cands[i]->bind_idx;
+        if (!items) {
+            if (orig >= eval_idx) return false;
+            target_idxs[i] = orig;
+        } else {
+            if (orig >= orig_to_res.size() || !orig_to_res[orig]) return false;
+            const size_t res_idx = *orig_to_res[orig];
+            if (res_idx >= items->size() || !builtin((*items)[res_idx], K::Bind)) return false;
+            target_idxs[i] = res_idx;
+        }
+    }
+
     state.entries.resize(m_count);
     state.ret_in.assign(m_count, AbstractValue::bottom());
     state.back_entries.resize(m_count);
@@ -289,9 +303,7 @@ bool Analyzer::eval_mutual_scc(const SequenceExpr& seq, size_t eval_idx, FrameSt
             next_ret[i] = join_values(rt.shapes, opts, next_ret[i], r.val, 0, &escape);
             if (iter >= 1 && !abstract_values_equal(rt.shapes, state.ret_in[i], next_ret[i])) {
                 escape.mark_value_escaped(next_ret[i]);
-                const Runtime::ShapeLayout* sl = next_ret[i].shape_layout(rt.shapes);
-                if (!sl) next_ret[i] = AbstractValue::top();
-                else if (sl->size > 0) next_ret[i] = AbstractValue::shaped(sl);
+                next_ret[i] = weaken_to_shape(next_ret[i].shape_layout(rt.shapes));
             }
         }
         for (size_t j = 0; j < m_count; ++j) {
@@ -328,6 +340,14 @@ bool Analyzer::eval_mutual_scc(const SequenceExpr& seq, size_t eval_idx, FrameSt
     }
 
     // 2. Emit phase: specialize every SCC member and verify Entry(spec) covers all backedges.
+    //    Snapshot clone counters here so arm clones inside emit also roll back atomically.
+    const size_t saved_cloned = stats.cloned_nodes;
+    const auto saved_copies = copies;
+    auto rollback_clones = [&]() {
+        stats.cloned_nodes = saved_cloned;
+        copies = saved_copies;
+        return false;
+    };
     for (auto& b : state.back_entries) b.reset();
     scope.emitting = true;
     std::vector<ExprPtr> raw_bodies(m_count);
@@ -339,7 +359,7 @@ bool Analyzer::eval_mutual_scc(const SequenceExpr& seq, size_t eval_idx, FrameSt
         EvalRes cand = eval_expr(state.members[i].target->ast.get(), probe, depth, &state.members[i].target->ast);
         if (!scope.safe || !cand.residual || !same_complete_frame_shape(probe.cur(), state.entries[i]->cur())) {
             restore_loop();
-            return false;
+            return rollback_clones();
         }
         const auto flow = probe.cur().flow;
         if (flow == FlowState::Normal) any_normal = true;
@@ -350,7 +370,7 @@ bool Analyzer::eval_mutual_scc(const SequenceExpr& seq, size_t eval_idx, FrameSt
         AbstractValue joined_ret = join_values(rt.shapes, opts, state.ret_in[i], cand.val, 0, &escape);
         if (!abstract_values_equal(rt.shapes, state.ret_in[i], joined_ret)) {
             restore_loop();
-            return false;
+            return rollback_clones();
         }
         raw_bodies[i] = std::move(cand.residual);
     }
@@ -360,35 +380,14 @@ bool Analyzer::eval_mutual_scc(const SequenceExpr& seq, size_t eval_idx, FrameSt
         if (!state.back_entries[j]) continue;
         FrameStack covered = *state.entries[j];
         join_loop_stacks(rt.shapes, opts, covered, *state.back_entries[j], false, &escape);
-        if (!frame_stacks_equal(rt.shapes, *state.entries[j], covered)) return false;
+        if (!frame_stacks_equal(rt.shapes, *state.entries[j], covered)) return rollback_clones();
     }
 
-    // 3. Verify residual Bind targets before cloning under PE budgets.
-    std::vector<size_t> target_idxs(m_count);
-    for (size_t i = 0; i < m_count; ++i) {
-        const size_t orig = scc_cands[i]->bind_idx;
-        if (!items) {
-            if (orig >= eval_idx) return false;
-            target_idxs[i] = orig;
-        } else {
-            if (orig >= orig_to_res.size() || !orig_to_res[orig]) return false;
-            const size_t res_idx = *orig_to_res[orig];
-            if (res_idx >= items->size() || !builtin((*items)[res_idx], K::Bind)) return false;
-            target_idxs[i] = res_idx;
-        }
-    }
-
-    // 4. Atomic clone under PE budgets (restore counters if any member rejects).
-    const size_t saved_cloned = stats.cloned_nodes;
-    const auto saved_copies = copies;
+    // 3. Atomic clone under PE budgets.
     std::vector<ExprPtr> versions(m_count);
     for (size_t i = 0; i < m_count; ++i) {
         versions[i] = clone_version(*state.members[i].target, raw_bodies[i], 3);
-        if (!versions[i]) {
-            stats.cloned_nodes = saved_cloned;
-            copies = saved_copies;
-            return false;
-        }
+        if (!versions[i]) return rollback_clones();
     }
 
     if (!items) {
@@ -583,7 +582,6 @@ RewriteResult partial_eval(const Ast::ExprPtr& root, const ConstPropOptions& opt
         result.root = analyzer.run(root);
         result.changed = result.root != root;
     } catch (const Detail::Analyzer::EvalBudgetExhausted&) {
-        result.stats = {};
         result.stats.visited_exprs = pe.max_eval_steps;
         result.stats.eval_budget_exhausted = true;
     }

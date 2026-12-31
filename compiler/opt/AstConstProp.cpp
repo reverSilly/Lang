@@ -743,8 +743,7 @@ void Analyzer::widen_frame_slots_for_recursion(FrameEnv& dst, const FrameEnv* re
                         if (!abstract_values_equal(rt.shapes, slot.value, joined)) {
                             escape.mark_value_escaped(slot.value);
                             escape.mark_value_escaped(rslot.value);
-                            const ShapeLayout* sl = joined.shape_layout(rt.shapes);
-                            slot.value = (sl && sl->size > 0) ? AbstractValue::shaped(sl) : joined;
+                            slot.value = weaken_to_shape(joined.shape_layout(rt.shapes));
                         }
                         matched = true;
                     }
@@ -766,8 +765,7 @@ void Analyzer::clobber_current_frame(FrameEnv& f) {
         escape.mark_frame_escaped(f.frame_id);
         for (auto& slot : f.slot_vals) {
             escape.mark_value_escaped(slot.value);
-            const ShapeLayout* sl = slot.value.shape_layout(rt.shapes);
-            slot.value = sl ? AbstractValue::shaped(sl) : AbstractValue::top();
+            slot.value = weaken_to_shape(slot.value.shape_layout(rt.shapes));
         }
         f.has_untracked_layout = true;
         f.has_untracked_binds = true;
@@ -1004,22 +1002,13 @@ EvalRes Analyzer::apply_ffi_call_effects(uint64_t args_shape_addr, uint64_t ret_
             const size_t before_esc = escape.escaped.size();
             bool weakened_any = false;
             for (size_t fi = 0; fi < fs.frames.size(); ++fi) {
-                auto is_plain = [](const AbstractValue& v, const ShapeLayout* sl) noexcept {
-                    if (!sl) return v.is_top();
-                    if (sl->size == 0) {
-                        const auto* cv = std::get_if<Value>(&v.data);
-                        return cv && cv->shape_addr == addr_of(sl) && cv->ptr == nullptr;
-                    }
-                    const auto* sv = std::get_if<ShapedValue>(&v.data);
-                    return sv && sv->layout == sl && sv->known_fields.empty() && sv->lost_origins.empty();
-                };
                 const FrameEnv& cf = *fs.frames[fi];
                 bool need_detach = false;
                 for (size_t si = 0; si < cf.dyn.entries.size(); ++si) {
                     const FieldEntry& fe = cf.dyn.entries[si];
                     if (fe.mutability() || fe.slot_state() != SlotState::Live) continue;
                     if (!escape.is_slot_escaped(make_slot_key(cf.frame_id, cf.slot_vals[si].alloc_id))) continue;
-                    if (!is_plain(cf.slot_vals[si].value, sl_of(fe.sub_shape_addr()))) {
+                    if (!is_plain_shaped(cf.slot_vals[si].value, sl_of(fe.sub_shape_addr()))) {
                         need_detach = true;
                         break;
                     }
@@ -1031,11 +1020,9 @@ EvalRes Analyzer::apply_ffi_call_effects(uint64_t args_shape_addr, uint64_t ret_
                     if (fe.mutability() || fe.slot_state() != SlotState::Live) continue;
                     if (!escape.is_slot_escaped(make_slot_key(f.frame_id, f.slot_vals[si].alloc_id))) continue;
                     const ShapeLayout* sl = sl_of(fe.sub_shape_addr());
-                    if (is_plain(f.slot_vals[si].value, sl)) continue;
+                    if (is_plain_shaped(f.slot_vals[si].value, sl)) continue;
                     escape.mark_value_escaped(f.slot_vals[si].value);
-                    f.slot_vals[si].value = !sl ? AbstractValue::top()
-                                                : (sl->size == 0 ? AbstractValue::constant(Value{addr_of(sl), nullptr})
-                                                                 : AbstractValue::shaped(sl));
+                    f.slot_vals[si].value = weaken_to_shape(sl);
                     weakened_any = true;
                 }
             }
@@ -1322,6 +1309,9 @@ ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptio
     res.root = std::move(rw.root);
     res.changed = pe.changed || rw.changed;
     res.stats = pe.stats;
+    res.stats.visited_exprs += an.stats.visited_exprs;
+    res.stats.fixpoint_iterations += an.stats.fixpoint_iterations;
+    res.stats.recursive_unrolls += an.stats.recursive_unrolls;
     res.stats.intrinsic_evals += an.stats.intrinsic_evals;
     res.stats.diagnostics_emitted = an.stats.diagnostics_emitted;
     res.stats.eliminated_dead_slots += rw.stats.eliminated_dead_slots;

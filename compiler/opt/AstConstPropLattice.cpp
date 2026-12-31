@@ -733,17 +733,7 @@ bool FrameEnv::needs_weaken_mut() const noexcept {
         const FieldEntry& fe = dyn.entries[i];
         if (!fe.mutability() && fe.slot_state() == SlotState::Live) continue;
         if (fe.slot_state() == SlotState::Uninitialized && !has_untracked_layout) return true;
-        const ShapeLayout* sl = sl_of(fe.sub_shape_addr());
-        const AbstractValue& v = slot_vals[i].value;
-        if (!sl) {
-            if (!v.is_top()) return true;
-        } else if (sl->size == 0) {
-            const auto* cv = std::get_if<Value>(&v.data);
-            if (!cv || cv->shape_addr != addr_of(sl) || cv->ptr != nullptr) return true;
-        } else {
-            const auto* sv = std::get_if<ShapedValue>(&v.data);
-            if (!sv || sv->layout != sl || !sv->known_fields.empty() || !sv->lost_origins.empty()) return true;
-        }
+        if (!is_plain_shaped(slot_vals[i].value, sl_of(fe.sub_shape_addr()))) return true;
     }
     return false;
 }
@@ -758,10 +748,7 @@ void FrameEnv::weaken_mut_slots(const ShapeArena&, EscapeSink* sink) {
         }
         AbstractSlot& slot = slot_vals[i];
         if (sink) sink->mark_value_escaped(slot.value);
-        const ShapeLayout* sl = sl_of(fe.sub_shape_addr());
-        slot.value = !sl ? AbstractValue::top()
-                         : (sl->size == 0 ? AbstractValue::constant(Value{addr_of(sl), nullptr})
-                                          : AbstractValue::shaped(sl));
+        slot.value = weaken_to_shape(sl_of(fe.sub_shape_addr()));
     }
 }
 

@@ -22,6 +22,22 @@ inline uint64_t addr_of(const Runtime::ShapeLayout* sl) noexcept {
     return reinterpret_cast<uint64_t>(sl);
 }
 
+inline AbstractValue weaken_to_shape(const Runtime::ShapeLayout* sl) {
+    if (!sl) return AbstractValue::top();
+    return sl->size == 0 ? AbstractValue::constant(Runtime::Value{addr_of(sl), nullptr})
+                         : AbstractValue::shaped(sl);
+}
+
+inline bool is_plain_shaped(const AbstractValue& v, const Runtime::ShapeLayout* sl) noexcept {
+    if (!sl) return v.is_top();
+    if (sl->size == 0) {
+        const auto* cv = std::get_if<Runtime::Value>(&v.data);
+        return cv && cv->shape_addr == addr_of(sl) && cv->ptr == nullptr;
+    }
+    const auto* sv = std::get_if<ShapedValue>(&v.data);
+    return sv && sv->layout == sl && sv->known_fields.empty() && sv->lost_origins.empty();
+}
+
 template <typename T>
 AbstractValue push_const(Utility::VirtualStack& pool, uint64_t shape_addr, T val) {
     try {
@@ -265,10 +281,7 @@ struct FrameStack {
                     for (auto& slot : f.slot_vals) {
                         if (sink->is_slot_aliased_or_escaped(make_slot_key(f.frame_id, slot.alloc_id))) {
                             sink->mark_value_escaped(slot.value);
-                            const Runtime::ShapeLayout* sl = slot.value.shape_layout(shapes);
-                            slot.value = !sl ? AbstractValue::top()
-                                             : (sl->size == 0 ? AbstractValue::constant(Runtime::Value{addr_of(sl), nullptr})
-                                                              : AbstractValue::shaped(sl));
+                            slot.value = weaken_to_shape(slot.value.shape_layout(shapes));
                         }
                     }
                 }
