@@ -569,7 +569,88 @@ ExprPtr Analyzer::specialize(const AstProtoVal& target, const ExprPtr& candidate
     for (const auto& arg : block_args.subspan(1)) args.push_back(arg.residual);
     return make_expr<BuiltinExpr>(BuiltinKind::Block, std::move(args));
 }
+} // namespace Detail
+
+namespace {
+// Copy-on-write unsharing of DAG-shared non-ValueExpr nodes within the same frame.
+// Direct `#proto(AstProtoVal)` arms of `#evaluate`/`#branch` share the enclosing frame's
+// `seen` set because they execute in the same `frame_id`; other `AstProtoVal`s start a
+// fresh frame-local `seen` set and are memoized so shared helper prototypes are not duplicated.
+ExprPtr unshare_node(
+    const ExprPtr& e,
+    std::unordered_set<const Expr*>& seen,
+    std::unordered_map<const Expr*, ExprPtr>& proto_memo,
+    size_t& remaining);
+
+ExprPtr unshare_proto_arg(
+    const ExprPtr& arg,
+    std::unordered_set<const Expr*>& seen,
+    std::unordered_map<const Expr*, ExprPtr>& proto_memo,
+    size_t& remaining) {
+    const auto* p = builtin(arg, BuiltinKind::Proto);
+    if (!p) return unshare_node(arg, seen, proto_memo, remaining);
+    const auto* v = std::get_if<ValueExpr>(&p->args[0]->node);
+    const auto* ap = v ? std::get_if<AstProtoVal>(&v->value.data) : nullptr;
+    if (!ap || !ap->ast) return unshare_node(arg, seen, proto_memo, remaining);
+    ExprPtr next_body = unshare_node(ap->ast, seen, proto_memo, remaining);
+    const bool dup_proto = !seen.insert(arg.get()).second;
+    if ((!dup_proto && next_body == ap->ast) || remaining == 0) return arg;
+    --remaining;
+    ExprPtr next_val = (next_body == ap->ast)
+        ? p->args[0]
+        : make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(next_body), ap->origin_id}));
+    return make_expr<BuiltinExpr>(BuiltinKind::Proto, std::vector<ExprPtr>{std::move(next_val)});
 }
+
+ExprPtr unshare_node(
+    const ExprPtr& e,
+    std::unordered_set<const Expr*>& seen,
+    std::unordered_map<const Expr*, ExprPtr>& proto_memo,
+    size_t& remaining) {
+    if (!e || remaining == 0) return e;
+    if (const auto* v = std::get_if<ValueExpr>(&e->node)) {
+        const auto* ap = std::get_if<AstProtoVal>(&v->value.data);
+        if (!ap || !ap->ast) return e;
+        if (auto it = proto_memo.find(ap->ast.get()); it != proto_memo.end()) return it->second;
+        std::unordered_set<const Expr*> child_seen;
+        ExprPtr next_body = unshare_node(ap->ast, child_seen, proto_memo, remaining);
+        ExprPtr out = (next_body == ap->ast)
+            ? e
+            : make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(next_body), ap->origin_id}));
+        proto_memo.emplace(ap->ast.get(), out);
+        return out;
+    }
+    const bool dup = !seen.insert(e.get()).second;
+    if (const auto* b = std::get_if<BuiltinExpr>(&e->node)) {
+        bool changed = dup;
+        std::vector<ExprPtr> args;
+        args.reserve(b->args.size());
+        for (size_t i = 0; i < b->args.size(); ++i) {
+            ExprPtr next = (b->kind == BuiltinKind::Evaluate && i == 0) ||
+                           (b->kind == BuiltinKind::Branch && (i == 1 || i == 2))
+                ? unshare_proto_arg(b->args[i], seen, proto_memo, remaining)
+                : unshare_node(b->args[i], seen, proto_memo, remaining);
+            if (next != b->args[i]) changed = true;
+            args.push_back(std::move(next));
+        }
+        if (!changed || remaining == 0) return e;
+        --remaining;
+        return make_expr<BuiltinExpr>(b->kind, std::move(args));
+    }
+    const auto& seq = std::get<SequenceExpr>(e->node);
+    bool changed = dup;
+    std::vector<ExprPtr> items;
+    items.reserve(seq.items.size());
+    for (const auto& item : seq.items) {
+        ExprPtr next = unshare_node(item, seen, proto_memo, remaining);
+        if (next != item) changed = true;
+        items.push_back(std::move(next));
+    }
+    if (!changed || remaining == 0) return e;
+    --remaining;
+    return make_expr<SequenceExpr>(std::move(items));
+}
+} // namespace
 
 RewriteResult partial_eval(const Ast::ExprPtr& root, const ConstPropOptions& opts, const PeOptions& pe) {
     RewriteResult result;
@@ -585,6 +666,12 @@ RewriteResult partial_eval(const Ast::ExprPtr& root, const ConstPropOptions& opt
     analyzer.pe = &pe;
     try {
         result.root = analyzer.run(root);
+        if (result.stats.cloned_nodes < pe.max_residual_nodes) {
+            size_t remaining = pe.max_residual_nodes - result.stats.cloned_nodes;
+            std::unordered_set<const Ast::Expr*> seen;
+            std::unordered_map<const Ast::Expr*, Ast::ExprPtr> proto_memo;
+            result.root = unshare_node(result.root, seen, proto_memo, remaining);
+        }
         result.changed = result.root != root;
     } catch (const Detail::Analyzer::EvalBudgetExhausted&) {
         result.stats.visited_exprs = pe.max_eval_steps;
