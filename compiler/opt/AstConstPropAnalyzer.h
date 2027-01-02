@@ -207,8 +207,8 @@ private:
             return false;
         }
         const size_t max_unroll = pe ? pe->max_recursive_unroll : kMaxConstUnroll;
-        const bool within_steps = pe ? (const_eval_steps_ < pe->max_const_eval_steps)
-                                     : (outer_act.unroll_steps < kMaxUnrollSteps);
+        const bool within_steps = (outer_act.unroll_steps < kMaxUnrollSteps) &&
+                                  (!pe || const_eval_steps_ < pe->max_const_eval_steps);
         if (rec_count >= max_unroll || !within_steps) {
             if (pe) ++stats.budget_rejections;
             return false;
