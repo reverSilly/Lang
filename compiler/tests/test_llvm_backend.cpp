@@ -1035,6 +1035,61 @@ static void test_direct_intrinsic_block_and_syntactic_fallback_ir() {
     assert(fb_ir.find("@lang_rt_block_fn(") != std::string::npos);
 }
 
+static void test_proven_deref_write_no_rt_calls() {
+    if (!Backend::llvm_backend_available() || !Analysis::static_analysis_available()) {
+        return;
+    }
+    using K = Ast::BuiltinKind;
+    auto deref_of = [](Ast::ExprPtr p) { return Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{std::move(p)}); };
+    auto write_of = [](Ast::ExprPtr p, Ast::ExprPtr v) { return Ast::make_expr<Ast::BuiltinExpr>(K::Write, std::vector<Ast::ExprPtr>{std::move(p), std::move(v)}); };
+
+    // Return a pointer through a static sub-#block (yielding TypedVal{SH_POINTER, sf.ret})
+    // and verify proven-safe #write / #deref in the enclosing static frame omit lang_rt_deref/write.
+    auto get_ptr_body = Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::BuiltinExpr>(K::Field, std::vector<Ast::ExprPtr>{
+            deref_of(make_this_field("__parent")),
+            Ast::make_symbol_expr("a"),
+        }),
+    });
+    auto get_ptr_blk = Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
+        make_proto(get_ptr_body), make_raw1(0),
+        Ast::make_symbol_expr("__parent"), Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{}), make_raw1(0),
+    });
+    auto outer_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind("a", make_raw8(5), 1),
+        make_bind("p", deref_of(get_ptr_blk), 0),
+        write_of(make_deref_field("p"), make_raw8(42)),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{deref_of(make_deref_field("p"))}),
+    });
+    auto root = deref_of(Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
+        make_proto(outer_body), make_raw1(0),
+    }));
+
+    Backend::LlvmEmitOptions o0_opts;
+    o0_opts.kind = Backend::LlvmEmitKind::Ir;
+    o0_opts.opt_level = 0;
+    Backend::LlvmEmitResult res = emit_llvm_analyzed(root, o0_opts);
+    std::string ir(reinterpret_cast<const char*>(res.bytes.data()), res.bytes.size());
+    size_t pos = 0;
+    size_t sf_count = 0;
+    while ((pos = ir.find("define internal ", pos)) != std::string::npos) {
+        size_t name_pos = ir.find("@lang_sf_proto_", pos);
+        size_t line_end = ir.find('\n', pos);
+        if (name_pos == std::string::npos || name_pos > line_end) {
+            pos = line_end + 1;
+            continue;
+        }
+        size_t end = ir.find("\n}\n", pos);
+        std::string body = ir.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+        assert(body.find("@lang_rt_deref(") == std::string::npos);
+        assert(body.find("@lang_rt_write(") == std::string::npos);
+        assert(body.find("@lang_rt_scratch_alloc(") == std::string::npos);
+        ++sf_count;
+        pos = end == std::string::npos ? ir.size() : end + 3;
+    }
+    assert(sf_count >= 2);
+}
+
 int main() {
     test_unified_frame_stack_and_orthogonality();
     test_monomorphic_direct_calls_ir();
@@ -1047,6 +1102,7 @@ int main() {
     test_explicit_analysis_contract();
     test_shared_intrinsic_body_across_static_frame_layouts();
     test_direct_intrinsic_block_and_syntactic_fallback_ir();
+    test_proven_deref_write_no_rt_calls();
     test_capabilities_llvm_emit();
     if (!Backend::llvm_backend_available()) {
         std::cout << "All LLVM backend tests passed (LLVM disabled build)." << std::endl;

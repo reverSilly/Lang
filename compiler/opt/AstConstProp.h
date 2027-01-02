@@ -257,6 +257,19 @@ struct FrameExprKeyHash {
     }
 };
 
+enum class MemSafetyKind : uint8_t {
+    Unsafe = 0,
+    DerefDirect,       // non-null, non-frame fixed target_shape, slot_deref_allowed
+    WriteDirectLive,   // non-null, non-frame fixed target_shape, RHS shape matches, mut==1, already Live
+    WriteDirectAlloca, // same as WriteDirectLive, except slot may be Uninit (safe iff target_frame_id is alloca)
+};
+
+struct MemAccessProof {
+    MemSafetyKind kind = MemSafetyKind::Unsafe;
+    uint32_t target_frame_id = 0;
+    const Runtime::ShapeLayout* target_shape = nullptr;
+};
+
 // Immutable analysis product keyed strictly by pointers within `analyzed_root` (RFC-010 §5.1).
 // Consumed directly by `rewrite_ast`, `Analysis::analyze_ast`, and `Backend::emit_llvm`.
 struct ConstPropAnalysis {
@@ -268,6 +281,7 @@ struct ConstPropAnalysis {
     std::unordered_map<const Ast::Expr*, ExprInfo> exprs;
     std::unordered_map<FrameExprKey, AbstractValue, FrameExprKeyHash> frame_exprs;
     std::unordered_map<FrameExprKey, const Runtime::ShapeLayout*, FrameExprKeyHash> intrinsic_frames;
+    std::unordered_map<FrameExprKey, MemAccessProof, FrameExprKeyHash> mem_proofs;
     std::shared_ptr<const Detail::RewritePlan> rewrite_plan;
 
     const ExprInfo* info(const Ast::Expr* e) const noexcept {
@@ -291,6 +305,12 @@ struct ConstPropAnalysis {
         if (!site || frame_id == 0) return nullptr;
         auto it = intrinsic_frames.find(FrameExprKey{frame_id, site});
         return it != intrinsic_frames.end() ? it->second : nullptr;
+    }
+
+    const MemAccessProof* mem_proof(uint32_t frame_id, const Ast::Expr* e) const noexcept {
+        if (!e) return nullptr;
+        auto it = mem_proofs.find(FrameExprKey{frame_id, e});
+        return it != mem_proofs.end() ? &it->second : nullptr;
     }
 
     std::optional<Runtime::Value> const_value(const Ast::Expr* e) const noexcept {

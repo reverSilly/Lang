@@ -61,24 +61,17 @@ void HybridLowerer::emit_entry(const Ast::ExprPtr& root, const Opt::ConstPropAna
         throw std::runtime_error("LlvmBackend: null AST root");
     }
     cp_ = analysis;
-    cp_fid_to_eid_.clear();
     if (cp_) {
         if (cp_->analyzed_root != root.get()) {
             throw std::runtime_error(
                 "LlvmBackend: ConstPropAnalysis does not match AST root");
         }
         analysis_ = Analysis::analyze_ast(root, *cp_);
-        cp_fid_to_eid_.emplace(0u, 0);
-        for (const auto& [blk_e, ei] : cp_->exprs) {
-            if (!ei.frame) continue;
-            if (auto eid = analysis_.index ? analysis_.index->expr_id(blk_e) : std::nullopt) {
-                cp_fid_to_eid_.emplace(ei.frame->frame_id, *eid);
-            }
-        }
     } else {
         analysis_ = Analysis::AnalysisResult{};
         analysis_.index = Analysis::AstIndex::build(root);
     }
+    index_cp_frames();
 
     const_ctx_gv_ = new llvm::GlobalVariable(
         mod_, ptr_ty_, false, llvm::GlobalValue::InternalLinkage,
@@ -905,6 +898,9 @@ std::optional<LoweredVal> HybridLowerer::lower_memory_builtin(const Ast::Builtin
             }
             return emit_load_static_place(*sp);
         }
+        if (const auto* tv = std::get_if<TypedVal>(&*ptr_val)) {
+            if (auto res = try_emit_proven_deref(*tv, expr)) return *res;
+        }
         ++fn_ctx_.scratch_ops_counter;
         return DynVal{builder_.CreateCall(
             rt_fn("lang_rt_deref", lang_val_ty_, {ptr_ty_, lang_val_ty_}),
@@ -918,6 +914,10 @@ std::optional<LoweredVal> HybridLowerer::lower_memory_builtin(const Ast::Builtin
         if (!rhs_val) return std::nullopt;
         if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val); sp && !sp->is_frame) {
             emit_store_static_place(*sp, *rhs_val);
+            return ConstAstVal{&unit_ast_val_};
+        }
+        if (const auto* tv = std::get_if<TypedVal>(&*ptr_val);
+            tv && try_emit_proven_write(*tv, *rhs_val, expr)) {
             return ConstAstVal{&unit_ast_val_};
         }
         builder_.CreateCall(

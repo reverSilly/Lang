@@ -571,6 +571,11 @@ EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b
             }
 
             case K::Deref: {
+                MemAccessProof mp{};
+                struct ProofGuard {
+                    Analyzer& a; uint32_t fid; const Ast::Expr* e; MemAccessProof& p;
+                    ~ProofGuard() { a.record_mem_proof(fid, e, p); }
+                } pg{*this, fs.cur().frame_id, expr, mp};
                 if (const ShapeLayout* p_sl = args[0].val.shape_layout(rt.shapes); p_sl && p_sl != ptr_sl) {
                     return trap(expr, Diagnostic::Kind::InvalidBuiltinArgShape, "#deref arg not Pointer", fs, depth);
                 }
@@ -611,7 +616,11 @@ EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b
                     if (!slot_deref_allowed(hits_head, r.fe->slot_state())) {
                         return trap(expr, Diagnostic::Kind::DerefUninitOrDropped, "#deref uninit slot", fs, depth);
                     }
-                    return {read_field_at(r.slot->value, rt.shapes, ss->field_path, &escape), args_pure};
+                    AbstractValue out_val = read_field_at(r.slot->value, rt.shapes, ss->field_path, &escape);
+                    if (ss->target_shape && !std::holds_alternative<SymbolicFrame>(out_val.data)) {
+                        mp = MemAccessProof{MemSafetyKind::DerefDirect, ss->frame_id, ss->target_shape};
+                    }
+                    return {std::move(out_val), args_pure};
                 }
                 if (const auto* sv = std::get_if<ShapedValue>(&args[0].val.data); sv && sv->layout == ptr_sl) {
                     AbstractValue addr_av = field_at_idx(args[0].val, rt.shapes, ptr_sl, 0);
@@ -649,6 +658,11 @@ EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b
             }
 
             case K::Write: {
+                MemAccessProof mp{};
+                struct ProofGuard {
+                    Analyzer& a; uint32_t fid; const Ast::Expr* e; MemAccessProof& p;
+                    ~ProofGuard() { a.record_mem_proof(fid, e, p); }
+                } pg{*this, fs.cur().frame_id, expr, mp};
                 if (const ShapeLayout* p_sl = args[0].val.shape_layout(rt.shapes); p_sl && p_sl != ptr_sl) {
                     return trap(expr, Diagnostic::Kind::InvalidBuiltinArgShape, "#write target not Pointer", fs, depth);
                 }
@@ -678,6 +692,7 @@ EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b
                                     ss->field_path.empty() ? "#write to immutable slot" : "#write immutable sub-field",
                                     fs, depth);
                     }
+                    const bool was_live = (r.fe->slot_state() == SlotState::Live);
                     if (hits_head) {
                         r.frame->dyn.mark_slot_live(ss->offset);
                         r.frame->invalidate_shape_cache();
@@ -686,6 +701,13 @@ EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b
                         r.slot->value = (args[1].val.is_top() && ss->target_shape) ? AbstractValue::shaped(ss->target_shape) : args[1].val;
                     } else {
                         r.slot->value = write_field_at(pool, opts, r.slot->value, rt.shapes, ss->field_path, args[1].val, 0, &escape);
+                    }
+                    if (ss->target_shape && val_sl && ss->target_shape == val_sl) {
+                        mp = MemAccessProof{
+                            was_live ? MemSafetyKind::WriteDirectLive : MemSafetyKind::WriteDirectAlloca,
+                            ss->frame_id,
+                            ss->target_shape,
+                        };
                     }
                     return {unit_val(), false};
                 }

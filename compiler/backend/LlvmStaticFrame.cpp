@@ -18,6 +18,24 @@ const Opt::AbstractValue* HybridLowerer::cp_expr_summary(const Ast::Expr* expr) 
     return ei ? &ei->value : nullptr;
 }
 
+void HybridLowerer::index_cp_frames() {
+    cp_fid_to_eid_.clear();
+    alloca_cp_fids_.clear();
+    if (!cp_) return;
+    cp_fid_to_eid_.emplace(0u, 0);
+    for (const auto& [blk_e, ei] : cp_->exprs) {
+        if (!ei.frame) continue;
+        if (auto eid = analysis_.index ? analysis_.index->expr_id(blk_e) : std::nullopt) {
+            cp_fid_to_eid_.emplace(ei.frame->frame_id, *eid);
+            if (analysis_.is_static_frame_alloca_by_id(*eid) &&
+                !ei.frame->frame_escaped &&
+                ei.frame->body_size <= kMaxAllocaFrameBytes) {
+                alloca_cp_fids_.insert(ei.frame->frame_id);
+            }
+        }
+    }
+}
+
 int32_t HybridLowerer::intern_cp_shape(const Runtime::ShapeLayout* sl) {
     if (!sl || !analysis_.index || !cp_ || !cp_->rt) return 0;
     if (auto it = cp_shape_id_cache_.find(sl); it != cp_shape_id_cache_.end()) {
@@ -91,6 +109,41 @@ void HybridLowerer::emit_store_static_place(const StaticPlace& place, const Lowe
     if (!sh || sh->size == 0) return;
     llvm::Value* dst_ptr = emit_static_place_ptr(place);
     emit_store_lowered_to_ptr(dst_ptr, place.target_shape_id, val);
+}
+
+std::optional<LoweredVal> HybridLowerer::try_emit_proven_deref(const TypedVal& ptr_tv, const Ast::Expr* expr) {
+    if (ptr_tv.shape_id != Analysis::SH_POINTER || fn_ctx_.cur_sf_id <= 0 || !cp_) return std::nullopt;
+    const Opt::MemAccessProof* mp = cp_->mem_proof(fn_ctx_.cur_sf_cp_fid, expr);
+    if (!mp || mp->kind != Opt::MemSafetyKind::DerefDirect || !mp->target_shape) return std::nullopt;
+    const int32_t sh_id = intern_cp_shape(mp->target_shape);
+    const Ast::AstShape* sh = analysis_.shape_layout(sh_id);
+    llvm::AllocaInst* dst = create_entry_alloca(llvm_type_for_shape(sh_id), "sf.deref.val");
+    if (sh && sh->size > 0) {
+        llvm::Value* addr_i64 = builder_.CreateLoad(i64_ty_, ptr_tv.ptr, "sf.deref.addr");
+        llvm::Value* raw_ptr = builder_.CreateIntToPtr(addr_i64, ptr_ty_, "sf.deref.ptr");
+        const uint64_t align = sh->align ? sh->align : 1;
+        emit_copy_typed_value(dst, align, raw_ptr, align, sh_id, sh->size);
+    }
+    return TypedVal{sh_id, dst};
+}
+
+bool HybridLowerer::try_emit_proven_write(
+    const TypedVal& ptr_tv, const LoweredVal& rhs_val, const Ast::Expr* expr) {
+    if (ptr_tv.shape_id != Analysis::SH_POINTER || fn_ctx_.cur_sf_id <= 0 || !cp_) return false;
+    const Opt::MemAccessProof* mp = cp_->mem_proof(fn_ctx_.cur_sf_cp_fid, expr);
+    if (!mp || !mp->target_shape) return false;
+    const bool safe = mp->kind == Opt::MemSafetyKind::WriteDirectLive ||
+                      (mp->kind == Opt::MemSafetyKind::WriteDirectAlloca &&
+                       alloca_cp_fids_.contains(mp->target_frame_id));
+    if (!safe) return false;
+    const int32_t sh_id = intern_cp_shape(mp->target_shape);
+    const Ast::AstShape* sh = analysis_.shape_layout(sh_id);
+    if (sh && sh->size > 0) {
+        llvm::Value* addr_i64 = builder_.CreateLoad(i64_ty_, ptr_tv.ptr, "sf.wr.addr");
+        llvm::Value* raw_ptr = builder_.CreateIntToPtr(addr_i64, ptr_ty_, "sf.wr.ptr");
+        emit_store_lowered_to_ptr(raw_ptr, sh_id, rhs_val);
+    }
+    return true;
 }
 
 std::optional<StaticPlace> HybridLowerer::try_step_static_field(
@@ -545,7 +598,6 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
     if (child_is_static) {
         const Opt::FrameSummary& fsum = *cp_->frame(expr);
         const int32_t b_id = *analysis_.index->expr_id(expr);
-        constexpr uint64_t kMaxAllocaFrameBytes = 4096;
         child_uses_alloca = analysis_.is_static_frame_alloca_by_id(b_id) &&
                             !fsum.frame_escaped &&
                             fsum.body_size <= kMaxAllocaFrameBytes;

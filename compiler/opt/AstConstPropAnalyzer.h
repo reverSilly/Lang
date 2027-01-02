@@ -71,6 +71,7 @@ public:
     std::unordered_map<const Ast::Expr*, FrameSummary> frame_summaries;
     std::unordered_map<FrameExprKey, AbstractValue, FrameExprKeyHash> frame_expr_vals;
     std::unordered_map<FrameExprKey, const Runtime::ShapeLayout*, FrameExprKeyHash> intrinsic_frame_shapes;
+    std::unordered_map<FrameExprKey, MemAccessProof, FrameExprKeyHash> mem_proofs;
     EscapeSink escape;
 
     Analyzer(Runtime::RuntimeContext& r, Utility::VirtualStack& p, const ConstPropOptions& o,
@@ -296,6 +297,36 @@ private:
         if (!r.visited) { r.visited = true; r.summary = val; r.pure = pure; return; }
         r.pure = r.pure && pure;
         r.summary = join_values(rt.shapes, opts, r.summary, val, 0, nullptr);
+    }
+
+    void record_mem_proof(uint32_t frame_id, const Ast::Expr* expr, MemAccessProof p) {
+        if (pe || !expr) return;
+        auto [it, ins] = mem_proofs.try_emplace(FrameExprKey{frame_id, expr}, p);
+        if (ins) return;
+        MemAccessProof& cur = it->second;
+        if (cur.kind == MemSafetyKind::Unsafe || p.kind == MemSafetyKind::Unsafe ||
+            cur.target_shape != p.target_shape) {
+            cur = {};
+            return;
+        }
+        if (cur.kind == MemSafetyKind::DerefDirect && p.kind == MemSafetyKind::DerefDirect) {
+            if (cur.target_frame_id != p.target_frame_id) cur.target_frame_id = 0;
+            return;
+        }
+        if ((cur.kind == MemSafetyKind::WriteDirectLive || cur.kind == MemSafetyKind::WriteDirectAlloca) &&
+            (p.kind == MemSafetyKind::WriteDirectLive || p.kind == MemSafetyKind::WriteDirectAlloca)) {
+            if (cur.kind == MemSafetyKind::WriteDirectAlloca || p.kind == MemSafetyKind::WriteDirectAlloca) {
+                if (cur.target_frame_id != p.target_frame_id) {
+                    cur = {};
+                } else {
+                    cur.kind = MemSafetyKind::WriteDirectAlloca;
+                }
+            } else if (cur.target_frame_id != p.target_frame_id) {
+                cur.target_frame_id = 0;
+            }
+            return;
+        }
+        cur = {};
     }
 
     void mark_unknown_slot_op(const Ast::Expr* e, FrameStack& fs,

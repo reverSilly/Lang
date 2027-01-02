@@ -254,6 +254,7 @@ private:
 
     // Unified static-frame proto lowering, StaticPlace & sret (LlvmStaticFrame.cpp)
     const Opt::AbstractValue* cp_expr_summary(const Ast::Expr* expr) const;
+    void index_cp_frames();
     int32_t intern_cp_shape(const Runtime::ShapeLayout* sl);
     llvm::Value* emit_cp_shape_addr(const Runtime::ShapeLayout* sl);
     std::optional<std::string_view> cp_const_symbol(const Ast::Expr* expr) const;
@@ -263,6 +264,8 @@ private:
     TypedVal emit_load_static_place(const StaticPlace& place);
     void emit_store_static_place(const StaticPlace& place, const LoweredVal& val);
     std::optional<StaticPlace> try_step_static_field(const StaticPlace& base, std::string_view field_name);
+    std::optional<LoweredVal> try_emit_proven_deref(const TypedVal& ptr_tv, const Ast::Expr* expr);
+    bool try_emit_proven_write(const TypedVal& ptr_tv, const LoweredVal& rhs_val, const Ast::Expr* expr);
     std::optional<StaticPlace> find_current_intrinsic_slot(std::string_view slot_name);
     llvm::Value* emit_read_slot_scalar(std::string_view slot_name, llvm::Type* ty);
     llvm::Value* emit_read_slot_data_ptr(std::string_view slot_name);
@@ -325,7 +328,9 @@ private:
     const Opt::ConstPropAnalysis* cp_ = nullptr;
     Analysis::AnalysisResult analysis_;
     std::unordered_map<const Runtime::ShapeLayout*, int32_t> cp_shape_id_cache_;
+    static constexpr uint64_t kMaxAllocaFrameBytes = 4096;
     std::unordered_map<uint32_t, int32_t> cp_fid_to_eid_;
+    std::unordered_set<uint32_t> alloca_cp_fids_;
     std::vector<std::unique_ptr<Ast::AstValue>> cp_folded_vals_;
     uint64_t synth_fn_counter_ = 0;
     uint64_t const_data_size_ = 0;

@@ -2446,6 +2446,56 @@ void test_scoped_outer_mutation_and_pure_recursive_fold() {
     }
 }
 
+void test_mem_proofs_must_hold_and_rhs_shape() {
+    using K = Ast::BuiltinKind;
+    auto deref_of = [](Ast::ExprPtr p) { return Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{std::move(p)}); };
+    auto write_of = [](Ast::ExprPtr p, Ast::ExprPtr v) { return Ast::make_expr<Ast::BuiltinExpr>(K::Write, std::vector<Ast::ExprPtr>{std::move(p), std::move(v)}); };
+
+    auto d_live = deref_of(make_this_field("a"));
+    auto w_live = write_of(make_this_field("a"), make_raw8(10));
+    auto w_uninit = write_of(make_this_field("u"), make_raw8(20));
+    auto unknown_rhs = Ast::make_expr<Ast::BuiltinExpr>(K::Destroy, std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::BuiltinExpr>(K::Caller, std::vector<Ast::ExprPtr>{})});
+    auto w_top = write_of(make_this_field("a"), unknown_rhs);
+    auto d_uninit = deref_of(make_this_field("u2"));
+
+    auto body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind("a", make_raw8(1), 1),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Bind, std::vector<Ast::ExprPtr>{
+            Ast::make_symbol_expr("u"),
+            Ast::make_expr<Ast::BuiltinExpr>(K::Allocate, std::vector<Ast::ExprPtr>{make_raw8(0), make_raw1(1)}),
+        }),
+        w_uninit,
+        d_live,
+        w_live,
+        w_top,
+        Ast::make_expr<Ast::BuiltinExpr>(K::Bind, std::vector<Ast::ExprPtr>{
+            Ast::make_symbol_expr("u2"),
+            Ast::make_expr<Ast::BuiltinExpr>(K::Allocate, std::vector<Ast::ExprPtr>{make_raw8(0), make_raw1(1)}),
+        }),
+        d_uninit,
+        Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw8(0)}),
+    });
+    auto blk = Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
+        make_proto(body), make_raw1(0),
+    });
+
+    auto an = Opt::analyze_ast(blk);
+    const auto* fsum = an.frame(blk.get());
+    assert(fsum != nullptr);
+    const uint32_t fid = fsum->frame_id;
+
+    const auto* mp_dl = an.mem_proof(fid, d_live.get());
+    assert(mp_dl && mp_dl->kind == Opt::MemSafetyKind::DerefDirect && mp_dl->target_shape != nullptr);
+    const auto* mp_wl = an.mem_proof(fid, w_live.get());
+    assert(mp_wl && mp_wl->kind == Opt::MemSafetyKind::WriteDirectLive && mp_wl->target_shape != nullptr);
+    const auto* mp_wu = an.mem_proof(fid, w_uninit.get());
+    assert(mp_wu && mp_wu->kind == Opt::MemSafetyKind::WriteDirectAlloca && mp_wu->target_frame_id == fid);
+    const auto* mp_wt = an.mem_proof(fid, w_top.get());
+    assert(!mp_wt || mp_wt->kind == Opt::MemSafetyKind::Unsafe);
+    const auto* mp_du = an.mem_proof(fid, d_uninit.get());
+    assert(!mp_du || mp_du->kind == Opt::MemSafetyKind::Unsafe);
+}
+
 } // namespace
 
 int main() {
@@ -2481,6 +2531,7 @@ int main() {
     test_symbolic_addr_frame_ops_and_shape_ptr();
     test_nested_while_branch_arm_not_corrupted();
     test_scoped_outer_mutation_and_pure_recursive_fold();
+    test_mem_proofs_must_hold_and_rhs_shape();
     std::cout << "test_ast_const_prop: all tests passed!\n";
     return 0;
 }

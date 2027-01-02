@@ -1328,6 +1328,7 @@ ConstPropAnalysis analyze_ast(const Ast::ExprPtr& root, const ConstPropOptions& 
     for (auto& [key, sl] : analyzer.intrinsic_frame_shapes) {
         if (sl) res.intrinsic_frames.emplace(key, sl);
     }
+    res.mem_proofs = std::move(analyzer.mem_proofs);
 
     auto plan = std::make_shared<RewritePlan>();
     plan->records = std::move(analyzer.records);
