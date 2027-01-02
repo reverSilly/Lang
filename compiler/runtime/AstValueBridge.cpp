@@ -257,10 +257,13 @@ Value intern_ast_value(RuntimeContext& rt, const Ast::AstValue& av) {
                 Value fv = intern_ast_value(rt, f.value);
                 auto fb = rt.bytes(fv);
                 if (!fb.empty()) {
+                    if (f.offset > st.size || fb.size() > st.size - f.offset) {
+                        throw std::runtime_error("intern_ast_value: StructVal field out of bounds");
+                    }
                     std::memcpy(buf.data() + f.offset, fb.data(), fb.size());
                 }
                 FieldEntry fe{};
-                fe.sym = rt.symbols.intern(f.name);
+                fe.sym = f.name.empty() ? 0ULL : rt.symbols.intern(f.name);
                 fe.state = static_cast<uint8_t>(SlotState::Live);
                 fe.rel_ptr = PointerLayout{f.offset, fv.shape_addr, f.mutability};
                 entries.push_back(fe);

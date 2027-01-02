@@ -1035,7 +1035,7 @@ HybridLowerer::PackedBlockSeeds HybridLowerer::emit_pack_block_seeds(llvm::Array
         const size_t base = static_cast<size_t>(i) * 3;
         llvm::Value* sym_i64 = nullptr;
         if (auto sname = try_const_symbol(seed_args[base])) {
-            sym_i64 = llvm::ConstantInt::get(i64_ty_, Utility::hash_symbol(*sname));
+            sym_i64 = llvm::ConstantInt::get(i64_ty_, intern_const_sym(*sname));
         }
         if (!sym_i64) {
             if (const auto* tv = std::get_if<TypedVal>(&seed_args[base])) {

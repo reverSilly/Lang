@@ -257,6 +257,7 @@ void dump_facts(const fs::path& dir,
     write_facts_2(dir, "cp_branch_dead", facts.cp_branch_dead);
     write_facts_1(dir, "cp_frame_layout_ok", facts.cp_frame_layout_ok);
     write_facts_1(dir, "cp_frame_has_closed_shape", facts.cp_frame_has_closed_shape);
+    write_facts_2(dir, "cp_complete_this", facts.cp_complete_this);
     write_facts_3(dir, "cp_frame_ptr_frame", facts.cp_frame_ptr_frame);
     write_facts_3(dir, "cp_frame_ptr_slot", facts.cp_frame_ptr_slot);
     write_facts_2(dir, "cp_frame_ptr_unknown", facts.cp_frame_ptr_unknown);
@@ -274,12 +275,18 @@ void dump_facts(const fs::path& dir,
 } // namespace
 
 int main(int argc, char** argv) {
-    Options opts;
-    if (!parse_args(argc, argv, opts)) {
-        return 1;
+    for (int i = 1; i < argc; ++i) {
+        std::string_view arg(argv[i]);
+        if (arg == "-h" || arg == "--help") {
+            print_usage(argv[0]);
+            return 0;
+        }
     }
-
+    Options opts;
     try {
+        if (!parse_args(argc, argv, opts)) {
+            return 1;
+        }
         Ast::ExprPtr root_ast = load_root_ast(opts);
         Opt::ConstPropOptions cp_opts;
         cp_opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;

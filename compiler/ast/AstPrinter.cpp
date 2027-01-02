@@ -43,6 +43,7 @@ constexpr const char* kRtIntr[] = {
     "field_map.at", "field_map.insert", "shapes.intern_shape",
     "symbols.byte_len", "symbols.byte_at", "symbols.to_bytes", "symbols.intern_bytes",
     "bytes.at", "bytes.slice", "bytes.concat",
+    "cli.count", "cli.at",
 };
 
 std::string quote_str(std::string_view s) {

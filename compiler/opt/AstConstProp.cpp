@@ -24,6 +24,7 @@ namespace {
 bool value_references_frame(const AbstractValue& v, uint32_t fid) noexcept {
     if (const auto* sf = std::get_if<SymbolicFrame>(&v.data)) return sf->frame_id == fid;
     if (const auto* ss = std::get_if<SymbolicSlot>(&v.data)) return ss->frame_id == fid;
+    if (const auto* sa = std::get_if<SymbolicAddr>(&v.data)) return sa->has_frame && sa->frame_id == fid;
     if (const auto* sv = std::get_if<ShapedValue>(&v.data)) {
         for (uint64_t k : sv->lost_origins) {
             if (slot_key_frame(k) == fid) return true;
@@ -414,9 +415,10 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> arg
                         bool widened = false;
                         if (widen_seeds && seed_sl->size > 0) {
                             bool invariant = false;
-                            if (rec_frame) {
+                            if (rec_frame && rec_frame->is_complete()) {
                                 if (const FieldEntry* rfe = rec_frame->dyn.field(*sym)) {
-                                    if (abstract_values_equal(rt.shapes, sval, rec_frame->slot_for(*rfe).value)) {
+                                    if (rfe->slot_state() == SlotState::Live &&
+                                        abstract_values_equal(rt.shapes, sval, rec_frame->slot_for(*rfe).value)) {
                                         invariant = true;
                                     }
                                 }
@@ -874,13 +876,17 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
                 widened_fs.weaken_all_mut(&escape);
                 widen_frame_slots_for_recursion(widened_fs.cur_mut(), act.rec_call_frame ? &*act.rec_call_frame : nullptr);
                 active_protos_.push_back(ActiveProto{body, false, false, false, true, dynamic_branch_depth_, 0,
-                                                     widened_fs.cur().frame_id, widened_fs.frames.size(), std::nullopt, std::nullopt});
+                                                     widened_fs.cur().frame_id, widened_fs.frames.size(), std::nullopt, std::nullopt,
+                                                     AbstractValue::top()});
                 EvalRes rw = eval_expr(body, widened_fs, depth);
                 active_protos_.pop_back();
                 cur_fs.weaken_all_mut(&escape);
-                const AbstractValue w_brk = widened_fs.cur().break_acc;
+                const FrameEnv& wf = widened_fs.cur();
                 FrameEnv& ccf = cur_fs.cur_mut();
-                ccf.break_acc = join_values(rt.shapes, opts, ccf.break_acc, w_brk, 0, &escape);
+                ccf.break_acc = join_values(rt.shapes, opts, ccf.break_acc, wf.break_acc, 0, &escape);
+                if (wf.has_untracked_layout) ccf.has_untracked_layout = true;
+                if (wf.has_untracked_binds) ccf.has_untracked_binds = true;
+                if (wf.has_external_effect) ccf.has_external_effect = true;
                 r.val = join_values(rt.shapes, opts, r.val, rw.val, 0, &escape);
                 fs = std::move(cur_fs);
                 fs.mark_external_effect();
@@ -960,6 +966,8 @@ Ast::ExprPtr Analyzer::recursive_version(LoopBinding& binding, const FrameStack&
         if (v.sym == binding.sym && frame_stacks_equal(rt.shapes, entry, v.entry) &&
             abstract_values_equal(rt.shapes, ret, v.result)) return v.body;
     }
+    const size_t saved_cloned = stats.cloned_nodes;
+    const auto saved_copies = copies;
     FrameStack probe = entry;
     active_protos_.push_back(ActiveProto{body, false, false, false, true, dynamic_branch_depth_, 0,
                                          probe.cur().frame_id, probe.frames.size(), std::nullopt, std::nullopt, ret});
@@ -968,16 +976,22 @@ Ast::ExprPtr Analyzer::recursive_version(LoopBinding& binding, const FrameStack&
     binding.emitting = false;
     auto emitted = std::move(active_protos_.back());
     active_protos_.pop_back();
+    auto rollback = [&]() -> Ast::ExprPtr {
+        stats.cloned_nodes = saved_cloned;
+        copies = saved_copies;
+        return {};
+    };
     if (!binding.safe || !emitted.back_acc || emitted.hit_cross_frame_rec || candidate.residual.get() == body ||
-        probe.cur().flow != FlowState::Normal || !probe.cur().break_acc.is_bottom()) return {};
+        probe.cur().flow != FlowState::Normal || !probe.cur().break_acc.is_bottom()) return rollback();
 
     // The emitted backedges must be covered without widening; probe effects never reach the caller.
     auto covered = entry;
     join_loop_stacks(rt.shapes, opts, covered, *emitted.back_acc, false, &escape);
     auto joined = join_values(rt.shapes, opts, ret, candidate.val, 0, &escape);
-    if (!frame_stacks_equal(rt.shapes, entry, covered) || !abstract_values_equal(rt.shapes, ret, joined)) return {};
+    if (!frame_stacks_equal(rt.shapes, entry, covered) || !abstract_values_equal(rt.shapes, ret, joined)) return rollback();
     auto version = clone_version(*binding.target, candidate.residual, 3);
-    if (version) versions.push_back({binding.sym, entry, ret, version});
+    if (!version) return rollback();
+    versions.push_back({binding.sym, entry, ret, version});
     return version;
 }
 
