@@ -40,7 +40,7 @@ Runtime::Value build_ffi_module(Runtime::RuntimeContext& rt) {
             return r.make_proto_desc(r.proto_descs.intern_ffi_extern(std::move(binding)));
         })},
 
-        // Two-stage indirect C function pointer binder factory (stageable into Standalone Ast).
+        // Three-stage indirect C function pointer binder factory (stageable into Standalone Ast).
         // Stage 1: bind_ptr({ fn: Symbol, abi }) -> ProtoDesc (FfiBindPtrDesc)
         // Stage 2: #evaluate(binder) reads #this.<fn> (8B c_ptr) -> NativeProto
         // Stage 3: #evaluate(bound) reads abi.args from #this and invokes fn_ptr

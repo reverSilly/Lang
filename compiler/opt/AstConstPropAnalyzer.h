@@ -3,14 +3,11 @@
 #include "AstConstPropInternal.h"
 
 #include <algorithm>
-#include <cassert>
 #include <cstddef>
-#include <cstring>
 #include <deque>
 #include <optional>
 #include <span>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace reverSilly::Lang::Opt::Detail {
@@ -71,6 +68,7 @@ public:
     std::unordered_map<const Ast::Expr*, FrameSummary> frame_summaries;
     std::unordered_map<FrameExprKey, AbstractValue, FrameExprKeyHash> frame_expr_vals;
     std::unordered_map<FrameExprKey, const Runtime::ShapeLayout*, FrameExprKeyHash> intrinsic_frame_shapes;
+    std::unordered_map<FrameExprKey, MemAccessProof, FrameExprKeyHash> mem_proofs;
     EscapeSink escape;
 
     Analyzer(Runtime::RuntimeContext& r, Utility::VirtualStack& p, const ConstPropOptions& o,
@@ -88,7 +86,6 @@ public:
         uint32_t alloc_id = 0;
         uint64_t desc = 0;
         const Ast::AstProtoVal* target = nullptr;
-        size_t bind_idx = 0;
     };
     struct SccState {
         std::vector<SccMember> members;
@@ -135,7 +132,7 @@ public:
     Ast::ExprPtr run(const Ast::ExprPtr& root);
     Ast::ExprPtr reify_constant(const AbstractValue& value) const;
     void normalize_target(EvalRes& target);
-    Ast::ExprPtr fold_block(std::span<const EvalRes> args, const AbstractValue& value, const FrameEnv& parent);
+    Ast::ExprPtr fold_block(std::span<const EvalRes> args, const AbstractValue& value, const FrameStack& fs);
     const Ast::AstProtoVal* direct_target(const EvalRes& target) const;
     Ast::ExprPtr specialize(const Ast::AstProtoVal& target, const Ast::ExprPtr& candidate,
                             std::span<const EvalRes> block_args, bool contains_loop);
@@ -206,8 +203,8 @@ private:
             return false;
         }
         const size_t max_unroll = pe ? pe->max_recursive_unroll : kMaxConstUnroll;
-        const bool within_steps = pe ? (const_eval_steps_ < pe->max_const_eval_steps)
-                                     : (outer_act.unroll_steps < kMaxUnrollSteps);
+        const bool within_steps = (outer_act.unroll_steps < kMaxUnrollSteps) &&
+                                  (!pe || const_eval_steps_ < pe->max_const_eval_steps);
         if (rec_count >= max_unroll || !within_steps) {
             if (pe) ++stats.budget_rejections;
             return false;
@@ -250,6 +247,7 @@ private:
         if (ins) return;
         FrameSummary& c = it->second;
         c.frame_escaped = c.frame_escaped || s.frame_escaped;
+        c.has_break = c.has_break || s.has_break;
         if (c.is_static_layout && s.is_static_layout && c.frame_id == s.frame_id && c.body_size == s.body_size &&
             c.body_align == s.body_align && c.closed_shape == s.closed_shape && c.closed_src_offsets == s.closed_src_offsets &&
             c.seed_offsets == s.seed_offsets && c.seed_shapes == s.seed_shapes && c.break_shape == s.break_shape) {
@@ -296,6 +294,36 @@ private:
         if (!r.visited) { r.visited = true; r.summary = val; r.pure = pure; return; }
         r.pure = r.pure && pure;
         r.summary = join_values(rt.shapes, opts, r.summary, val, 0, nullptr);
+    }
+
+    void record_mem_proof(uint32_t frame_id, const Ast::Expr* expr, MemAccessProof p) {
+        if (pe || !expr) return;
+        auto [it, ins] = mem_proofs.try_emplace(FrameExprKey{frame_id, expr}, p);
+        if (ins) return;
+        MemAccessProof& cur = it->second;
+        if (cur.kind == MemSafetyKind::Unsafe || p.kind == MemSafetyKind::Unsafe ||
+            cur.target_shape != p.target_shape) {
+            cur = {};
+            return;
+        }
+        if (cur.kind == MemSafetyKind::DerefDirect && p.kind == MemSafetyKind::DerefDirect) {
+            if (cur.target_frame_id != p.target_frame_id) cur.target_frame_id = 0;
+            return;
+        }
+        if ((cur.kind == MemSafetyKind::WriteDirectLive || cur.kind == MemSafetyKind::WriteDirectAlloca) &&
+            (p.kind == MemSafetyKind::WriteDirectLive || p.kind == MemSafetyKind::WriteDirectAlloca)) {
+            if (cur.kind == MemSafetyKind::WriteDirectAlloca || p.kind == MemSafetyKind::WriteDirectAlloca) {
+                if (cur.target_frame_id != p.target_frame_id) {
+                    cur = {};
+                } else {
+                    cur.kind = MemSafetyKind::WriteDirectAlloca;
+                }
+            } else if (cur.target_frame_id != p.target_frame_id) {
+                cur.target_frame_id = 0;
+            }
+            return;
+        }
+        cur = {};
     }
 
     void mark_unknown_slot_op(const Ast::Expr* e, FrameStack& fs,

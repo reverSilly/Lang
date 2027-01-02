@@ -1,23 +1,19 @@
 #pragma once
 
 #include "../ast/Ast.h"
-#include "../ast/AstKey.h"
 #include "../runtime/Shape.h"
 #include "../utility/SymbolPool.h"
 
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <stdexcept>
 #include <string>
-#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace reverSilly::Lang::Analysis {
 
-// 1-based dense IDs for the 12 Core built-in shapes owned by Runtime::ShapeArena
-// (1..9 mirrored in compiler/analysis/static_analysis.dl).
+// 1-based dense IDs for the 13 Core built-in shapes owned by Runtime::ShapeArena.
 enum BuiltinShapeId : int32_t {
     SH_UNIT        = 1,
     SH_RAW1        = 2,
@@ -40,8 +36,7 @@ enum BuiltinShapeId : int32_t {
 //   - ValueId:  1-based (0 = root entry proto). Serves directly as ProtoId;
 //               AstProtoVal is keyed by `ast.get()` pointer identity, pure values
 //               deduplicate structurally via `Ast::ast_value_key`.
-//   - ShapeId:  1-based thin bidirectional map over Runtime::ShapeArena (1..12 = BuiltinShapeId).
-//   - SymIdx:   1-based dense int32_t for Souffle EDB/IDB (0 = invalid).
+//   - ShapeId:  1-based thin bidirectional map over Runtime::ShapeArena (1..13 = BuiltinShapeId).
 class AstIndex {
 public:
     AstIndex();
@@ -53,36 +48,14 @@ public:
     std::optional<int32_t> value_id(const Ast::AstValue& av) const;
     std::optional<int32_t> intrinsic_proto_id(const Ast::AstIntrinsicSpec& spec) const;
 
-    const Ast::Expr* expr(int32_t eid) const noexcept {
-        return (eid > 0 && static_cast<size_t>(eid) < exprs_.size()) ? exprs_[static_cast<size_t>(eid)] : nullptr;
-    }
     const Ast::AstValue* value(int32_t vid) const noexcept; // vid=0 -> nullptr (root proto)
     int32_t value_shape(int32_t vid) const noexcept;
     int32_t shape_of_value(const Ast::AstValue& av) const;
     const Ast::Expr* proto_root(int32_t pid) const noexcept;
 
-    int32_t intern_sym_index(std::string_view name) {
-        std::string key(name);
-        if (auto it = sym_idx_by_name_.find(key); it != sym_idx_by_name_.end()) {
-            return it->second;
-        }
-        const int32_t id = static_cast<int32_t>(sym_names_.size()) + 1;
-        sym_names_.push_back(std::move(key));
-        sym_idx_by_name_.emplace(sym_names_.back(), id);
-        return id;
-    }
-    std::string_view sym_name(int32_t sym_idx) const {
-        if (sym_idx <= 0 || static_cast<size_t>(sym_idx) > sym_names_.size()) {
-            throw std::out_of_range("AstIndex::sym_name: invalid dense sym index");
-        }
-        return sym_names_[static_cast<size_t>(sym_idx - 1)];
-    }
-    size_t sym_count() const noexcept { return sym_names_.size(); }
-
-    // Thin bidirectional ShapeArena <-> dense int32_t ShapeId bridge (replaces Ast::ShapeInterner).
+    // Thin bidirectional ShapeArena <-> dense int32_t ShapeId bridge.
     int32_t intern_shape(const Ast::AstShape& shape) const;
     const Ast::AstShape* shape_layout(int32_t id) const noexcept;
-    const Runtime::ShapeLayout* runtime_shape(int32_t id) const noexcept;
     size_t shape_count() const noexcept { return shape_addrs_.size() > 0 ? shape_addrs_.size() - 1 : 0; }
 
     size_t expr_count() const noexcept { return exprs_.size() > 0 ? exprs_.size() - 1 : 0; }
@@ -113,8 +86,6 @@ private:
     std::unordered_map<const Ast::AstValue*, int32_t> value_id_by_ptr_;
     std::unordered_map<std::string, int32_t> value_id_by_key_;
     std::unordered_map<std::string, int32_t> intrinsic_id_by_key_;
-    std::vector<std::string> sym_names_;
-    std::unordered_map<std::string, int32_t> sym_idx_by_name_;
 };
 
 } // namespace reverSilly::Lang::Analysis

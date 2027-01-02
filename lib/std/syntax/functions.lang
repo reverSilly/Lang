@@ -104,7 +104,6 @@ p_smart_bind := #move(#block(^(
 ! Thin AST glue: evaluate `sb_rhs` into `__sb_v`, bind `__sb_k := sb_w_key`, #evaluate(p_smart_bind) !
 build_smart_bind_ast := `(
     #move(#block(^(
-        p_op  := $.env.eval_op ;
         n_F   := #move(#block($.p_call, $.F, __op, $.caps.ast.value,   $.F, arena, $.arena, $.F, val, $.F, $.F)) ;
         w_v   := #move(#block($.p_call, $.F, __op, $.caps.ast.word,    $.F, arena, $.arena, $.F, sym, __sb_v, $.F)) ;
         w_k   := #move(#block($.p_call, $.F, __op, $.caps.ast.word,    $.F, arena, $.arena, $.F, sym, __sb_k, $.F)) ;
@@ -149,7 +148,6 @@ p_apply_body := `(
 
 build_apply_ast := `(
     #move(#block(^(
-        p_op   := $.env.eval_op ;
         n_F    := #move(#block($.p_call, $.F, __op, $.caps.ast.value, $.F, arena, $.arena, $.F, val, $.F, $.F)) ;
         w_cf   := #move(#block($.p_call, $.F, __op, $.caps.ast.word,  $.F, arena, $.arena, $.F, sym, $.cf_sym, $.F)) ;
         w_ca   := #move(#block($.p_call, $.F, __op, $.caps.ast.word,  $.F, arena, $.arena, $.F, sym, $.ca_sym, $.F)) ;
@@ -258,7 +256,6 @@ raw_h := `(
     Z      := $.caps.constants.u64_zero ;
     p_call := #proto($.env.call_op) ;
     ONE    := $.caps.constants.u64_one ;
-    p_op   := $.env.eval_op ;
     n_F    := #move(#block($.p_call, $.F, __op, $.caps.ast.value,   $.F, arena, $.arena, $.F, val, $.F, $.F)) ;
     a_this := #move(#block($.p_call, $.F, __op, $.caps.ast.builtin, $.F, arena, $.arena, $.F, kind, this, $.F)) ;
 

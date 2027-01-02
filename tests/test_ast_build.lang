@@ -1,6 +1,6 @@
 ! ============================================================================ !
 ! tests/test_ast_build.lang — Compile-Time AST Construction & Backend Test     !
-! Staged via `ast.to_proto` + `#block` (runs in compile-time env with          !
+! Staged via `ast.proto_desc` + `#block` (runs in compile-time env with          !
 ! `__parent.capabilities` and `__parent.fe`).                                  !
 ! ============================================================================ !
 
@@ -62,7 +62,7 @@ a_prog := #block(^(
     #break(#evaluate($#deref(#field(#this, __parent)).c_ast.seq))
 ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 
-! Pure Ast->Ast `ast.proto` constructor (zero RuntimeContext / zero `to_proto`) !
+! Pure Ast->Ast `ast.proto` constructor (zero RuntimeContext / zero `proto_desc`) !
 a_proto_prog := #block(^( arena := $#deref(#field(#this, __parent)).arena ; ast := $#deref(#field(#this, __parent)).a_prog ; #break(#evaluate($#deref(#field(#this, __parent)).c_ast.proto)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 a_pr_prog    := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := proto ; \0 := $#deref(#field(#this, __parent)).a_proto_prog ; #break(#evaluate($#deref(#field(#this, __parent)).c_ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 a_blk_p      := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind := block ; \0 := $#deref(#field(#this, __parent)).a_pr_prog ; \1 := $#deref(#field(#this, __parent)).a_false ; #break(#evaluate($#deref(#field(#this, __parent)).c_ast.builtin)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
@@ -70,7 +70,7 @@ a_blk_prog   := #block(^( arena := $#deref(#field(#this, __parent)).arena ; kind
 pure_proto_res := #block(^( ast := $#deref(#field(#this, __parent)).a_blk_prog ; #break(#evaluate($#deref(#field(#this, __parent)).c_run)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 cond := $.pure_proto_res == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
-! Stage into current compile-time env via `ast.to_proto` + `#block` !
+! Stage into current compile-time env via `ast.proto_desc` + `#block` !
 p_staged := #block(^( ast := $#deref(#field(#this, __parent)).a_prog ; #break(#proto(#evaluate($#deref(#field(#this, __parent)).c_ast.proto_desc))) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 staged_res := #block($.p_staged, $.caps.constants.\false) ;
 cond := $.staged_res == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
@@ -109,7 +109,7 @@ combined_ast := #block(^(
     #break(#evaluate($#deref(#field(#this, __parent)).c_ast.seq))
 ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 
-! Run directly via `backends.interpreter.run` (zero `to_proto`, fresh RuntimeContext + Evaluator) !
+! Run directly via `backends.interpreter.run` (zero `proto_desc`, fresh RuntimeContext + Evaluator) !
 iso_res := #block(^( ast := $#deref(#field(#this, __parent)).combined_ast ; #break(#evaluate($#deref(#field(#this, __parent)).c_run)) ), $.caps.constants.\false, __parent, #this, $.caps.constants.\false) ;
 cond := $.iso_res == 42 ; #evaluate($.assert_true) ; #drop(.cond) ;
 

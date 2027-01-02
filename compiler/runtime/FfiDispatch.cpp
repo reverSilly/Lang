@@ -121,6 +121,9 @@ ffi_type* map_shape_to_ffi_type(
     if (non_zero.empty()) {
         throw std::runtime_error("ffi: composite struct has no non-zero-sized fields");
     }
+    std::sort(non_zero.begin(), non_zero.end(), [](const FieldEntry* a, const FieldEntry* b) {
+        return a->offset() < b->offset();
+    });
 
     std::vector<ffi_type*> elems;
     elems.reserve(non_zero.size() + 1);
@@ -187,6 +190,10 @@ Value invoke_prepared(RuntimeContext& rt, const PreparedCif& state, void* fn_ptr
                 rt.describe_shape(expected.sub_shape_addr()) + ", got " +
                 rt.describe_shape(slot_ptr.shape_ptr) + ")");
         }
+        if (const FieldEntry* fe = f->find_direct_slot(slot_ptr.addr); fe && !slot_deref_allowed(true, fe->slot_state())) {
+            throw std::runtime_error(
+                "ffi: argument slot '" + std::string(rt.symbols.name(expected.sym)) + "' is not Live");
+        }
         arg_ptrs[i] = reinterpret_cast<void*>(slot_ptr.addr);
     }
 
@@ -197,11 +204,13 @@ Value invoke_prepared(RuntimeContext& rt, const PreparedCif& state, void* fn_ptr
     }
 
     const size_t rbuf_size = std::max<size_t>(state.ret_size, sizeof(ffi_arg));
-    alignas(16) std::vector<uint8_t> rbuf(rbuf_size, 0);
-    ffi_call(const_cast<ffi_cif*>(&state.cif), FFI_FN(fn_ptr), rbuf.data(),
+    struct alignas(16) AlignedBlock { uint8_t bytes[16]; };
+    std::vector<AlignedBlock> rbuf((rbuf_size + sizeof(AlignedBlock) - 1) / sizeof(AlignedBlock), AlignedBlock{});
+    auto* rbuf_ptr = reinterpret_cast<uint8_t*>(rbuf.data());
+    ffi_call(const_cast<ffi_cif*>(&state.cif), FFI_FN(fn_ptr), rbuf_ptr,
              nargs > 0 ? arg_ptrs.data() : nullptr);
 
-    return rt.push(state.ret_shape_addr, std::span<const uint8_t>(rbuf.data(), state.ret_size));
+    return rt.push(state.ret_shape_addr, std::span<const uint8_t>(rbuf_ptr, state.ret_size));
 }
 
 } // namespace

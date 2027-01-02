@@ -1,9 +1,8 @@
 #include "StaticAnalysis.h"
 #include "../runtime/AstValueBridge.h"
-#include "../runtime/Prototype.h"
+#include "../runtime/ProtoDesc.h"
 #include "../utility/Overloaded.h"
 
-#include <cstring>
 #include <sstream>
 #include <stdexcept>
 #include <string>

@@ -776,7 +776,7 @@ bool FrameEnv::needs_weaken_mut() const noexcept {
     return false;
 }
 
-void FrameEnv::weaken_mut_slots(const ShapeArena&, EscapeSink* sink) {
+void FrameEnv::weaken_mut_slots(EscapeSink* sink) {
     for (size_t i = 0; i < dyn.entries.size(); ++i) {
         const FieldEntry& fe = dyn.entries[i];
         if (!fe.mutability() && fe.slot_state() == SlotState::Live) continue;
@@ -985,6 +985,7 @@ bool frame_stacks_equal(const ShapeArena& shapes, const FrameStack& a, const Fra
         if (a.frames[fi].get() == b.frames[fi].get()) continue;
         const FrameEnv &fa = *a.frames[fi], &fb = *b.frames[fi];
         if (fa.frame_id != fb.frame_id ||
+            fa.flow != fb.flow ||
             fa.has_untracked_layout != fb.has_untracked_layout ||
             fa.has_untracked_binds != fb.has_untracked_binds ||
             fa.has_external_effect != fb.has_external_effect ||

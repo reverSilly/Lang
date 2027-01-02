@@ -1,5 +1,5 @@
-#include "../ast/Ast.h"
 #include "../runtime/Runtime.h"
+#include "TestHelpers.h"
 
 #include <cassert>
 #include <cstdint>
@@ -7,7 +7,7 @@
 #include <string>
 
 using namespace reverSilly::Lang::Runtime;
-using namespace reverSilly::Lang::Ast;
+using reverSilly::Lang::TestHelpers::expect_throws;
 
 static void test_symbol_pool() {
     SymbolPool pool;
@@ -102,25 +102,20 @@ static void test_unified_open_frame_shape_and_flatten() {
     PointerLayout slot_x = frame->allocate(rt.shapes.raw4_shape, false);
     bool ok_x = frame->bind(sym_x, slot_x);
     assert(ok_x);
-    (void)ok_x;
 
     // Unified #field on open frame pointer (indexes all bound slots, including Uninitialized):
     // Uninitialized bound slot IS addressable via #field for deferred #write(.x, val),
     // while #deref still rejects reading it until initialized.
     PointerLayout px_uninit = rt.field(frame->frame_pointer(rt.shapes), sym_x);
     assert(!px_uninit.is_null() && px_uninit.addr == slot_x.addr);
-    bool deref_uninit_threw = false;
-    try { (void)rt.deref(px_uninit); } catch (...) { deref_uninit_threw = true; }
-    assert(deref_uninit_threw);
+    expect_throws([&]() { (void)rt.deref(px_uninit); }, "deref uninitialized slot");
 
     uint32_t v42 = 42;
     rt.write(px_uninit, rt.push(rt.shapes.raw4_shape, v42));
     PointerLayout px = rt.field(frame->frame_pointer(rt.shapes), sym_x);
     assert(!px.is_null() && rt.as<uint32_t>(rt.deref(px)) == 42);
 
-    bool threw = false;
-    try { rt.write(px, rt.push(rt.shapes.raw4_shape, v42)); } catch (...) { threw = true; }
-    assert(threw);
+    expect_throws([&]() { rt.write(px, rt.push(rt.shapes.raw4_shape, v42)); }, "write immutable live slot");
 
     // Unbound anonymous slot appears in interned open_shape().fields with sym == 0 && state == Live
     uint64_t v99 = 99;
@@ -133,20 +128,17 @@ static void test_unified_open_frame_shape_and_flatten() {
 
     bool ok_tmp = frame->bind(sym_tmp, slot_tmp);
     assert(ok_tmp);
-    (void)ok_tmp;
     rt.active_coro->drop_in_chain(slot_tmp);
     assert(rt.field(frame->frame_pointer(rt.shapes), sym_tmp).is_null());
 
     PointerLayout slot_u = frame->allocate(rt.shapes.raw8_shape, false);
     bool ok_uninit = frame->bind(sym_uninit, slot_u);
     assert(ok_uninit);
-    (void)ok_uninit;
 
     uint64_t v777 = 777;
     PointerLayout slot_y = rt.allocate_val(rt.push(rt.shapes.raw8_shape, v777), true);
     bool ok_y = frame->bind(sym_y, slot_y);
     assert(ok_y);
-    (void)ok_y;
 
     PointerLayout p_closed = rt.active_coro->close_current_frame(rt.shapes, true);
     const auto* cs = reinterpret_cast<const ShapeLayout*>(p_closed.shape_ptr);
@@ -160,9 +152,7 @@ static void test_unified_open_frame_shape_and_flatten() {
     rt.write(p_y, rt.push(rt.shapes.raw8_shape, v888));
     assert(rt.as<uint64_t>(rt.deref(p_y)) == 888);
 
-    threw = false;
-    try { rt.write(p_x, rt.push(rt.shapes.raw4_shape, v42)); } catch (...) { threw = true; }
-    assert(threw);
+    expect_throws([&]() { rt.write(p_x, rt.push(rt.shapes.raw4_shape, v42)); }, "write immutable closed field");
 }
 
 static void test_frame_stack_zst_large_frame_and_loop_reclaim() {
@@ -286,13 +276,8 @@ static void test_o1_drop_backward_shift_parent_drop_and_alloc_order_close() {
         assert(child->bind(rt.symbols.intern("c"), pc));
 
         // #drop(#this) must fail (active_child is not in parent's addr_to_idx).
-        bool threw = false;
-        try {
-            rt.active_coro->drop_in_chain(child->frame_pointer(rt.shapes));
-        } catch (...) {
-            threw = true;
-        }
-        assert(threw);
+        expect_throws([&]() { rt.active_coro->drop_in_chain(child->frame_pointer(rt.shapes)); },
+                      "drop(#this) active child frame");
 
         // Drop parent's p1 while child is active; parent must still expose p2 and active child.
         rt.active_coro->drop_in_chain(p1);

@@ -3,6 +3,7 @@
 #include "../runtime/Runtime.h"
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -12,7 +13,7 @@
 namespace reverSilly::Lang::Caps {
 
 // Stateless capability installers (zero hidden host state).
-//   - install_runtime_capabilities: Tier 1 only (constants, field_map, shapes, symbols, intrinsics)
+//   - install_runtime_capabilities: Tier 1 only (constants, field_map, shapes, symbols, intrinsics, cli)
 //   - install_runtime_with_ffi:     Tier 1 + Tier 2 (adds ffi)
 //   - install_all_capabilities:     Tier 1 + Tier 2 + Tier 3 (adds ast, syntax, opt, backends, temporary io)
 void install_runtime_capabilities(Runtime::RuntimeContext& rt);

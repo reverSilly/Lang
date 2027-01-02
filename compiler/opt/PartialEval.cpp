@@ -254,7 +254,7 @@ bool Analyzer::eval_mutual_scc(const SequenceExpr& seq, size_t eval_idx, FrameSt
         if (!fwd_ok[i] || !rev_ok[i]) continue;
         if (!dropped[i]) return false;
         if (i == *entry_cand) entry_pos = state.members.size();
-        state.members.push_back({cands[i].sym, cands[i].alloc_id, cands[i].desc, cands[i].target, cands[i].bind_idx});
+        state.members.push_back({cands[i].sym, cands[i].alloc_id, cands[i].desc, cands[i].target});
         scc_cands.push_back(&cands[i]);
     }
     if (!entry_pos || state.members.size() < 2) return false;
@@ -405,7 +405,7 @@ bool Analyzer::eval_mutual_scc(const SequenceExpr& seq, size_t eval_idx, FrameSt
 
     fs = *state.entries[*entry_pos];
     fs.mark_external_effect();
-    fs.weaken_all_mut(rt.shapes, &escape);
+    fs.weaken_all_mut(&escape);
     if (!any_normal && any_broke) {
         fs.cur_mut().flow = FlowState::Broke;
         fs.cur_mut().break_acc = join_values(rt.shapes, opts, fs.cur().break_acc, merged_break, 0, &escape);
@@ -500,20 +500,73 @@ void Analyzer::normalize_target(EvalRes& target) {
     ++stats.folded_proto_targets;
 }
 
-ExprPtr Analyzer::fold_block(std::span<const EvalRes> args, const AbstractValue& value, const FrameEnv& parent) {
+ExprPtr Analyzer::fold_block(std::span<const EvalRes> args, const AbstractValue& value, const FrameStack& fs) {
     for (size_t i = 2; i < args.size(); i += 3) {
         if (!read_const<Runtime::SymbolId>(args[i].val, rt.shapes.symbol_shape) ||
             !read_const<uint8_t>(args[i + 2].val, rt.shapes.raw1_shape)) return {};
     }
+    const FrameEnv& parent = fs.cur();
     auto out = reify_constant(value);
     if (const auto* slot = std::get_if<SymbolicSlot>(&value.data);
-        slot && slot->field_path.empty() && slot->frame_id == parent.frame_id) {
-        const auto* fe = parent.dyn.find_direct_slot(slot->offset);
+        slot && slot->field_path.empty()) {
+        const FrameEnv* target = (slot->frame_id == parent.frame_id) ? &parent : fs.find(slot->frame_id);
+        if (!target) return {};
+        const auto* fe = target->dyn.find_direct_slot(slot->offset);
         if (!fe || !fe->is_bound() || fe->slot_state() != Runtime::SlotState::Live ||
-            fe->mutability() != slot->mutability || parent.slot_for(*fe).alloc_id != slot->alloc_id) return {};
-        auto self = make_expr<BuiltinExpr>(BuiltinKind::This, std::vector<ExprPtr>{});
+            fe->mutability() != slot->mutability || target->slot_for(*fe).alloc_id != slot->alloc_id) return {};
+
+        ExprPtr base = make_expr<BuiltinExpr>(BuiltinKind::This, std::vector<ExprPtr>{});
+        if (slot->frame_id != parent.frame_id) {
+            // Derive a verified __parent / __fn_env hop chain inside `fs` (RFC-015 Slice B).
+            struct Hop { uint32_t prev_fid; Runtime::SymbolId sym; };
+            std::unordered_map<uint32_t, Hop> prev;
+            std::vector<uint32_t> queue;
+            const Runtime::SymbolId link_syms[2] = {
+                rt.symbols.intern("__parent"),
+                rt.symbols.intern("__fn_env"),
+            };
+            queue.push_back(parent.frame_id);
+            prev.emplace(parent.frame_id, Hop{0, 0});
+            bool found = false;
+            for (size_t qi = 0; qi < queue.size() && !found; ++qi) {
+                const uint32_t fid = queue[qi];
+                const FrameEnv* cur = fs.find(fid);
+                if (!cur) continue;
+                for (Runtime::SymbolId lsym : link_syms) {
+                    const Runtime::FieldEntry* lfe = cur->dyn.field(lsym);
+                    if (!lfe || !lfe->is_bound() || lfe->slot_state() != Runtime::SlotState::Live) continue;
+                    const auto* next_sf = std::get_if<SymbolicFrame>(&cur->slot_for(*lfe).value.data);
+                    if (!next_sf || !fs.find(next_sf->frame_id)) continue;
+                    if (prev.emplace(next_sf->frame_id, Hop{fid, lsym}).second) {
+                        if (next_sf->frame_id == slot->frame_id) {
+                            found = true;
+                            break;
+                        }
+                        queue.push_back(next_sf->frame_id);
+                    }
+                }
+            }
+            if (!found) return {};
+            std::vector<Runtime::SymbolId> hops;
+            for (uint32_t fid = slot->frame_id; fid != parent.frame_id; ) {
+                const Hop h = prev[fid];
+                hops.push_back(h.sym);
+                fid = h.prev_fid;
+            }
+            std::reverse(hops.begin(), hops.end());
+            const size_t chain_nodes = 1 + hops.size() * 3 + 2;
+            if (pe && (stats.cloned_nodes >= pe->max_residual_nodes ||
+                       chain_nodes > pe->max_residual_nodes - stats.cloned_nodes)) {
+                return {};
+            }
+            for (Runtime::SymbolId lsym : hops) {
+                base = make_expr<BuiltinExpr>(BuiltinKind::Field, std::vector<ExprPtr>{
+                    std::move(base), make_symbol_expr(std::string(rt.symbols.name(lsym)))});
+                base = make_expr<BuiltinExpr>(BuiltinKind::Deref, std::vector<ExprPtr>{std::move(base)});
+            }
+        }
         out = make_expr<BuiltinExpr>(BuiltinKind::Field, std::vector<ExprPtr>{
-            std::move(self), make_symbol_expr(std::string(rt.symbols.name(fe->sym)))});
+            std::move(base), make_symbol_expr(std::string(rt.symbols.name(fe->sym)))});
     }
     if (!out) return {};
     std::vector<ExprPtr> effects;

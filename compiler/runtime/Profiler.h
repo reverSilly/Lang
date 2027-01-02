@@ -19,7 +19,7 @@ namespace reverSilly::Lang::Runtime {
 
 class Profiler {
 public:
-    static constexpr size_t kNumIntrinsics = 17;
+    static constexpr size_t kNumIntrinsics = 16;
 
     static bool enabled() {
         static const bool is_on = []() {

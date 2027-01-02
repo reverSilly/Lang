@@ -26,7 +26,6 @@ static_assert(
 
 struct ProtoClosureEntry {
     ffi_closure* closure = nullptr;
-    void* code = nullptr;
     uint64_t proto_addr = 0;
     bool returns_proto = false;
 };
@@ -35,6 +34,7 @@ struct LangRtCtx {
     RuntimeContext rt;
     // Address-stable storage for libffi closures backing dynamic FFI ProtoDesc variants.
     std::deque<ProtoClosureEntry> proto_closures;
+    std::unordered_map<uint64_t, uint64_t> inner_closure_cache;
 
     LangRtCtx(size_t frame_bytes, size_t scratch_bytes) : rt(frame_bytes, scratch_bytes) {}
     ~LangRtCtx() {
@@ -108,7 +108,7 @@ LangRtCtx* lang_rt_ctx_create_with_stacks(
     const size_t sb = scratch_bytes ? static_cast<size_t>(scratch_bytes) : Utility::VirtualStack::kDefaultReserveBytes;
     auto ctx = aot_try([&] { return std::make_unique<LangRtCtx>(fb, sb); });
     if (argc > 0 && argv != nullptr) {
-        install_cli_args(ctx->rt, argc, argv, 0);
+        aot_try([&] { install_cli_args(ctx->rt, argc, argv, 0); return 0; });
     }
     return ctx.release();
 }
@@ -126,12 +126,16 @@ int lang_rt_extract_exit_code(LangRtCtx* ctx, Value val) {
 }
 
 uint8_t* lang_rt_scratch_mark(LangRtCtx* ctx) { return ctx->rt.scratch().mark(); }
-uint8_t* lang_rt_scratch_alloc(LangRtCtx* ctx, uint64_t size, uint64_t align) { return ctx->rt.scratch().alloc(size, align); }
-uint8_t* lang_rt_scratch_push(LangRtCtx* ctx, const void* src, uint64_t size, uint64_t align) { return ctx->rt.scratch().push(src, size, align); }
+uint8_t* lang_rt_scratch_alloc(LangRtCtx* ctx, uint64_t size, uint64_t align) {
+    return aot_try([&] { return ctx->rt.scratch().alloc(size, align); });
+}
+uint8_t* lang_rt_scratch_push(LangRtCtx* ctx, const void* src, uint64_t size, uint64_t align) {
+    return aot_try([&] { return ctx->rt.scratch().push(src, size, align); });
+}
 void lang_rt_scratch_reset(LangRtCtx* ctx, uint8_t* mark) { ctx->rt.scratch().reset(mark); }
 
 Value lang_rt_scratch_commit(LangRtCtx* ctx, uint8_t* mark, Value keep) {
-    return ctx->rt.commit(mark, keep);
+    return aot_try([&] { return ctx->rt.commit(mark, keep); });
 }
 
 uint8_t* lang_rt_frame_stack_mark(LangRtCtx* ctx) {
@@ -289,16 +293,18 @@ Value lang_rt_bytes_concat(LangRtCtx* ctx, Value lhs_val, Value rhs_val) {
 }
 
 Value lang_rt_this(LangRtCtx* ctx) {
-    FrameDesc* frame = ctx->rt.current_frame();
-    return ctx->rt.make_pointer(frame ? frame->frame_pointer(ctx->rt.shapes) : PointerLayout{});
+    return aot_try([&] {
+        FrameDesc* frame = ctx->rt.current_frame();
+        return ctx->rt.make_pointer(frame ? frame->frame_pointer(ctx->rt.shapes) : PointerLayout{});
+    });
 }
 
 Value lang_rt_caller(LangRtCtx* ctx) {
-    return ctx->rt.make_handle(ctx->rt.active_coro->caller_handle);
+    return aot_try([&] { return ctx->rt.make_handle(ctx->rt.active_coro->caller_handle); });
 }
 
 Value lang_rt_in(LangRtCtx* ctx) {
-    return ctx->rt.make_pointer(ctx->rt.active_coro->in_pointer());
+    return aot_try([&] { return ctx->rt.make_pointer(ctx->rt.active_coro->in_pointer()); });
 }
 
 Value lang_rt_alloc(LangRtCtx* ctx, Value shape_ptr_val, uint8_t is_mut) {
@@ -320,8 +326,10 @@ void lang_rt_touch(LangRtCtx* ctx, Value ptr_val) {
 Value lang_rt_bind(LangRtCtx* ctx, Value sym_val, Value ptr_val) {
     const auto s = unbox<SymbolId>(ctx, sym_val, ctx->rt.shapes.symbol_shape, "#bind: arg 0 must be a Symbol");
     const auto p = unbox<PointerLayout>(ctx, ptr_val, ctx->rt.shapes.pointer_shape, "#bind: arg 1 must be a Pointer");
-    uint8_t ok = ctx->rt.current_frame()->bind(s, p) ? 1 : 0;
-    return ctx->rt.push(ctx->rt.shapes.raw1_shape, ok);
+    return aot_try([&] {
+        uint8_t ok = ctx->rt.current_frame()->bind(s, p) ? 1 : 0;
+        return ctx->rt.push(ctx->rt.shapes.raw1_shape, ok);
+    });
 }
 
 void lang_rt_drop(LangRtCtx* ctx, Value ptr_val) {
@@ -386,7 +394,14 @@ void proto_closure_trampoline(ffi_cif*, void* ret, void** args, void* user_data)
         // Stage 2 of FfiBindPtrProto returns a PrototypeArena handle; adapt it to LangAotProtoFn for AOT.
         if (entry->returns_proto && out_val.shape_addr == ctx->rt.shapes.prototype_shape) {
             const uint64_t inner_proto = ctx->rt.as<uint64_t>(out_val);
-            const uint64_t inner_fn = make_proto_closure(ctx, inner_proto, false);
+            auto it = ctx->inner_closure_cache.find(inner_proto);
+            uint64_t inner_fn = 0;
+            if (it != ctx->inner_closure_cache.end()) {
+                inner_fn = it->second;
+            } else {
+                inner_fn = make_proto_closure(ctx, inner_proto, false);
+                ctx->inner_closure_cache.emplace(inner_proto, inner_fn);
+            }
             std::memcpy(out_val.ptr, &inner_fn, sizeof(inner_fn));
         }
         if (out_is_break) *out_is_break = out.is_break ? 1 : 0;
@@ -406,7 +421,7 @@ uint64_t make_proto_closure(LangRtCtx* ctx, uint64_t proto_addr, bool returns_pr
         if (closure) ffi_closure_free(closure);
         throw std::runtime_error("#proto: ffi_closure_alloc failed");
     }
-    ctx->proto_closures.push_back(ProtoClosureEntry{closure, code, proto_addr, returns_proto});
+    ctx->proto_closures.push_back(ProtoClosureEntry{closure, proto_addr, returns_proto});
     ProtoClosureEntry& entry = ctx->proto_closures.back();
     if (ffi_prep_closure_loc(
             closure, const_cast<ffi_cif*>(&kCif.cif), &proto_closure_trampoline, &entry, code) != FFI_OK) {
@@ -466,7 +481,7 @@ uint64_t lang_rt_proto_from_desc_addr(LangRtCtx* ctx, uint64_t desc_addr) {
 Value lang_rt_make_proto(LangRtCtx* ctx, Value desc_val) {
     const uint64_t desc_addr = unbox<uint64_t>(
         ctx, desc_val, ctx->rt.shapes.proto_desc_shape, "#proto: argument must be a ProtoDesc");
-    return ctx->rt.make_proto(lang_rt_proto_from_desc_addr(ctx, desc_addr));
+    return aot_try([&] { return ctx->rt.make_proto(lang_rt_proto_from_desc_addr(ctx, desc_addr)); });
 }
 
 Value lang_rt_block_fn(
@@ -494,8 +509,10 @@ Value lang_rt_destroy(LangRtCtx* ctx, Value handle_val) {
 
 Value lang_rt_coro_root_frame(LangRtCtx* ctx, Value handle_val) {
     const uint64_t h = unbox<uint64_t>(ctx, handle_val, ctx->rt.shapes.handle_shape, "#coro_root_frame: argument must be a Handle");
-    Coroutine* target = ctx->rt.coroutines.resolve(h);
-    return ctx->rt.make_pointer(target ? target->root_frame_pointer(ctx->rt.shapes) : PointerLayout{});
+    return aot_try([&] {
+        Coroutine* target = ctx->rt.coroutines.resolve(h);
+        return ctx->rt.make_pointer(target ? target->root_frame_pointer(ctx->rt.shapes) : PointerLayout{});
+    });
 }
 
 } // extern "C"

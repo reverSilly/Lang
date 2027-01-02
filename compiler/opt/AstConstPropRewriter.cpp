@@ -1,5 +1,4 @@
 #include "AstConstPropInternal.h"
-#include <unordered_set>
 
 #include "../runtime/AstValueBridge.h"
 
@@ -284,7 +283,7 @@ RewriteOutcome rewrite_ast(const RuntimeContext& rt,
                            const Ast::ExprPtr& root) {
     Rewriter rw(rt, records, escape, stats);
     Ast::ExprPtr out = rw.rewrite(root);
-    return RewriteOutcome{std::move(out), rw.changed, std::move(rw.memo)};
+    return RewriteOutcome{std::move(out), rw.changed};
 }
 
 } // namespace reverSilly::Lang::Opt::Detail

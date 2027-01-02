@@ -1,7 +1,9 @@
 #include "../ast/Ast.h"
 #include "../parser/Layer0.h"
+#include "TestHelpers.h"
 
 #include <cassert>
+#include <initializer_list>
 #include <iostream>
 #include <string>
 #include <variant>
@@ -9,6 +11,7 @@
 using namespace reverSilly::Lang::Ast;
 using namespace reverSilly::Lang::Parser;
 using namespace reverSilly::Lang::Peg;
+using reverSilly::Lang::TestHelpers::expect_throws;
 
 static const std::string* symbol_text(const ExprPtr& e) {
     if (!e) return nullptr;
@@ -87,13 +90,7 @@ static void test_strict_non_nullable_and_errors() {
     Frontend fe;
 
     auto expect_parse_error = [&](const char* src) {
-        bool threw = false;
-        try {
-            (void)fe.parse(src);
-        } catch (const ParseError&) {
-            threw = true;
-        }
-        assert(threw);
+        expect_throws([&]() { (void)fe.parse(src); }, src);
     };
 
     expect_parse_error("");
@@ -117,13 +114,7 @@ static void test_strict_non_nullable_and_errors() {
         Grammar bad;
         bad.define("Loop", seq({bad.ref("Loop"), ch('a')}));
         PackratParser p(bad, "aaa");
-        bool threw = false;
-        try {
-            (void)p.parse("Loop");
-        } catch (const ParseError&) {
-            threw = true;
-        }
-        assert(threw);
+        expect_throws([&]() { (void)p.parse("Loop"); }, "left-recursive grammar");
     }
 }
 
@@ -182,30 +173,22 @@ static void test_horizontal_and_vertical_layer1_extensions() {
 
 static void test_parse_error_diagnostics() {
     Frontend fe;
-    bool threw = false;
-    try {
-        (void)fe.parse("foo ; (bar");
-    } catch (const ParseError& e) {
-        threw = true;
-        std::string msg = e.what();
-        assert(msg.find("unexpected end of input") != std::string::npos);
-        assert(msg.find("expected") != std::string::npos);
-        assert(msg.find("1 | foo ; (bar") != std::string::npos);
-        assert(msg.find("^") != std::string::npos);
-    }
-    assert(threw);
-
+    auto check_diag = [&](const char* src, std::initializer_list<const char*> needles) {
+        bool threw = false;
+        try {
+            (void)fe.parse(src);
+        } catch (const ParseError& e) {
+            threw = true;
+            std::string_view msg = e.what();
+            for (const char* n : needles) {
+                assert(msg.find(n) != std::string_view::npos);
+            }
+        }
+        assert(threw);
+    };
+    check_diag("foo ; (bar", {"unexpected end of input", "expected", "1 | foo ; (bar", "^"});
     // Unclosed / prematurely-closed comment produces snippet + unexpected char
-    threw = false;
-    try {
-        (void)fe.parse("! comment != broken !");
-    } catch (const ParseError& e) {
-        threw = true;
-        std::string msg = e.what();
-        assert(msg.find("1 | ! comment != broken !") != std::string::npos);
-        assert(msg.find("^") != std::string::npos);
-    }
-    assert(threw);
+    check_diag("! comment != broken !", {"1 | ! comment != broken !", "^"});
 }
 
 int main() {

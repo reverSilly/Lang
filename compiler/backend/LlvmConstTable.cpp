@@ -45,14 +45,22 @@ uint64_t finalize_hash(uint64_t h) noexcept {
 uint64_t hash_ast_shape(const Ast::AstShape& s) noexcept {
     uint64_t h = 14695981039346656037ULL;
     h = mix_u64(h, s.size);
-    h = mix_u64(h, s.align);
+    h = mix_u64(h, s.align ? s.align : 1);
     h = mix_u64(h, s.fields.size());
+    uint64_t sum = 0;
+    uint64_t xr = 0;
     for (const auto& f : s.fields) {
-        h = mix_u64(h, f.name.empty() ? 0ULL : Utility::hash_symbol(f.name));
-        h = mix_u64(h, f.offset);
-        h = mix_u64(h, f.mutability);
-        h = mix_u64(h, hash_ast_shape(f.shape));
+        uint64_t fh = 14695981039346656037ULL;
+        fh = mix_u64(fh, f.name.empty() ? 0ULL : Utility::hash_symbol(f.name));
+        fh = mix_u64(fh, f.offset);
+        fh = mix_u64(fh, f.mutability);
+        fh = mix_u64(fh, hash_ast_shape(f.shape));
+        fh = finalize_hash(fh);
+        sum += fh;
+        xr ^= fh;
     }
+    h = mix_u64(h, sum);
+    h = mix_u64(h, xr);
     return finalize_hash(h);
 }
 
@@ -320,7 +328,7 @@ Ast::AstShape HybridLowerer::shape_of_ast_value(const Ast::AstValue& av) const {
     return std::visit(
         Utility::Overloaded{
             [&](const Ast::RawBytes& v) -> Ast::AstShape {
-                return Ast::AstShape{v.bytes.size(), v.align, {}};
+                return Ast::AstShape{v.bytes.size(), v.align ? v.align : 1, {}};
             },
             [&](const Ast::SymbolVal&) -> Ast::AstShape {
                 return *analysis_.shape_layout(Analysis::SH_SYMBOL);
@@ -343,7 +351,7 @@ Ast::AstShape HybridLowerer::shape_of_ast_value(const Ast::AstValue& av) const {
             [&](const Ast::StructVal& v) -> Ast::AstShape {
                 Ast::AstShape sh;
                 sh.size = v.size;
-                sh.align = v.align;
+                sh.align = v.align ? v.align : 1;
                 sh.fields.reserve(v.fields.size());
                 for (const auto& f : v.fields) {
                     sh.fields.push_back(Ast::AstField{
@@ -422,9 +430,10 @@ uint32_t HybridLowerer::intern_const_value(const Ast::AstValue& av) {
         Utility::Overloaded{
             [&](const Ast::RawBytes& v) -> uint32_t {
                 const size_t n = v.bytes.size();
+                const size_t align = v.align ? v.align : 1;
                 llvm::Value* ro_ptr = (n > 0) ? emit_bytes_global(v.bytes.data(), n, ".raw") : nullptr;
-                llvm::Constant* sh = emit_static_shape_addr(Ast::AstShape{n, v.align, {}});
-                return register_const_entry(sid, n, v.align, true, ro_ptr, sh, ConstRodataSpec{});
+                llvm::Constant* sh = emit_static_shape_addr(Ast::AstShape{n, align, {}});
+                return register_const_entry(sid, n, align, true, ro_ptr, sh, ConstRodataSpec{});
             },
             [&](const Ast::SymbolVal& v) -> uint32_t {
                 static_sym_names_to_register_.insert(v.name);

@@ -33,11 +33,6 @@ Runtime::Value Evaluator::eval_proto_sync(uint64_t proto_addr, bool* out_is_brea
     return run_entry_sync(run_proto_entry(proto_addr, out_is_break));
 }
 
-Runtime::Value Evaluator::eval_block_sync(
-    uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr) {
-    return run_entry_sync(run_block_entry(proto_addr, seeds, dst_ptr));
-}
-
 CoroEntry Evaluator::run_main_entry(Ast::ExprPtr expr) {
     EvalOutcome out = co_await eval_expr(expr);
     co_return std::move(out.value);
@@ -60,12 +55,6 @@ EvalTask Evaluator::eval_block_into(
     }
     EvalOutcome out = co_await eval_proto(proto_addr);
     co_return EvalOutcome{scope.finish(out.is_break, out.value, dst_ptr), false};
-}
-
-CoroEntry Evaluator::run_block_entry(
-    uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr) {
-    EvalOutcome out = co_await eval_block_into(proto_addr, seeds, dst_ptr);
-    co_return out.value;
 }
 
 CoroEntry Evaluator::run_child_coro(Runtime::Coroutine* self, uint64_t proto_addr) {

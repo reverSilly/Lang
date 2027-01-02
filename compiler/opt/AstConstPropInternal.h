@@ -2,7 +2,6 @@
 
 #include "AstConstProp.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -185,7 +184,7 @@ struct FrameEnv : AbstractFrameShape {
     uint32_t min_mutated_depth = UINT32_MAX;
     void clobber_all(EscapeSink* sink = nullptr);
     bool needs_weaken_mut() const noexcept;
-    void weaken_mut_slots(const Runtime::ShapeArena& shapes, EscapeSink* sink = nullptr);
+    void weaken_mut_slots(EscapeSink* sink = nullptr);
 };
 
 inline bool frame_meta_would_change(const FrameEnv& d, const FrameEnv& o) noexcept {
@@ -302,9 +301,9 @@ struct FrameStack {
             if (sink->escaped.size() != before_esc) changed = true;
         }
     }
-    void weaken_all_mut(const Runtime::ShapeArena& shapes, EscapeSink* sink = nullptr) {
+    void weaken_all_mut(EscapeSink* sink = nullptr) {
         for (size_t i = 0; i < frames.size(); ++i) {
-            if (frames[i]->needs_weaken_mut()) detach(i).weaken_mut_slots(shapes, sink);
+            if (frames[i]->needs_weaken_mut()) detach(i).weaken_mut_slots(sink);
         }
     }
 };
@@ -385,7 +384,6 @@ struct RewritePlan {
 struct RewriteOutcome {
     Ast::ExprPtr root;
     bool changed = false;
-    std::unordered_map<const Ast::Expr*, Ast::ExprPtr> memo;
 };
 
 RewriteOutcome rewrite_ast(const Runtime::RuntimeContext& rt,

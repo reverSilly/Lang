@@ -102,7 +102,6 @@ struct SymbolicProto {
 struct SymbolicBoundFfi {
     uint64_t args_shape_addr = 0;
     uint64_t ret_shape_addr = 0;
-    Runtime::SymbolId cc = 0;
     bool operator==(const SymbolicBoundFfi&) const noexcept = default;
 };
 
@@ -142,8 +141,8 @@ struct AbstractValue {
         return {SymbolicAddr{nullptr, fid, aid, off, true}};
     }
     static AbstractValue sym_proto(const Runtime::ProtoDescObject* d) noexcept { return {SymbolicProto{d}}; }
-    static AbstractValue sym_bound_ffi(uint64_t args_shape, uint64_t ret_shape, Runtime::SymbolId cc) noexcept {
-        return {SymbolicBoundFfi{args_shape, ret_shape, cc}};
+    static AbstractValue sym_bound_ffi(uint64_t args_shape, uint64_t ret_shape) noexcept {
+        return {SymbolicBoundFfi{args_shape, ret_shape}};
     }
     static AbstractValue shaped(const Runtime::ShapeLayout* sl);
     static AbstractValue shaped(const Runtime::ShapeLayout* sl, std::vector<ShapedField> f, std::vector<uint64_t> o = {});
@@ -177,7 +176,6 @@ inline AbstractValue AbstractValue::shaped(const Runtime::ShapeLayout* sl, std::
 }
 
 struct FrameSummary {
-    const Ast::Expr* block_expr = nullptr;
     uint32_t frame_id = 0;
     bool is_static_layout = false;
     uint64_t body_size = 0;
@@ -188,6 +186,7 @@ struct FrameSummary {
     std::vector<const Runtime::ShapeLayout*> seed_shapes;
     const Runtime::ShapeLayout* break_shape = nullptr;
     bool frame_escaped = true;
+    bool has_break = true;
 };
 
 struct ExprInfo {
@@ -237,7 +236,6 @@ struct ConstPropStats {
     size_t folded_branches = 0;
     size_t folded_proto_targets = 0;
     size_t intrinsic_evals = 0;
-    size_t diagnostics_emitted = 0;
     size_t eliminated_dead_slots = 0;
     size_t eliminated_dead_binds = 0;
     size_t eliminated_dead_writes = 0;
@@ -257,6 +255,19 @@ struct FrameExprKeyHash {
     }
 };
 
+enum class MemSafetyKind : uint8_t {
+    Unsafe = 0,
+    DerefDirect,       // non-null, non-frame fixed target_shape, slot_deref_allowed
+    WriteDirectLive,   // non-null, non-frame fixed target_shape, RHS shape matches, mut==1, already Live
+    WriteDirectAlloca, // same as WriteDirectLive, except slot may be Uninit (safe iff target_frame_id is alloca)
+};
+
+struct MemAccessProof {
+    MemSafetyKind kind = MemSafetyKind::Unsafe;
+    uint32_t target_frame_id = 0;
+    const Runtime::ShapeLayout* target_shape = nullptr;
+};
+
 // Immutable analysis product keyed strictly by pointers within `analyzed_root` (RFC-010 §5.1).
 // Consumed directly by `rewrite_ast`, `Analysis::analyze_ast`, and `Backend::emit_llvm`.
 struct ConstPropAnalysis {
@@ -268,6 +279,7 @@ struct ConstPropAnalysis {
     std::unordered_map<const Ast::Expr*, ExprInfo> exprs;
     std::unordered_map<FrameExprKey, AbstractValue, FrameExprKeyHash> frame_exprs;
     std::unordered_map<FrameExprKey, const Runtime::ShapeLayout*, FrameExprKeyHash> intrinsic_frames;
+    std::unordered_map<FrameExprKey, MemAccessProof, FrameExprKeyHash> mem_proofs;
     std::shared_ptr<const Detail::RewritePlan> rewrite_plan;
 
     const ExprInfo* info(const Ast::Expr* e) const noexcept {
@@ -291,6 +303,12 @@ struct ConstPropAnalysis {
         if (!site || frame_id == 0) return nullptr;
         auto it = intrinsic_frames.find(FrameExprKey{frame_id, site});
         return it != intrinsic_frames.end() ? it->second : nullptr;
+    }
+
+    const MemAccessProof* mem_proof(uint32_t frame_id, const Ast::Expr* e) const noexcept {
+        if (!e) return nullptr;
+        auto it = mem_proofs.find(FrameExprKey{frame_id, e});
+        return it != mem_proofs.end() ? &it->second : nullptr;
     }
 
     std::optional<Runtime::Value> const_value(const Ast::Expr* e) const noexcept {

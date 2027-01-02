@@ -119,7 +119,11 @@ std::string describe_found(std::string_view input, size_t pos) {
             if (c >= 32 && c < 127) {
                 return std::string("'") + static_cast<char>(c) + "'";
             }
-            return "byte 0x" + std::to_string(c);
+            static constexpr char kHex[] = "0123456789abcdef";
+            std::string out = "byte 0x";
+            out.push_back(kHex[(c >> 4) & 0x0f]);
+            out.push_back(kHex[c & 0x0f]);
+            return out;
     }
 }
 

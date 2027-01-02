@@ -13,7 +13,6 @@
 
 #include <array>
 #include <cstdint>
-#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -56,6 +55,12 @@ struct DynVal {
 };
 
 using LoweredVal = std::variant<ConstAstVal, StaticPlace, TypedVal, DynVal>;
+
+enum class EvalCtx : uint8_t {
+    Value,   // caller consumes the produced LoweredVal
+    Tail,    // tail position: callee may forward out_is_break/out_val and tail-call
+    Discard, // caller ignores the value; only side effects / #break matter
+};
 
 class HybridLowerer {
 public:
@@ -197,10 +202,11 @@ private:
     llvm::Function* try_monomorphic_target(const Ast::Expr* expr, int branch_idx = 0);
     bool emit_proto_expr_side_effects(const Ast::ExprPtr& proto_expr);
     std::optional<LoweredVal> emit_eval_proto_expr(
-        const Ast::ExprPtr& proto_expr, const Ast::Expr* call_expr, int branch_idx = 0);
+        const Ast::ExprPtr& proto_expr, const Ast::Expr* call_expr, int branch_idx = 0, EvalCtx eval_ctx = EvalCtx::Value);
     std::optional<LoweredVal> try_lower_static_frame_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled);
     std::optional<LoweredVal> lower_memory_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr);
-    std::optional<LoweredVal> lower_control_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled);
+    std::optional<LoweredVal> lower_control_builtin(
+        const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled, EvalCtx eval_ctx = EvalCtx::Value);
     struct PackedBlockSeeds {
         llvm::Value* count = nullptr;
         llvm::Value* syms = nullptr;
@@ -209,8 +215,9 @@ private:
     };
     PackedBlockSeeds emit_pack_block_seeds(llvm::ArrayRef<LoweredVal> seed_args);
     std::optional<LoweredVal> lower_dynamic_builtin(const Ast::BuiltinExpr& b);
-    std::optional<LoweredVal> lower_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr);
-    std::optional<LoweredVal> lower_expr(const Ast::ExprPtr& expr);
+    std::optional<LoweredVal> lower_builtin(
+        const Ast::BuiltinExpr& b, const Ast::Expr* expr, EvalCtx eval_ctx = EvalCtx::Value);
+    std::optional<LoweredVal> lower_expr(const Ast::ExprPtr& expr, EvalCtx eval_ctx = EvalCtx::Value);
 
     // Constant table & .rodata static shapes (LlvmConstTable.cpp)
     llvm::GlobalVariable* create_rodata_global(
@@ -254,6 +261,7 @@ private:
 
     // Unified static-frame proto lowering, StaticPlace & sret (LlvmStaticFrame.cpp)
     const Opt::AbstractValue* cp_expr_summary(const Ast::Expr* expr) const;
+    void index_cp_frames();
     int32_t intern_cp_shape(const Runtime::ShapeLayout* sl);
     llvm::Value* emit_cp_shape_addr(const Runtime::ShapeLayout* sl);
     std::optional<std::string_view> cp_const_symbol(const Ast::Expr* expr) const;
@@ -263,6 +271,8 @@ private:
     TypedVal emit_load_static_place(const StaticPlace& place);
     void emit_store_static_place(const StaticPlace& place, const LoweredVal& val);
     std::optional<StaticPlace> try_step_static_field(const StaticPlace& base, std::string_view field_name);
+    std::optional<LoweredVal> try_emit_proven_deref(const TypedVal& ptr_tv, const Ast::Expr* expr);
+    bool try_emit_proven_write(const TypedVal& ptr_tv, const LoweredVal& rhs_val, const Ast::Expr* expr);
     std::optional<StaticPlace> find_current_intrinsic_slot(std::string_view slot_name);
     llvm::Value* emit_read_slot_scalar(std::string_view slot_name, llvm::Type* ty);
     llvm::Value* emit_read_slot_data_ptr(std::string_view slot_name);
@@ -277,13 +287,16 @@ private:
         const Ast::ExprPtr& body,
         int32_t sret_shape_id,
         bool is_block_body = false,
-        bool omit_break_flag = false);
-    LoweredVal emit_call_sf_proto(
+        bool omit_break_flag = false,
+        bool void_block_body = false);
+    std::optional<LoweredVal> emit_call_sf_proto(
         llvm::Function* sf_fn,
         int32_t sret_shape_id,
         llvm::Value* this_sf_ptr,
         bool propagate_break,
-        bool omit_break_arg = false);
+        bool omit_break_arg = false,
+        bool void_ret = false,
+        EvalCtx eval_ctx = EvalCtx::Value);
     llvm::Value* emit_static_block_placed(
         const Ast::BuiltinExpr& b,
         const Ast::Expr* block_expr,
@@ -297,7 +310,8 @@ private:
     std::optional<LoweredVal> emit_block_unified(
         const Ast::BuiltinExpr& b,
         const Ast::Expr* expr);
-    std::optional<LoweredVal> emit_monomorphic_proto_in_static_frame(int32_t proto_id, const Ast::Expr* call_expr);
+    std::optional<LoweredVal> emit_monomorphic_proto_in_static_frame(
+        int32_t proto_id, const Ast::Expr* call_expr, EvalCtx eval_ctx = EvalCtx::Value);
 
     llvm::LLVMContext& ctx_;
     llvm::Module& mod_;
@@ -325,7 +339,9 @@ private:
     const Opt::ConstPropAnalysis* cp_ = nullptr;
     Analysis::AnalysisResult analysis_;
     std::unordered_map<const Runtime::ShapeLayout*, int32_t> cp_shape_id_cache_;
+    static constexpr uint64_t kMaxAllocaFrameBytes = 4096;
     std::unordered_map<uint32_t, int32_t> cp_fid_to_eid_;
+    std::unordered_set<uint32_t> alloca_cp_fids_;
     std::vector<std::unique_ptr<Ast::AstValue>> cp_folded_vals_;
     uint64_t synth_fn_counter_ = 0;
     uint64_t const_data_size_ = 0;

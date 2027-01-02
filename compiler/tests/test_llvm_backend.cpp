@@ -8,7 +8,6 @@
 
 #include <cassert>
 #include <cstdint>
-#include <cstring>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -17,11 +16,6 @@ using namespace reverSilly::Lang;
 
 using namespace TestHelpers;
 
-static Ast::ExprPtr wrap_proto(Ast::ExprPtr desc_expr) {
-    return Ast::make_expr<Ast::BuiltinExpr>(
-        Ast::BuiltinKind::Proto, std::vector<Ast::ExprPtr>{std::move(desc_expr)});
-}
-
 static Backend::LlvmEmitResult emit_llvm_analyzed(const Ast::ExprPtr& ast, const Backend::LlvmEmitOptions& opts = {}) {
     Opt::ConstPropOptions cp_opts;
     cp_opts.trap_policy = Opt::TrapPolicy::PreserveRuntimeTrap;
@@ -29,21 +23,13 @@ static Backend::LlvmEmitResult emit_llvm_analyzed(const Ast::ExprPtr& ast, const
     return Backend::emit_llvm(ast, opts, &an);
 }
 
-static Ast::ExprPtr make_proto(Ast::ExprPtr body) {
-    return wrap_proto(Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{std::move(body)})));
-}
-
 static void test_cpp_api() {
     if (!Backend::llvm_backend_available()) {
         assert(Backend::llvm_backend_version().empty());
-        bool threw = false;
-        try {
+        expect_throws([&] {
             auto ast = Ast::make_symbol_expr("hello");
             (void)Backend::emit_llvm(ast);
-        } catch (const std::runtime_error&) {
-            threw = true;
-        }
-        assert(threw);
+        }, "emit_llvm unavailable");
         return;
     }
 
@@ -76,7 +62,7 @@ static void test_cpp_api() {
     }
     assert(pure_ir.find("@lang_rt_scratch_reset") == std::string::npos);
     assert(pure_ir.find("@lang_rt_scratch_push") == std::string::npos);
-    assert(pure_ir.find("@lang_rt_scratch_commit") != std::string::npos);
+    assert(pure_ir.find("@lang_rt_scratch_commit") == std::string::npos);
     assert(pure_ir.find("@lang_builtin_shape_raw8 = available_externally constant") != std::string::npos);
 
     // 1b. Dynamic sequence: dropped scratch-allocating statement emits mark + reset
@@ -162,15 +148,6 @@ static void test_cpp_api() {
     }
 
     // 4. DAG & structural deduplication for AstProtoVal, IntrinsicVal, and StructVal
-    auto count_substr = [](std::string_view hay, std::string_view needle) {
-        size_t cnt = 0, pos = 0;
-        while ((pos = hay.find(needle, pos)) != std::string_view::npos) {
-            ++cnt;
-            pos += needle.size();
-        }
-        return cnt;
-    };
-
     auto shared_body = Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::This, std::vector<Ast::ExprPtr>{});
     auto clone_body = Ast::make_expr<Ast::BuiltinExpr>(Ast::BuiltinKind::This, std::vector<Ast::ExprPtr>{});
     auto make_dup_struct = [&]() {
@@ -508,23 +485,20 @@ static void test_lowered_val_boundary_and_zst_ir() {
         Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
             make_proto(hom_body),
             make_raw1(0),
-            Ast::make_symbol_expr("c"), Ast::make_expr<Ast::BuiltinExpr>(K::Destroy, std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::BuiltinExpr>(K::Caller, std::vector<Ast::ExprPtr>{})}), make_raw1(0),
+            Ast::make_symbol_expr("c"), make_unknown_bool(), make_raw1(0),
         }),
     });
     Backend::LlvmEmitResult hom_res = emit_llvm_analyzed(hom_blk, o0_opts);
     std::string hom_ir(reinterpret_cast<const char*>(hom_res.bytes.data()), hom_res.bytes.size());
     assert(hom_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
-    auto sf_pos = hom_ir.find("define internal void @lang_sf_proto_");
-    assert(sf_pos != std::string::npos);
-    auto sf_end = hom_ir.find("\n}\n", sf_pos);
-    std::string sf_body = hom_ir.substr(sf_pos, sf_end == std::string::npos ? std::string::npos : sf_end - sf_pos);
+    std::string sf_body = extract_fn_ir(hom_ir, "define internal void @lang_sf_proto_");
     assert(sf_body.find("@lang_rt_scratch_alloc") == std::string::npos);
     assert(sf_body.find("@lang_rt_scratch_reset") == std::string::npos);
     assert(hom_ir.find("%br.res = alloca i64") != std::string::npos);
 
     // 3. Heterogeneous StaticPlace merge (cond ? &a : &b): cleanly falls back to DynVal PointerLayout at boundary.
     auto het_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
-        make_bind("c", Ast::make_expr<Ast::BuiltinExpr>(K::Destroy, std::vector<Ast::ExprPtr>{Ast::make_expr<Ast::BuiltinExpr>(K::Caller, std::vector<Ast::ExprPtr>{})}), 0),
+        make_bind("c", make_unknown_bool(), 0),
         make_bind("a", make_raw8(111), 0),
         make_bind("b", make_raw8(222), 0),
         Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{
@@ -548,7 +522,9 @@ static void test_lowered_val_boundary_and_zst_ir() {
     assert(het_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(het_ir.find("call %LangVal @lang_rt_bind") == std::string::npos);
     assert(het_ir.find("@lang_builtin_shape_pointer = available_externally constant") != std::string::npos);
-    assert(het_ir.find("%br.res = phi %LangVal") != std::string::npos);
+    assert(het_ir.find("%br.res = alloca [3 x i64]") != std::string::npos);
+    assert(het_ir.find("%br.res = phi %LangVal") == std::string::npos);
+    assert(het_ir.find("@lang_rt_scratch_alloc") == std::string::npos);
 }
 
 static void test_nested_static_block_sret_ir() {
@@ -812,9 +788,7 @@ static void test_unified_frame_stack_and_orthogonality() {
     assert(ir0.find("define internal void @lang_sf_proto_") != std::string::npos);
     assert(ir0.find("@lang_rt_push_static_frame") != std::string::npos);
     // Dynamic child inside static parent MUST call @lang_rt_block_fn (direct) and MUST NOT call @lang_rt_register_live_slot inside parent!
-    size_t sf_pos = ir0.find("define internal void @lang_sf_proto_");
-    size_t sf_end = ir0.find("\n}\n", sf_pos);
-    std::string sf_ir = ir0.substr(sf_pos, sf_end - sf_pos + 3);
+    std::string sf_ir = extract_fn_ir(ir0, "define internal void @lang_sf_proto_");
     assert(sf_ir.find("@lang_rt_block_fn") != std::string::npos);
     assert(sf_ir.find("@lang_rt_register_live_slot") == std::string::npos);
     assert(sf_ir.find("@lang_rt_alloc_val") == std::string::npos);
@@ -842,13 +816,8 @@ static void test_explicit_analysis_contract() {
     // 2. Mismatched analysis root -> throws runtime_error
     auto other_root = make_raw8(99);
     Opt::ConstPropAnalysis other_an = Opt::analyze_ast(other_root);
-    bool threw_mismatch = false;
-    try {
-        (void)Backend::emit_llvm(root, ir_opts, &other_an);
-    } catch (const std::runtime_error& e) {
-        threw_mismatch = std::string(e.what()).find("does not match AST root") != std::string::npos;
-    }
-    assert(threw_mismatch);
+    expect_throws_msg([&]() { (void)Backend::emit_llvm(root, ir_opts, &other_an); },
+                      "does not match AST root", "mismatched analysis root");
 }
 
 static void test_shared_intrinsic_body_across_static_frame_layouts() {
@@ -1033,6 +1002,155 @@ static void test_direct_intrinsic_block_and_syntactic_fallback_ir() {
     assert(fb_ir.find("@lang_rt_block_fn(") != std::string::npos);
 }
 
+static void test_proven_deref_write_no_rt_calls() {
+    if (!Backend::llvm_backend_available() || !Analysis::static_analysis_available()) {
+        return;
+    }
+    using K = Ast::BuiltinKind;
+    auto deref_of = [](Ast::ExprPtr p) { return Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{std::move(p)}); };
+    auto write_of = [](Ast::ExprPtr p, Ast::ExprPtr v) { return Ast::make_expr<Ast::BuiltinExpr>(K::Write, std::vector<Ast::ExprPtr>{std::move(p), std::move(v)}); };
+
+    // Return a pointer through a static sub-#block (yielding TypedVal{SH_POINTER, sf.ret})
+    // and verify proven-safe #write / #deref in the enclosing static frame omit lang_rt_deref/write.
+    auto get_ptr_body = Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::BuiltinExpr>(K::Field, std::vector<Ast::ExprPtr>{
+            deref_of(make_this_field("__parent")),
+            Ast::make_symbol_expr("a"),
+        }),
+    });
+    auto get_ptr_blk = Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
+        make_proto(get_ptr_body), make_raw1(0),
+        Ast::make_symbol_expr("__parent"), Ast::make_expr<Ast::BuiltinExpr>(K::This, std::vector<Ast::ExprPtr>{}), make_raw1(0),
+    });
+    auto outer_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind("a", make_raw8(5), 1),
+        make_bind("p", deref_of(get_ptr_blk), 0),
+        write_of(make_deref_field("p"), make_raw8(42)),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{deref_of(make_deref_field("p"))}),
+    });
+    auto root = deref_of(Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
+        make_proto(outer_body), make_raw1(0),
+    }));
+
+    Backend::LlvmEmitOptions o0_opts;
+    o0_opts.kind = Backend::LlvmEmitKind::Ir;
+    o0_opts.opt_level = 0;
+    Backend::LlvmEmitResult res = emit_llvm_analyzed(root, o0_opts);
+    std::string ir(reinterpret_cast<const char*>(res.bytes.data()), res.bytes.size());
+    size_t pos = 0;
+    size_t sf_count = 0;
+    while ((pos = ir.find("define internal ", pos)) != std::string::npos) {
+        size_t name_pos = ir.find("@lang_sf_proto_", pos);
+        size_t line_end = ir.find('\n', pos);
+        if (name_pos == std::string::npos || name_pos > line_end) {
+            pos = line_end + 1;
+            continue;
+        }
+        size_t end = ir.find("\n}\n", pos);
+        std::string body = ir.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+        assert(body.find("@lang_rt_deref(") == std::string::npos);
+        assert(body.find("@lang_rt_write(") == std::string::npos);
+        assert(body.find("@lang_rt_scratch_alloc(") == std::string::npos);
+        ++sf_count;
+        pos = end == std::string::npos ? ir.size() : end + 3;
+    }
+    assert(sf_count >= 2);
+}
+
+static void test_void_block_and_const_return_ir() {
+    if (!Backend::llvm_backend_available() || !Analysis::static_analysis_available()) {
+        return;
+    }
+    using K = Ast::BuiltinKind;
+    Backend::LlvmEmitOptions o0_opts;
+    o0_opts.kind = Backend::LlvmEmitKind::Ir;
+    o0_opts.opt_level = 0;
+
+    // 1. No-break is_block_body returns void with zero scratch calls.
+    auto nobrk_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind("v", make_raw8(7), 1),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Write, std::vector<Ast::ExprPtr>{make_this_field("v"), make_raw8(9)}),
+    });
+    auto nobrk_root = Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
+        make_proto(nobrk_body), make_raw1(0),
+    });
+    auto r1 = emit_llvm_analyzed(nobrk_root, o0_opts);
+    std::string ir1(reinterpret_cast<const char*>(r1.bytes.data()), r1.bytes.size());
+    std::string b1 = extract_fn_ir(ir1, "define internal void @lang_sf_proto_");
+    assert(b1.find("@lang_rt_scratch_alloc") == std::string::npos);
+    assert(b1.find("@lang_rt_scratch_commit") == std::string::npos);
+    assert(b1.find("@lang_rt_scratch_reset") == std::string::npos);
+    assert(b1.find("ret void") != std::string::npos);
+    assert(ir1.find("%sf.did_brk") == std::string::npos);
+
+    // 2. Heterogeneous #break block keeps %LangVal return, but fallthrough returns undef without scratch_commit.
+    auto inner_het_brk = Ast::make_expr<Ast::BuiltinExpr>(K::Branch, std::vector<Ast::ExprPtr>{
+        make_deref_field("c2"),
+        make_proto(Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw8(11)})),
+        make_proto(Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw1(1)})),
+    });
+    auto het_brk_body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::BuiltinExpr>(K::Branch, std::vector<Ast::ExprPtr>{
+            make_deref_field("c1"),
+            make_proto(inner_het_brk),
+            make_proto(make_raw8(0)),
+        }),
+        make_raw8(99),
+    });
+    auto het_root = Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
+        make_proto(het_brk_body), make_raw1(0),
+        Ast::make_symbol_expr("c1"), make_unknown_bool(), make_raw1(0),
+        Ast::make_symbol_expr("c2"), make_unknown_bool(), make_raw1(0),
+    });
+    auto r2 = emit_llvm_analyzed(het_root, o0_opts);
+    std::string ir2(reinterpret_cast<const char*>(r2.bytes.data()), r2.bytes.size());
+    assert(ir2.find("ret %LangVal undef") != std::string::npos);
+
+    // 3. Static proto returning ConstAstVal skips lang_rt_scratch_commit.
+    auto const_root = make_raw1(1);
+    auto r3 = emit_llvm_analyzed(const_root, o0_opts);
+    std::string ir3(reinterpret_cast<const char*>(r3.bytes.data()), r3.bytes.size());
+    assert(ir3.find("call %LangVal @lang_rt_scratch_commit") == std::string::npos);
+}
+
+static void test_discard_branch_no_join_ir() {
+    if (!Backend::llvm_backend_available() || !Analysis::static_analysis_available()) {
+        return;
+    }
+    using K = Ast::BuiltinKind;
+    auto cond = make_deref_field("c");
+    auto body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind("a", make_raw8(1), 1),
+        // Non-tail #branch with mismatched arm shapes (unit vs Symbol `ok`) must not join or touch scratch.
+        Ast::make_expr<Ast::BuiltinExpr>(K::Branch, std::vector<Ast::ExprPtr>{
+            cond,
+            make_proto(Ast::make_expr<Ast::BuiltinExpr>(K::Write, std::vector<Ast::ExprPtr>{make_this_field("a"), make_raw8(2)})),
+            make_proto(Ast::make_symbol_expr("ok")),
+        }),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{
+            make_deref_field("a"),
+        }),
+    });
+    auto root = Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
+        make_proto(body), make_raw1(0),
+        Ast::make_symbol_expr("c"), make_unknown_bool(), make_raw1(0),
+    });
+    Backend::LlvmEmitOptions o0_opts;
+    o0_opts.kind = Backend::LlvmEmitKind::Ir;
+    o0_opts.opt_level = 0;
+    auto res = emit_llvm_analyzed(root, o0_opts);
+    std::string ir(reinterpret_cast<const char*>(res.bytes.data()), res.bytes.size());
+    std::string sf = extract_fn_ir(ir, "define internal void @lang_sf_proto_");
+    auto br_pos = sf.find("br.then:");
+    auto merge_pos = sf.find("br.merge:", br_pos == std::string::npos ? 0 : br_pos);
+    assert(br_pos != std::string::npos && merge_pos != std::string::npos);
+    std::string br_ir = sf.substr(br_pos, merge_pos - br_pos);
+    assert(br_ir.find("phi %LangVal") == std::string::npos);
+    assert(br_ir.find("@lang_rt_scratch_alloc") == std::string::npos);
+    assert(br_ir.find("@lang_rt_scratch_mark") == std::string::npos);
+    assert(br_ir.find("@lang_rt_scratch_commit") == std::string::npos);
+}
+
 int main() {
     test_unified_frame_stack_and_orthogonality();
     test_monomorphic_direct_calls_ir();
@@ -1045,6 +1163,9 @@ int main() {
     test_explicit_analysis_contract();
     test_shared_intrinsic_body_across_static_frame_layouts();
     test_direct_intrinsic_block_and_syntactic_fallback_ir();
+    test_proven_deref_write_no_rt_calls();
+    test_void_block_and_const_return_ir();
+    test_discard_branch_no_join_ir();
     test_capabilities_llvm_emit();
     if (!Backend::llvm_backend_available()) {
         std::cout << "All LLVM backend tests passed (LLVM disabled build)." << std::endl;

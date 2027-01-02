@@ -6,7 +6,7 @@
 !   3. $p          (Prefix: Deref)                                             !
 !   4. x := expr   (Infix: Basic immutable bind)                               !
 !                                                                              !
-! Then reads, parses (with fe_boot1), and evaluates lib/std/layer1.lang.       !
+! Then reads, parses (with fe_boot1), and evaluates lib/std/boot/boot1.lang.       !
 ! ============================================================================ !
 
 ! --- Local aliases for constants & capability modules --- !
@@ -708,7 +708,7 @@
 ! ============================================================================ !
 ! Now fe ALREADY has ^Expr, .a, and $p                                         !
 ! Use fe itself to parse the remaining 2 handlers (Postfix p.a & BindInfix :=) !
-! cleanly via capabilities.syntax.parse + ast.to_proto — zero hand-assembly    !
+! cleanly via capabilities.syntax.parse + ast.proto_desc — zero hand-assembly    !
 ! ============================================================================ !
 
 ! Register Rule 2b: Postfix = Atom (_ "." _ Atom)*                             !
@@ -729,7 +729,7 @@
 #bind(postfix_expr, #allocate_val(#evaluate(#deref(#field(#field(#this, c_syn), seq))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, 0)) ; #drop(#field(#this, 1)) ;
 
-! Load Stage 1.5 helper (uses ^Expr, .a, $p) to install Postfix & := & load layer1.lang !
+! Load Stage 1.5 helper (uses ^Expr, .a, $p) to install Postfix & := & load boot1.lang !
 #bind(sym, #allocate_val(lib/std/boot/boot1.lang, #deref(#field(#this, F)))) ;
 #bind(path, #allocate_val(#evaluate(#proto(#deref(#field(#field(#this, c_sym), to_bytes)))), #deref(#field(#this, F)))) ;
 #drop(#field(#this, sym)) ;

@@ -4,9 +4,11 @@
 #include "../eval/Evaluator.h"
 #include "../parser/Layer0.h"
 #include "../runtime/Runtime.h"
+#include "TestHelpers.h"
 
 #include <cassert>
 #include <cstdint>
+#include <initializer_list>
 #include <iostream>
 #include <string>
 
@@ -15,6 +17,7 @@ using namespace reverSilly::Lang::Parser;
 using namespace reverSilly::Lang::Runtime;
 using namespace reverSilly::Lang::Caps;
 using namespace reverSilly::Lang::Eval;
+using reverSilly::Lang::TestHelpers::expect_throws;
 
 static void test_pure_layer0_slots_and_intrinsics() {
     RuntimeContext rt;
@@ -73,7 +76,6 @@ static void test_block_flatten_break_and_branch() {
     // Direct zero-copy #bind of unbound slot R_B returned by #block
     bool bound_ok = rt.current_frame()->bind(rt.symbols.intern("closed_obj"), closed_ptr);
     assert(bound_ok);
-    (void)bound_ok;
 
     Value count_val = ev.run(fe.parse(R"(
         #bind(s, #allocate_val(#shape(#deref(#field(#this, closed_obj))), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
@@ -248,16 +250,12 @@ static void test_coroutines_unified_frame_reflection_and_destroy() {
     assert(rt.coroutines.live_count() == 1);
 
     // #new rejects 0 for frame_bytes or scratch_bytes
-    bool zero_threw = false;
-    try {
+    expect_throws([&]() {
         (void)ev.run(fe.parse(
             "#new(#deref(#field(#this, worker_p)), "
             "#deref(#field(#field(#field(#this, capabilities), constants), u64_zero)), "
             "#deref(#field(#this, stack_sz)))"));
-    } catch (const std::runtime_error&) {
-        zero_threw = true;
-    }
-    assert(zero_threw);
+    }, "#new with zero stack size");
 }
 
 static void test_runtime_error_diagnostics() {
@@ -266,40 +264,33 @@ static void test_runtime_error_diagnostics() {
     Frontend fe;
     install_all_capabilities(rt);
 
+    auto check_err = [&](const char* src, std::initializer_list<const char*> needles) {
+        bool threw = false;
+        try {
+            (void)ev.run(fe.parse(src));
+        } catch (const std::runtime_error& e) {
+            threw = true;
+            std::string_view msg = e.what();
+            for (const char* n : needles) {
+                assert(msg.find(n) != std::string_view::npos);
+            }
+        }
+        assert(threw);
+    };
+
     // #deref on missing field reports missing field name and current #this fields
-    bool threw = false;
-    try {
-        ev.run(fe.parse(R"(
-            #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
-            #bind(alpha, #allocate_val(hello, #deref(#field(#this, F)))) ;
-            #deref(#field(#this, missing_slot))
-        )"));
-    } catch (const std::runtime_error& e) {
-        threw = true;
-        std::string msg = e.what();
-        assert(msg.find("field 'missing_slot' not found") != std::string::npos);
-        assert(msg.find("#this has {size=") != std::string::npos);
-        assert(msg.find("fields=[") != std::string::npos);
-        assert(msg.find("alpha") != std::string::npos);
-    }
-    assert(threw);
+    check_err(R"(
+        #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
+        #bind(alpha, #allocate_val(hello, #deref(#field(#this, F)))) ;
+        #deref(#field(#this, missing_slot))
+    )", {"field 'missing_slot' not found", "#this has {size=", "fields=[", "alpha"});
 
     // #write shape mismatch reports destination vs value shape
-    threw = false;
-    try {
-        ev.run(fe.parse(R"(
-            #bind(T, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), true)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
-            #bind(x, #allocate_val(sym_a, #deref(#field(#this, T)))) ;
-            #write(#field(#this, x), #deref(#field(#this, T)))
-        )"));
-    } catch (const std::runtime_error& e) {
-        threw = true;
-        std::string msg = e.what();
-        assert(msg.find("#write: shape mismatch") != std::string::npos);
-        assert(msg.find("destination expects") != std::string::npos);
-        assert(msg.find("got raw1") != std::string::npos);
-    }
-    assert(threw);
+    check_err(R"(
+        #bind(T, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), true)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
+        #bind(x, #allocate_val(sym_a, #deref(#field(#this, T)))) ;
+        #write(#field(#this, x), #deref(#field(#this, T)))
+    )", {"#write: shape mismatch", "destination expects", "got raw1"});
 }
 
 static void test_two_pass_unaligned_in_place_close() {

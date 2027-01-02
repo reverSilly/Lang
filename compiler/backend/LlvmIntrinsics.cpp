@@ -1,7 +1,9 @@
 #include "LlvmLowerer.h"
+#include "../ast/AstKey.h"
 
 #if defined(LANG_HAS_LLVM)
 
+#include <functional>
 #include <stdexcept>
 #include <string>
 

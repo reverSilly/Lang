@@ -149,11 +149,14 @@ Runtime::Value build_struct(
     }
     uint8_t* dst = rt.scratch().alloc(sl->size, sl->align);
     std::memset(dst, 0, sl->size);
-    const Runtime::FieldEntry* entries = sl->fields.entries_begin();
     for (size_t i = 0; i < fields.size(); ++i) {
         const auto* fsl = fields[i].second.shape();
         if (fsl && fsl->size > 0) {
-            std::memcpy(dst + entries[i].offset(), fields[i].second.ptr, fsl->size);
+            const Runtime::PointerLayout pl = sl->fields.get(specs[i].sym);
+            if (pl.is_null()) {
+                throw std::runtime_error("build_struct: missing interned field offset");
+            }
+            std::memcpy(dst + pl.addr, fields[i].second.ptr, fsl->size);
         }
     }
     return Runtime::Value{sh_addr, dst};

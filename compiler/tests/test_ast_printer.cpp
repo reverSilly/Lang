@@ -8,7 +8,6 @@
 
 #include <cassert>
 #include <cstdint>
-#include <cstring>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -18,16 +17,7 @@ using namespace reverSilly::Lang;
 
 namespace {
 
-size_t count_substr(std::string_view hay, std::string_view needle) {
-    size_t cnt = 0;
-    size_t pos = 0;
-    while ((pos = hay.find(needle, pos)) != std::string_view::npos) {
-        ++cnt;
-        pos += needle.size();
-    }
-    return cnt;
-}
-
+using TestHelpers::count_substr;
 using TestHelpers::make_raw8;
 
 void test_symmetric_value_pooling_and_inlining() {
