@@ -1,7 +1,6 @@
 #include "Capabilities.h"
 #include "../backend/LlvmBackend.h"
 #include "../opt/AstConstProp.h"
-#include "../opt/AstInline.h"
 #include "../eval/Evaluator.h"
 #include "../runtime/AstValueBridge.h"
 #include "../runtime/Profiler.h"
@@ -509,26 +508,29 @@ Runtime::Value build_backends_module(Runtime::RuntimeContext& rt) {
 
 Runtime::Value build_opt_module(Runtime::RuntimeContext& rt) {
     return build_struct(rt, {
-        {"inline_small_protos", native_proto(rt, "capabilities.opt.inline_small_protos", [](Runtime::RuntimeContext& r) {
-            auto args = frame_view(r, "capabilities.opt.inline_small_protos");
+        {"partial_eval", native_proto(rt, "capabilities.opt.partial_eval", [](Runtime::RuntimeContext& r) {
+            auto args = frame_view(r, "capabilities.opt.partial_eval");
             AstArena* arena = load_ast_arena(args);
             Ast::ExprPtr expr = load_ast_node(args.u64("ast"));
-
-            Opt::InlineOptions opts;
+            auto opts = parse_constprop_options(args, "capabilities.opt.partial_eval");
+            Opt::PeOptions pe;
             if (auto o = args.try_struct("options")) {
-                if (o->try_field_ptr("enabled"))              opts.enabled = o->flag("enabled");
-                if (o->try_field_ptr("max_body_nodes"))        opts.max_body_nodes = static_cast<size_t>(o->u64("max_body_nodes"));
-                if (o->try_field_ptr("max_block_clone_nodes")) opts.max_block_clone_nodes = static_cast<size_t>(o->u64("max_block_clone_nodes"));
-                if (o->try_field_ptr("max_inline_depth"))      opts.max_inline_depth = static_cast<size_t>(o->u64("max_inline_depth"));
-                if (o->try_field_ptr("max_added_nodes"))       opts.max_added_nodes = static_cast<size_t>(o->u64("max_added_nodes"));
-                if (o->try_field_ptr("max_recursive_unroll"))  opts.max_recursive_unroll = static_cast<size_t>(o->u64("max_recursive_unroll"));
+                if (o->try_field_ptr("max_eval_steps")) pe.max_eval_steps = static_cast<size_t>(o->u64("max_eval_steps"));
+                if (o->try_field_ptr("max_residual_nodes")) pe.max_residual_nodes = static_cast<size_t>(o->u64("max_residual_nodes"));
+                if (o->try_field_ptr("max_specializations_per_proto")) {
+                    pe.max_specializations_per_proto = static_cast<size_t>(o->u64("max_specializations_per_proto"));
+                }
+                if (o->try_field_ptr("max_const_eval_steps")) {
+                    pe.max_const_eval_steps = static_cast<size_t>(o->u64("max_const_eval_steps"));
+                }
+                if (o->try_field_ptr("max_recursive_unroll")) {
+                    pe.max_recursive_unroll = static_cast<size_t>(o->u64("max_recursive_unroll"));
+                }
             }
-
-            Opt::InlineResult res = Opt::inline_small_protos(expr, opts);
-            const uint8_t changed = (res.stats.inlined_eval_sites > 0 || res.stats.cloned_block_sites > 0) ? 1 : 0;
+            Opt::RewriteResult res = Opt::partial_eval(expr, opts, pe);
             return build_struct(r, {
                 {"ast",     r.make_handle(arena->alloc(std::move(res.root)))},
-                {"changed", r.push<uint8_t>(r.shapes.raw1_shape, changed)},
+                {"changed", r.push<uint8_t>(r.shapes.raw1_shape, res.changed ? 1 : 0)},
             });
         })},
         {"analyze", native_proto(rt, "capabilities.opt.analyze", [](Runtime::RuntimeContext& r) {
@@ -569,23 +571,6 @@ Runtime::Value build_opt_module(Runtime::RuntimeContext& rt) {
             }
             return r.make_unit();
         })},
-        {"const_propagation", native_proto(rt, "capabilities.opt.const_propagation", [](Runtime::RuntimeContext& r) {
-            auto args = frame_view(r, "capabilities.opt.const_propagation");
-            AstArena* arena = load_ast_arena(args);
-            Ast::ExprPtr expr = load_ast_node(args.u64("ast"));
-            Opt::ConstPropOptions opts = parse_constprop_options(args, "capabilities.opt.const_propagation");
-
-            Opt::ConstPropResult res = Opt::const_propagation(expr, opts);
-            for (const auto& d : res.diagnostics) {
-                if (d.severity == Opt::Diagnostic::Severity::Error) {
-                    throw std::runtime_error("capabilities.opt.const_propagation: " + d.message);
-                }
-            }
-            return build_struct(r, {
-                {"ast",     r.make_handle(arena->alloc(std::move(res.root)))},
-                {"changed", r.push<uint8_t>(r.shapes.raw1_shape, res.changed ? 1 : 0)},
-            });
-        })},
         {"optimize_proto", native_proto(rt, "capabilities.opt.optimize_proto", [](Runtime::RuntimeContext& r) {
             auto args = frame_view(r, "capabilities.opt.optimize_proto");
             const uint64_t desc_addr = args.u64("proto");
@@ -611,21 +596,7 @@ Runtime::Value build_opt_module(Runtime::RuntimeContext& rt) {
             if (args.try_field_ptr("with_parent") && args.flag("with_parent")) {
                 cp_opts.root_seeds.push_back(Opt::RootSeed{"__parent", std::nullopt, false});
             }
-            const size_t max_rounds = args.try_field_ptr("rounds") ? static_cast<size_t>(args.u64("rounds")) : 3;
-            Opt::InlineOptions inl_opts;
-            inl_opts.max_body_nodes = 128;
-            inl_opts.max_block_clone_nodes = 128;
-            inl_opts.max_inline_depth = 1;
-            inl_opts.max_added_nodes = 4096;
-
-            Ast::ExprPtr cur = ap->ast;
-            for (size_t i = 0; i < max_rounds; ++i) {
-                Opt::InlineResult ir = Opt::inline_small_protos(cur, inl_opts);
-                const bool inl_changed = (ir.stats.inlined_eval_sites > 0 || ir.stats.cloned_block_sites > 0);
-                Opt::ConstPropResult cr = Opt::const_propagation(ir.root, cp_opts);
-                cur = std::move(cr.root);
-                if (!inl_changed && !cr.changed) break;
-            }
+            Ast::ExprPtr cur = Opt::const_propagation(ap->ast, cp_opts).root;
             const uint64_t origin = ap->origin_id ? ap->origin_id : Ast::alloc_proto_origin_id();
             return r.make_proto_desc(r.proto_descs.intern_ast(std::move(cur), origin));
         })},

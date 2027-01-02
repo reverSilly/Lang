@@ -76,10 +76,16 @@ struct SymbolicSlot {
 };
 
 // Non-null compile-time address identity (shape = raw8_shape).
-// shape != nullptr: canonical ShapeLayout* identity; shape == nullptr: known non-null address.
-// Supports eq_bytes(8) folding without ever materializing process-local raw8 literals in AST.
+//   - shape != nullptr: canonical ShapeLayout* metadata address.
+//   - has_frame:        frame base (alloc_id == 0) or direct slot address (alloc_id != 0) plus offset.
+//   - otherwise:        unknown non-null address.
+// Supports eq_bytes(8) and bounded wrapping add/sub without materializing process-local addresses.
 struct SymbolicAddr {
     const Runtime::ShapeLayout* shape = nullptr;
+    uint32_t frame_id = 0;
+    uint32_t alloc_id = 0;
+    uint64_t offset = 0;
+    bool has_frame = false;
     bool operator==(const SymbolicAddr&) const noexcept = default;
 };
 
@@ -90,6 +96,16 @@ struct SymbolicProto {
     bool operator==(const SymbolicProto&) const noexcept = default;
 };
 
+// Result of evaluating a `#proto(FfiBindPtrDesc)` binder (RFC-014 Stage 4A).
+// Represents a Stage-2 bound callable (`ffi.bound_ptr`), preserving ABI and
+// return shape while decoupling binder evaluation from bound invocation.
+struct SymbolicBoundFfi {
+    uint64_t args_shape_addr = 0;
+    uint64_t ret_shape_addr = 0;
+    Runtime::SymbolId cc = 0;
+    bool operator==(const SymbolicBoundFfi&) const noexcept = default;
+};
+
 // Sparse field_idx-sorted known sub-fields; empty = all unknown (zero heap alloc).
 // Special members are defined inline after `ShapedField` is complete so neither
 // `std::vector<ShapedField>` nor `std::variant<..., ShapedValue, ...>` instantiates
@@ -97,9 +113,10 @@ struct SymbolicProto {
 struct ShapedValue {
     const Runtime::ShapeLayout* layout = nullptr;
     std::vector<ShapedField> known_fields;
+    std::vector<uint64_t> lost_origins;
 
     ShapedValue() noexcept;
-    ShapedValue(const Runtime::ShapeLayout* l, std::vector<ShapedField> f) noexcept;
+    ShapedValue(const Runtime::ShapeLayout* l, std::vector<ShapedField> f, std::vector<uint64_t> o = {}) noexcept;
     ShapedValue(const ShapedValue&);
     ShapedValue(ShapedValue&&) noexcept;
     ShapedValue& operator=(const ShapedValue&);
@@ -111,7 +128,7 @@ struct AbstractValue {
     struct Bottom {};
     struct Top {};
 
-    std::variant<Bottom, Runtime::Value, SymbolicFrame, SymbolicSlot, SymbolicAddr, SymbolicProto, ShapedValue, Top> data = Bottom{};
+    std::variant<Bottom, Runtime::Value, SymbolicFrame, SymbolicSlot, SymbolicAddr, SymbolicProto, SymbolicBoundFfi, ShapedValue, Top> data = Bottom{};
 
     static AbstractValue bottom() noexcept { return {Bottom{}}; }
     static AbstractValue top() noexcept { return {Top{}}; }
@@ -121,9 +138,15 @@ struct AbstractValue {
     }
     static AbstractValue sym_slot(SymbolicSlot s) { return {std::move(s)}; }
     static AbstractValue sym_addr(const Runtime::ShapeLayout* sl = nullptr) noexcept { return {SymbolicAddr{sl}}; }
+    static AbstractValue sym_frame_addr(uint32_t fid, uint64_t off = 0, uint32_t aid = 0) noexcept {
+        return {SymbolicAddr{nullptr, fid, aid, off, true}};
+    }
     static AbstractValue sym_proto(const Runtime::ProtoDescObject* d) noexcept { return {SymbolicProto{d}}; }
+    static AbstractValue sym_bound_ffi(uint64_t args_shape, uint64_t ret_shape, Runtime::SymbolId cc) noexcept {
+        return {SymbolicBoundFfi{args_shape, ret_shape, cc}};
+    }
     static AbstractValue shaped(const Runtime::ShapeLayout* sl);
-    static AbstractValue shaped(const Runtime::ShapeLayout* sl, std::vector<ShapedField> f);
+    static AbstractValue shaped(const Runtime::ShapeLayout* sl, std::vector<ShapedField> f, std::vector<uint64_t> o = {});
 
     bool is_bottom() const noexcept { return std::holds_alternative<Bottom>(data); }
     bool is_top() const noexcept { return std::holds_alternative<Top>(data); }
@@ -138,8 +161,8 @@ struct ShapedField {
 };
 
 inline ShapedValue::ShapedValue() noexcept = default;
-inline ShapedValue::ShapedValue(const Runtime::ShapeLayout* l, std::vector<ShapedField> f) noexcept
-    : layout(l), known_fields(std::move(f)) {}
+inline ShapedValue::ShapedValue(const Runtime::ShapeLayout* l, std::vector<ShapedField> f, std::vector<uint64_t> o) noexcept
+    : layout(l), known_fields(std::move(f)), lost_origins(std::move(o)) {}
 inline ShapedValue::ShapedValue(const ShapedValue&) = default;
 inline ShapedValue::ShapedValue(ShapedValue&&) noexcept = default;
 inline ShapedValue& ShapedValue::operator=(const ShapedValue&) = default;
@@ -149,8 +172,8 @@ inline ShapedValue::~ShapedValue() = default;
 inline AbstractValue AbstractValue::shaped(const Runtime::ShapeLayout* sl) {
     return {ShapedValue{sl, {}}};
 }
-inline AbstractValue AbstractValue::shaped(const Runtime::ShapeLayout* sl, std::vector<ShapedField> f) {
-    return {ShapedValue{sl, std::move(f)}};
+inline AbstractValue AbstractValue::shaped(const Runtime::ShapeLayout* sl, std::vector<ShapedField> f, std::vector<uint64_t> o) {
+    return {ShapedValue{sl, std::move(f), std::move(o)}};
 }
 
 struct FrameSummary {
@@ -192,7 +215,24 @@ struct Diagnostic {
     std::string message;
 };
 
+struct PeOptions {
+    size_t max_eval_steps = 10000000;
+    size_t max_residual_nodes = 262144;
+    size_t max_specializations_per_proto = 256;
+    size_t max_const_eval_steps = 1000000;
+    size_t max_recursive_unroll = 32;
+};
+
 struct ConstPropStats {
+    size_t recursive_versions = 0;
+    size_t specialized_blocks = 0;
+    size_t inlined_calls = 0;
+    size_t cloned_nodes = 0;
+    size_t budget_rejections = 0;
+    bool eval_budget_exhausted = false;
+    size_t visited_exprs = 0;
+    size_t fixpoint_iterations = 0;
+    size_t recursive_unrolls = 0;
     size_t folded_constants = 0;
     size_t folded_branches = 0;
     size_t folded_proto_targets = 0;
@@ -281,11 +321,11 @@ struct ConstPropResult {
     bool changed = false;
     ConstPropStats stats;
     std::vector<Diagnostic> diagnostics;
-    std::shared_ptr<Runtime::RuntimeContext> rt;
-    std::shared_ptr<Utility::VirtualStack> const_pool;
+    Ast::ExprPtr diagnostic_root;
 };
 
 ConstPropAnalysis analyze_ast(const Ast::ExprPtr& root, const ConstPropOptions& opts = {});
+RewriteResult partial_eval(const Ast::ExprPtr& root, const ConstPropOptions& opts = {}, const PeOptions& pe = {});
 RewriteResult rewrite_ast(const Ast::ExprPtr& root, const ConstPropAnalysis& analysis);
 ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptions& opts = {});
 

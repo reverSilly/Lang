@@ -26,20 +26,49 @@ p_lt8  := #block(^( signed := $#deref(#field(#this, __parent)).F ; width := $#de
 p_eq8  := #block(^( width := $#deref(#field(#this, __parent)).W8 ; lhs := a ; rhs := b ; #break(#evaluate($#deref(#field(#this, __parent)).c_int.eq_bytes)) ), $.F, __parent, #this, $.F) ;
 p_eq1  := #block(^( width := $#deref(#field(#this, __parent)).W1 ; lhs := a ; rhs := b ; #break(#evaluate($#deref(#field(#this, __parent)).c_int.eq_bytes)) ), $.F, __parent, #this, $.F) ;
 
+! Local constant-target breaking wrapper helper (eliminates shared __f trampoline) !
+c_ast := $.caps.ast ;
+mem_arena := #evaluate($.c_ast.new_arena) ;
+rt_call_m := #proto(`( #break(#evaluate($#this.__op)) )) ;
+wrap_brk_m := ^(
+    #move(#block(^(
+        n_p   := #move(#block($.rt_call_m, $.F, __op, $.c_ast.value,      $.F, arena, $.mem_arena, $.F, val, $.brk_p, $.F)) ;
+        pr_p  := #move(#block($.rt_call_m, $.F, __op, $.c_ast.builtin,    $.F, arena, $.mem_arena, $.F, kind, proto, $.F, \0, $.n_p, $.F)) ;
+        ev_p  := #move(#block($.rt_call_m, $.F, __op, $.c_ast.builtin,    $.F, arena, $.mem_arena, $.F, kind, evaluate, $.F, \0, $.pr_p, $.F)) ;
+        br_p  := #move(#block($.rt_call_m, $.F, __op, $.c_ast.builtin,    $.F, arena, $.mem_arena, $.F, kind, break, $.F, \0, $.ev_p, $.F)) ;
+        p_out := #move(#block($.rt_call_m, $.F, __op, $.c_ast.proto_desc, $.F, ast, $.br_p, $.F)) ;
+        #break($.p_out)
+    ), $.F,
+        rt_call_m, $.rt_call_m, $.F,
+        c_ast, $.c_ast, $.F,
+        mem_arena, $.mem_arena, $.F,
+        F, $.F, $.F,
+        brk_p, $.brk_p, $.F
+    ))
+) ;
+brk_p := $.c_fm.count ; fm_count_brk := #evaluate($.wrap_brk_m) ; #drop(.brk_p) ;
+brk_p := $.c_fm.at    ; fm_at_brk    := #evaluate($.wrap_brk_m) ; #drop(.brk_p) ;
+brk_p := $.p_add8     ; p_add8_brk   := #evaluate($.wrap_brk_m) ; #drop(.brk_p) ;
+brk_p := $.p_sub8     ; p_sub8_brk   := #evaluate($.wrap_brk_m) ; #drop(.brk_p) ;
+brk_p := $.p_lt8      ; p_lt8_brk    := #evaluate($.wrap_brk_m) ; #drop(.brk_p) ;
+brk_p := $.p_eq8      ; p_eq8_brk    := #evaluate($.wrap_brk_m) ; #drop(.brk_p) ;
+brk_p := $.p_eq1      ; p_eq1_brk    := #evaluate($.wrap_brk_m) ; #drop(.brk_p) ;
+#block($.rt_call_m, $.F, __op, $.c_ast.destroy_arena, $.F, arena, $.mem_arena, $.F) ;
+
 ! Shared pure stageable environment captured by exported mem closures !
 mem_ops := {
     F         := $#deref(#field(#this, __parent)).F ;
     T         := $#deref(#field(#this, __parent)).T ;
     Z         := $#deref(#field(#this, __parent)).Z ;
     ONE       := $#deref(#field(#this, __parent)).ONE ;
-    fm_count  := $#deref(#field(#this, __parent)).c_fm.count ;
-    fm_at     := $#deref(#field(#this, __parent)).c_fm.at ;
+    fm_count  := $#deref(#field(#this, __parent)).fm_count_brk ;
+    fm_at     := $#deref(#field(#this, __parent)).fm_at_brk ;
     shape_meta := $#deref(#field(#this, __parent)).c_con.shape_meta ;
-    add8      := $#deref(#field(#this, __parent)).p_add8 ;
-    sub8      := $#deref(#field(#this, __parent)).p_sub8 ;
-    lt8       := $#deref(#field(#this, __parent)).p_lt8 ;
-    eq8       := $#deref(#field(#this, __parent)).p_eq8 ;
-    eq1       := $#deref(#field(#this, __parent)).p_eq1
+    add8      := $#deref(#field(#this, __parent)).p_add8_brk ;
+    sub8      := $#deref(#field(#this, __parent)).p_sub8_brk ;
+    lt8       := $#deref(#field(#this, __parent)).p_lt8_brk ;
+    eq8       := $#deref(#field(#this, __parent)).p_eq8_brk ;
+    eq1       := $#deref(#field(#this, __parent)).p_eq1_brk
 } ;
 
 ! ---------------------------------------------------------------------------- !
@@ -77,26 +106,26 @@ fn_is_pod := {
             #bind(__ptr_tag, #allocate_val(#deref({}), $($#this.__parent).__F))
          ; #drop(#this.__parent)), $#this.__F, __parent, #this, $#this.__F)) ;
         #bind(dp, #allocate_val(($#this.z_ptr).__destroy, $#this.__F)) ;
-        #bind(no_d, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.dp.shape_ptr, $#this.__F, b, $#this.__Z, $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F)) ;
+        #bind(no_d, #block(#proto($#this.__fn_env.eq8), $#this.__F, a, $#this.dp.shape_ptr, $#this.__F, b, $#this.__Z, $#this.__F)) ;
         #branch($#this.no_d, ^(
             #bind(s_fields, #allocate_val($($#this.s_ptr).fields, $#this.__F)) ;
-            #bind(cnt, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, map, $#this.s_fields, $#this.__F, __f, $#this.__fn_env.fm_count, $#this.__F)) ;
+            #bind(cnt, #block(#proto($#this.__fn_env.fm_count), $#this.__F, map, $#this.s_fields, $#this.__F)) ;
             #bind(res_slot, #allocate_val($#this.__T, $#this.__T)) ;
             #bind(i_slot, #allocate_val($#this.__Z, $#this.__T)) ;
             #bind(loop_p, #allocate_val(^(
                 #bind(ok_res, #allocate_val($#this.res_slot, $#this.__F)) ;
-                #bind(in_rng, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.i_slot, $#this.__F, b, $#this.cnt, $#this.__F, __f, $#this.__fn_env.lt8, $#this.__F)) ;
+                #bind(in_rng, #block(#proto($#this.__fn_env.lt8), $#this.__F, a, $#this.i_slot, $#this.__F, b, $#this.cnt, $#this.__F)) ;
                 #branch($#this.ok_res, ^(
                     #branch($#this.in_rng, ^(
-                        #bind(fe, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, map, $#this.s_fields, $#this.__F, index, $#this.i_slot, $#this.__F, __f, $#this.__fn_env.fm_at, $#this.__F)) ;
-                        #bind(is_live, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.fe.state, $#this.__F, b, $#this.__T, $#this.__F, __f, $#this.__fn_env.eq1, $#this.__F)) ;
+                        #bind(fe, #block(#proto($#this.__fn_env.fm_at), $#this.__F, map, $#this.s_fields, $#this.__F, index, $#this.i_slot, $#this.__F)) ;
+                        #bind(is_live, #block(#proto($#this.__fn_env.eq1), $#this.__F, a, $#this.fe.state, $#this.__F, b, $#this.__T, $#this.__F)) ;
                         #branch($#this.is_live, ^(
                             #bind(sub_sh, #block(^( #bind(__ptr_tag, #allocate_val(#deref({}), $#this.mutability)) ), $#this.__F, addr, $#this.fe.ptr.shape_ptr, $#this.__F, shape_ptr, $#this.__fn_env.shape_meta.addr, $#this.__F, mutability, $#this.__F, $#this.__F)) ;
                             #bind(sub_ok, #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __fn_env, $#this.__fn_env, $#this.__F, __code, $#this.__code, $#this.__F, __arg, $#this.sub_sh, $#this.__F)) ;
                             #write(#this.res_slot, $#this.sub_ok.__raw) ;
                             #drop(#this.sub_ok) ; #drop(#this.sub_sh)
                         ), ^( {} )) ;
-                        #bind(next_i, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.i_slot, $#this.__F, b, $#this.__fn_env.ONE, $#this.__F, __f, $#this.__fn_env.add8, $#this.__F)) ;
+                        #bind(next_i, #block(#proto($#this.__fn_env.add8), $#this.__F, a, $#this.i_slot, $#this.__F, b, $#this.__fn_env.ONE, $#this.__F)) ;
                         #write(#this.i_slot, $#this.next_i) ;
                         #drop(#this.fe) ; #drop(#this.is_live) ; #drop(#this.next_i) ;
                         #drop(#this.ok_res) ; #drop(#this.in_rng) ;
@@ -134,14 +163,14 @@ fn_destroy := {
         #bind(ptr, #allocate_val($#this.__arg, $#this.__F)) ;
         #bind(s_ptr, #block(^( #bind(__ptr_tag, #allocate_val(#deref({}), $#this.mutability)) ), $#this.__F, addr, $#this.ptr.shape_ptr, $#this.__F, shape_ptr, $#this.__fn_env.shape_meta.addr, $#this.__F, mutability, $#this.__F, $#this.__F)) ;
         #bind(s_fields, #allocate_val($($#this.s_ptr).fields, $#this.__F)) ;
-        #bind(cnt, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, map, $#this.s_fields, $#this.__F, __f, $#this.__fn_env.fm_count, $#this.__F)) ;
-        #bind(is_leaf, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.cnt, $#this.__F, b, $#this.__Z, $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F)) ;
+        #bind(cnt, #block(#proto($#this.__fn_env.fm_count), $#this.__F, map, $#this.s_fields, $#this.__F)) ;
+        #bind(is_leaf, #block(#proto($#this.__fn_env.eq8), $#this.__F, a, $#this.cnt, $#this.__F, b, $#this.__Z, $#this.__F)) ;
         #branch($#this.is_leaf, ^(
             #deref({})
         ), ^(
             ! 1. If object defines __destroy, call it first (while __env is still live) !
             #bind(dp, #allocate_val(($#this.ptr).__destroy, $#this.__F)) ;
-            #bind(no_d, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.dp.shape_ptr, $#this.__F, b, $#this.__Z, $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F)) ;
+            #bind(no_d, #block(#proto($#this.__fn_env.eq8), $#this.__F, a, $#this.dp.shape_ptr, $#this.__F, b, $#this.__Z, $#this.__F)) ;
             #branch($#this.no_d, ^( {} ), ^(
                 #bind(d_fn, #allocate_val($$#this.dp, $#this.__F)) ;
                 #bind(_r, #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __fn_env, $#this.d_fn.__env, $#this.__F, __code, $#this.d_fn.__code, $#this.__F, __arg, $#this.ptr, $#this.__F)) ;
@@ -150,13 +179,13 @@ fn_destroy := {
             ! 2. Reverse-iterate entries[cnt-1 .. 0] and destroy all sym~=0 && Live fields !
             #bind(idx_slot, #allocate_val($#this.cnt, $#this.__T)) ;
             #bind(loop_p, #allocate_val(^(
-                #bind(has_more, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.__Z, $#this.__F, b, $#this.idx_slot, $#this.__F, __f, $#this.__fn_env.lt8, $#this.__F)) ;
+                #bind(has_more, #block(#proto($#this.__fn_env.lt8), $#this.__F, a, $#this.__Z, $#this.__F, b, $#this.idx_slot, $#this.__F)) ;
                 #branch($#this.has_more, ^(
-                    #bind(cur_i, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.idx_slot, $#this.__F, b, $#this.__fn_env.ONE, $#this.__F, __f, $#this.__fn_env.sub8, $#this.__F)) ;
+                    #bind(cur_i, #block(#proto($#this.__fn_env.sub8), $#this.__F, a, $#this.idx_slot, $#this.__F, b, $#this.__fn_env.ONE, $#this.__F)) ;
                     #write(#this.idx_slot, $#this.cur_i) ;
-                    #bind(fe, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, map, $#this.s_fields, $#this.__F, index, $#this.cur_i, $#this.__F, __f, $#this.__fn_env.fm_at, $#this.__F)) ;
-                    #bind(is_live, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.fe.state, $#this.__F, b, $#this.__T, $#this.__F, __f, $#this.__fn_env.eq1, $#this.__F)) ;
-                    #bind(is_anon, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.fe.sym.__raw, $#this.__F, b, $#this.__fn_env.Z, $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F)) ;
+                    #bind(fe, #block(#proto($#this.__fn_env.fm_at), $#this.__F, map, $#this.s_fields, $#this.__F, index, $#this.cur_i, $#this.__F)) ;
+                    #bind(is_live, #block(#proto($#this.__fn_env.eq1), $#this.__F, a, $#this.fe.state, $#this.__F, b, $#this.__T, $#this.__F)) ;
+                    #bind(is_anon, #block(#proto($#this.__fn_env.eq8), $#this.__F, a, $#this.fe.sym.__raw, $#this.__F, b, $#this.__fn_env.Z, $#this.__F)) ;
                     #branch($#this.is_live, ^(
                         #branch($#this.is_anon, ^( {} ), ^(
                             #bind(sub_ptr, #allocate_val(#field($#this.ptr, $#this.fe.sym), $#this.__F)) ;
@@ -216,13 +245,13 @@ move_into_env := {
     T         := $.T ;
     Z         := $.Z ;
     ONE       := $.ONE ;
-    fm_count  := $($#this.__parent).c_fm.count ;
-    fm_at     := $($#this.__parent).c_fm.at ;
+    fm_count  := $($#this.__parent).fm_count_brk ;
+    fm_at     := $($#this.__parent).fm_at_brk ;
     shape_meta := $($#this.__parent).c_con.shape_meta ;
-    add8      := $($#this.__parent).p_add8 ;
-    lt8       := $($#this.__parent).p_lt8 ;
-    eq8       := $($#this.__parent).p_eq8 ;
-    eq1       := $($#this.__parent).p_eq1 ;
+    add8      := $($#this.__parent).p_add8_brk ;
+    lt8       := $($#this.__parent).p_lt8_brk ;
+    eq8       := $($#this.__parent).p_eq8_brk ;
+    eq1       := $($#this.__parent).p_eq1_brk ;
     destroy   := $($#this.__parent).fn_destroy
 } ;
 fn_move_into := {
@@ -237,30 +266,30 @@ fn_move_into := {
         #bind(found_slot, #allocate_val($#this.__F, $#this.__T)) ;
         #bind(cur_frame, #allocate_val($#this.__parent, $#this.__T)) ;
         #bind(walk_p, #allocate_val(^(
-            #bind(not_found, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.found_slot, $#this.__F, b, $#this.__F, $#this.__F, __f, $#this.__fn_env.eq1, $#this.__F)) ;
+            #bind(not_found, #block(#proto($#this.__fn_env.eq1), $#this.__F, a, $#this.found_slot, $#this.__F, b, $#this.__F, $#this.__F)) ;
             #bind(cf, #allocate_val($#this.cur_frame, $#this.__F)) ;
-            #bind(cf_null, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.cf.addr, $#this.__F, b, $#this.__Z, $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F)) ;
+            #bind(cf_null, #block(#proto($#this.__fn_env.eq8), $#this.__F, a, $#this.cf.addr, $#this.__F, b, $#this.__Z, $#this.__F)) ;
             #branch($#this.not_found, ^(
                 #branch($#this.cf_null, ^(
                     #drop(#this.not_found) ; #drop(#this.cf) ; #drop(#this.cf_null) ; {}
                 ), ^(
                     #bind(cf_sh, #block(^( #bind(__ptr_tag, #allocate_val(#deref({}), $#this.mutability)) ), $#this.__F, addr, $#this.cf.shape_ptr, $#this.__F, shape_ptr, $#this.__fn_env.shape_meta.addr, $#this.__F, mutability, $#this.__F, $#this.__F)) ;
                     #bind(cf_fields, #allocate_val($($#this.cf_sh).fields, $#this.__F)) ;
-                    #bind(cnt, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, map, $#this.cf_fields, $#this.__F, __f, $#this.__fn_env.fm_count, $#this.__F)) ;
+                    #bind(cnt, #block(#proto($#this.__fn_env.fm_count), $#this.__F, map, $#this.cf_fields, $#this.__F)) ;
                     #bind(i_slot, #allocate_val($#this.__Z, $#this.__T)) ;
                     #bind(scan_p, #allocate_val(^(
-                        #bind(nf2, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.found_slot, $#this.__F, b, $#this.__F, $#this.__F, __f, $#this.__fn_env.eq1, $#this.__F)) ;
-                        #bind(in_r, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.i_slot, $#this.__F, b, $#this.cnt, $#this.__F, __f, $#this.__fn_env.lt8, $#this.__F)) ;
+                        #bind(nf2, #block(#proto($#this.__fn_env.eq1), $#this.__F, a, $#this.found_slot, $#this.__F, b, $#this.__F, $#this.__F)) ;
+                        #bind(in_r, #block(#proto($#this.__fn_env.lt8), $#this.__F, a, $#this.i_slot, $#this.__F, b, $#this.cnt, $#this.__F)) ;
                         #branch($#this.nf2, ^(
                             #branch($#this.in_r, ^(
-                                #bind(fe, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, map, $#this.cf_fields, $#this.__F, index, $#this.i_slot, $#this.__F, __f, $#this.__fn_env.fm_at, $#this.__F)) ;
-                                #bind(abs_a, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.cf.addr, $#this.__F, b, $#this.fe.ptr.addr, $#this.__F, __f, $#this.__fn_env.add8, $#this.__F)) ;
-                                #bind(hit, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.abs_a, $#this.__F, b, $#this.dst.addr, $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F)) ;
+                                #bind(fe, #block(#proto($#this.__fn_env.fm_at), $#this.__F, map, $#this.cf_fields, $#this.__F, index, $#this.i_slot, $#this.__F)) ;
+                                #bind(abs_a, #block(#proto($#this.__fn_env.add8), $#this.__F, a, $#this.cf.addr, $#this.__F, b, $#this.fe.ptr.addr, $#this.__F)) ;
+                                #bind(hit, #block(#proto($#this.__fn_env.eq8), $#this.__F, a, $#this.abs_a, $#this.__F, b, $#this.dst.addr, $#this.__F)) ;
                                 #branch($#this.hit, ^(
                                     #write(#this.found_slot, $#this.__T) ;
                                     #write(#this.live_slot, $#this.fe.state)
                                 ), ^( {} )) ;
-                                #bind(ni, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.i_slot, $#this.__F, b, $#this.__fn_env.ONE, $#this.__F, __f, $#this.__fn_env.add8, $#this.__F)) ;
+                                #bind(ni, #block(#proto($#this.__fn_env.add8), $#this.__F, a, $#this.i_slot, $#this.__F, b, $#this.__fn_env.ONE, $#this.__F)) ;
                                 #write(#this.i_slot, $#this.ni) ;
                                 #drop(#this.fe) ; #drop(#this.abs_a) ; #drop(#this.hit) ; #drop(#this.ni) ; #drop(#this.nf2) ; #drop(#this.in_r) ;
                                 #evaluate($#this.scan_p)
@@ -273,7 +302,7 @@ fn_move_into := {
                     ), $#this.__F)) ;
                     #evaluate($#this.scan_p) ;
                     #bind(par_f, #allocate_val(($#this.cf).__parent, $#this.__F)) ;
-                    #bind(par_null, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.par_f.addr, $#this.__F, b, $#this.__Z, $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F)) ;
+                    #bind(par_null, #block(#proto($#this.__fn_env.eq8), $#this.__F, a, $#this.par_f.addr, $#this.__F, b, $#this.__Z, $#this.__F)) ;
                     #branch($#this.par_null, ^(
                         #write(#this.cur_frame, $#this.par_f)
                     ), ^(
@@ -326,7 +355,7 @@ clone_env := {
     F         := $.F ;
     Z         := $.Z ;
     shape_meta := $($#this.__parent).c_con.shape_meta ;
-    eq8       := $($#this.__parent).p_eq8 ;
+    eq8       := $($#this.__parent).p_eq8_brk ;
     is_pod    := $($#this.__parent).fn_is_pod
 } ;
 fn_clone := {
@@ -336,7 +365,7 @@ fn_clone := {
         #bind(__Z, #allocate_val($#this.__fn_env.Z, $#this.__F)) ;
         #bind(ptr, #allocate_val($#this.__arg, $#this.__F)) ;
         #bind(cp, #allocate_val(($#this.ptr).__clone, $#this.__F)) ;
-        #bind(no_c, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F, a, $#this.cp.shape_ptr, $#this.__F, b, $#this.__Z, $#this.__F)) ;
+        #bind(no_c, #block(#proto($#this.__fn_env.eq8), $#this.__F, a, $#this.cp.shape_ptr, $#this.__F, b, $#this.__Z, $#this.__F)) ;
         #branch($#this.no_c, ^(
             #bind(s_ptr, #block(^(
                 #bind(addr, #allocate_val($($#this.__parent).ptr.shape_ptr, $($#this.__parent).__F)) ;
@@ -366,14 +395,14 @@ cleanup_env := {
     T         := $.T ;
     Z         := $.Z ;
     ONE       := $.ONE ;
-    fm_count  := $($#this.__parent).c_fm.count ;
-    fm_at     := $($#this.__parent).c_fm.at ;
+    fm_count  := $($#this.__parent).fm_count_brk ;
+    fm_at     := $($#this.__parent).fm_at_brk ;
     shape_meta := $($#this.__parent).c_con.shape_meta ;
-    add8      := $($#this.__parent).p_add8 ;
-    sub8      := $($#this.__parent).p_sub8 ;
-    lt8       := $($#this.__parent).p_lt8 ;
-    eq8       := $($#this.__parent).p_eq8 ;
-    eq1       := $($#this.__parent).p_eq1 ;
+    add8      := $($#this.__parent).p_add8_brk ;
+    sub8      := $($#this.__parent).p_sub8_brk ;
+    lt8       := $($#this.__parent).p_lt8_brk ;
+    eq8       := $($#this.__parent).p_eq8_brk ;
+    eq1       := $($#this.__parent).p_eq1_brk ;
     drop      := $($#this.__parent).fn_drop
 } ;
 
@@ -386,31 +415,31 @@ fn_cleanup_unbound := {
         #bind(fp, #allocate_val($#this.__arg, $#this.__F)) ;
         #bind(f_sh, #block(^( #bind(__ptr_tag, #allocate_val(#deref({}), $#this.mutability)) ), $#this.__F, addr, $#this.fp.shape_ptr, $#this.__F, shape_ptr, $#this.__fn_env.shape_meta.addr, $#this.__F, mutability, $#this.__F, $#this.__F)) ;
         #bind(f_fields, #allocate_val($($#this.f_sh).fields, $#this.__F)) ;
-        #bind(cnt, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, map, $#this.f_fields, $#this.__F, __f, $#this.__fn_env.fm_count, $#this.__F)) ;
+        #bind(cnt, #block(#proto($#this.__fn_env.fm_count), $#this.__F, map, $#this.f_fields, $#this.__F)) ;
         #bind(idx_slot, #allocate_val($#this.cnt, $#this.__T)) ;
         #bind(loop_p, #allocate_val(^(
-            #bind(has_more, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.__Z, $#this.__F, b, $#this.idx_slot, $#this.__F, __f, $#this.__fn_env.lt8, $#this.__F)) ;
+            #bind(has_more, #block(#proto($#this.__fn_env.lt8), $#this.__F, a, $#this.__Z, $#this.__F, b, $#this.idx_slot, $#this.__F)) ;
             #branch($#this.has_more, ^(
-                #bind(cur_i, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.idx_slot, $#this.__F, b, $#this.__fn_env.ONE, $#this.__F, __f, $#this.__fn_env.sub8, $#this.__F)) ;
+                #bind(cur_i, #block(#proto($#this.__fn_env.sub8), $#this.__F, a, $#this.idx_slot, $#this.__F, b, $#this.__fn_env.ONE, $#this.__F)) ;
                 #write(#this.idx_slot, $#this.cur_i) ;
                 #bind(f_sh2, #block(^( #bind(__ptr_tag, #allocate_val(#deref({}), $#this.mutability)) ), $#this.__F, addr, $#this.fp.shape_ptr, $#this.__F, shape_ptr, $#this.__fn_env.shape_meta.addr, $#this.__F, mutability, $#this.__F, $#this.__F)) ;
                 #bind(f_f2, #allocate_val($($#this.f_sh2).fields, $#this.__F)) ;
-                #bind(cnt2, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, map, $#this.f_f2, $#this.__F, __f, $#this.__fn_env.fm_count, $#this.__F)) ;
-                #bind(in_b, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.cur_i, $#this.__F, b, $#this.cnt2, $#this.__F, __f, $#this.__fn_env.lt8, $#this.__F)) ;
+                #bind(cnt2, #block(#proto($#this.__fn_env.fm_count), $#this.__F, map, $#this.f_f2, $#this.__F)) ;
+                #bind(in_b, #block(#proto($#this.__fn_env.lt8), $#this.__F, a, $#this.cur_i, $#this.__F, b, $#this.cnt2, $#this.__F)) ;
                 #branch($#this.in_b, ^(
-                    #bind(fe, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, map, $#this.f_f2, $#this.__F, index, $#this.cur_i, $#this.__F, __f, $#this.__fn_env.fm_at, $#this.__F)) ;
-                    #bind(is_live, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.fe.state, $#this.__F, b, $#this.__T, $#this.__F, __f, $#this.__fn_env.eq1, $#this.__F)) ;
-                    #bind(is_anon, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.fe.sym.__raw, $#this.__F, b, $#this.__fn_env.Z, $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F)) ;
+                    #bind(fe, #block(#proto($#this.__fn_env.fm_at), $#this.__F, map, $#this.f_f2, $#this.__F, index, $#this.cur_i, $#this.__F)) ;
+                    #bind(is_live, #block(#proto($#this.__fn_env.eq1), $#this.__F, a, $#this.fe.state, $#this.__F, b, $#this.__T, $#this.__F)) ;
+                    #bind(is_anon, #block(#proto($#this.__fn_env.eq8), $#this.__F, a, $#this.fe.sym.__raw, $#this.__F, b, $#this.__fn_env.Z, $#this.__F)) ;
                     #branch($#this.is_live, ^(
                         #branch($#this.is_anon, ^(
                             #bind(entry_ptr, #block(^(
-                                #bind(addr, #block(^( #break(#evaluate(#proto($#this.__f))) ), $($#this.__parent).__F, a, $($#this.__parent).fp.addr, $($#this.__parent).__F, b, $($#this.__parent).fe.ptr.addr, $($#this.__parent).__F, __f, $($#this.__parent).__fn_env.add8, $($#this.__parent).__F)) ;
+                                #bind(addr, #block(#proto($($#this.__parent).__fn_env.add8), $($#this.__parent).__F, a, $($#this.__parent).fp.addr, $($#this.__parent).__F, b, $($#this.__parent).fe.ptr.addr, $($#this.__parent).__F)) ;
                                 #bind(shape_ptr, #allocate_val($($#this.__parent).fe.ptr.shape_ptr, $($#this.__parent).__F)) ;
                                 #bind(mutability, #allocate_val($($#this.__parent).fe.ptr.mutability, $($#this.__parent).__F)) ;
                                 #bind(__ptr_tag, #allocate_val(#deref({}), $($#this.__parent).__F))
                              ; #drop(#this.__parent)), $#this.__F, __parent, #this, $#this.__F)) ;
                             #bind(par, #allocate_val(($#this.entry_ptr).__parent, $#this.__F)) ;
-                            #bind(not_child, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.par.shape_ptr, $#this.__F, b, $#this.__Z, $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F)) ;
+                            #bind(not_child, #block(#proto($#this.__fn_env.eq8), $#this.__F, a, $#this.par.shape_ptr, $#this.__F, b, $#this.__Z, $#this.__F)) ;
                             #branch($#this.not_child, ^(
                                 #bind(_dr, #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __fn_env, $#this.__fn_env.drop.__env, $#this.__F, __code, $#this.__fn_env.drop.__code, $#this.__F, __arg, $#this.entry_ptr, $#this.__F)) ;
                                 #drop(#this._dr)
@@ -434,31 +463,31 @@ fn_cleanup_unbound := {
 p_cleanup_all_body := `(
     #bind(f_sh, #block(^( #bind(__ptr_tag, #allocate_val(#deref({}), $#this.mutability)) ), $#this.__F, addr, $#this.fp.shape_ptr, $#this.__F, shape_ptr, $#this.__fn_env.shape_meta.addr, $#this.__F, mutability, $#this.__F, $#this.__F)) ;
     #bind(f_fields, #allocate_val($($#this.f_sh).fields, $#this.__F)) ;
-    #bind(cnt, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, map, $#this.f_fields, $#this.__F, __f, $#this.__fn_env.fm_count, $#this.__F)) ;
+    #bind(cnt, #block(#proto($#this.__fn_env.fm_count), $#this.__F, map, $#this.f_fields, $#this.__F)) ;
     #bind(idx_slot, #allocate_val($#this.cnt, $#this.__T)) ;
     #bind(loop_p, #allocate_val(^(
-        #bind(has_more, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.__Z, $#this.__F, b, $#this.idx_slot, $#this.__F, __f, $#this.__fn_env.lt8, $#this.__F)) ;
+        #bind(has_more, #block(#proto($#this.__fn_env.lt8), $#this.__F, a, $#this.__Z, $#this.__F, b, $#this.idx_slot, $#this.__F)) ;
         #branch($#this.has_more, ^(
-            #bind(cur_i, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.idx_slot, $#this.__F, b, $#this.__fn_env.ONE, $#this.__F, __f, $#this.__fn_env.sub8, $#this.__F)) ;
+            #bind(cur_i, #block(#proto($#this.__fn_env.sub8), $#this.__F, a, $#this.idx_slot, $#this.__F, b, $#this.__fn_env.ONE, $#this.__F)) ;
             #write(#this.idx_slot, $#this.cur_i) ;
             #bind(f_sh2, #block(^( #bind(__ptr_tag, #allocate_val(#deref({}), $#this.mutability)) ), $#this.__F, addr, $#this.fp.shape_ptr, $#this.__F, shape_ptr, $#this.__fn_env.shape_meta.addr, $#this.__F, mutability, $#this.__F, $#this.__F)) ;
             #bind(f_f2, #allocate_val($($#this.f_sh2).fields, $#this.__F)) ;
-            #bind(cnt2, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, map, $#this.f_f2, $#this.__F, __f, $#this.__fn_env.fm_count, $#this.__F)) ;
-            #bind(in_b, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.cur_i, $#this.__F, b, $#this.cnt2, $#this.__F, __f, $#this.__fn_env.lt8, $#this.__F)) ;
+            #bind(cnt2, #block(#proto($#this.__fn_env.fm_count), $#this.__F, map, $#this.f_f2, $#this.__F)) ;
+            #bind(in_b, #block(#proto($#this.__fn_env.lt8), $#this.__F, a, $#this.cur_i, $#this.__F, b, $#this.cnt2, $#this.__F)) ;
             #branch($#this.in_b, ^(
-                #bind(fe, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, map, $#this.f_f2, $#this.__F, index, $#this.cur_i, $#this.__F, __f, $#this.__fn_env.fm_at, $#this.__F)) ;
-                #bind(is_live, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.fe.state, $#this.__F, b, $#this.__T, $#this.__F, __f, $#this.__fn_env.eq1, $#this.__F)) ;
+                #bind(fe, #block(#proto($#this.__fn_env.fm_at), $#this.__F, map, $#this.f_f2, $#this.__F, index, $#this.cur_i, $#this.__F)) ;
+                #bind(is_live, #block(#proto($#this.__fn_env.eq1), $#this.__F, a, $#this.fe.state, $#this.__F, b, $#this.__T, $#this.__F)) ;
                 #branch($#this.is_live, ^(
                     #bind(entry_ptr, #block(^(
-                        #bind(addr, #block(^( #break(#evaluate(#proto($#this.__f))) ), $($#this.__parent).__F, a, $($#this.__parent).fp.addr, $($#this.__parent).__F, b, $($#this.__parent).fe.ptr.addr, $($#this.__parent).__F, __f, $($#this.__parent).__fn_env.add8, $($#this.__parent).__F)) ;
+                        #bind(addr, #block(#proto($($#this.__parent).__fn_env.add8), $($#this.__parent).__F, a, $($#this.__parent).fp.addr, $($#this.__parent).__F, b, $($#this.__parent).fe.ptr.addr, $($#this.__parent).__F)) ;
                         #bind(shape_ptr, #allocate_val($($#this.__parent).fe.ptr.shape_ptr, $($#this.__parent).__F)) ;
                         #bind(mutability, #allocate_val($($#this.__parent).fe.ptr.mutability, $($#this.__parent).__F)) ;
                         #bind(__ptr_tag, #allocate_val(#deref({}), $($#this.__parent).__F))
                      ; #drop(#this.__parent)), $#this.__F, __parent, #this, $#this.__F)) ;
                     #bind(par, #allocate_val(($#this.entry_ptr).__parent, $#this.__F)) ;
-                    #bind(not_child, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.par.shape_ptr, $#this.__F, b, $#this.__Z, $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F)) ;
+                    #bind(not_child, #block(#proto($#this.__fn_env.eq8), $#this.__F, a, $#this.par.shape_ptr, $#this.__F, b, $#this.__Z, $#this.__F)) ;
                     #branch($#this.not_child, ^(
-                        #bind(is_skip, #block(^( #break(#evaluate(#proto($#this.__f))) ), $#this.__F, a, $#this.entry_ptr.addr, $#this.__F, b, $#this.skip_addr, $#this.__F, __f, $#this.__fn_env.eq8, $#this.__F)) ;
+                        #bind(is_skip, #block(#proto($#this.__fn_env.eq8), $#this.__F, a, $#this.entry_ptr.addr, $#this.__F, b, $#this.skip_addr, $#this.__F)) ;
                         #branch($#this.is_skip, ^( {} ), ^(
                             #bind(_dr, #block(^( #break(#evaluate(#proto($#this.__code))) ), $#this.__F, __fn_env, $#this.__fn_env.drop.__env, $#this.__F, __code, $#this.__fn_env.drop.__code, $#this.__F, __arg, $#this.entry_ptr, $#this.__F)) ;
                             #drop(#this._dr)
@@ -484,14 +513,14 @@ cleanup_all_env := {
     T         := $.T ;
     Z         := $.Z ;
     ONE       := $.ONE ;
-    fm_count  := $($#this.__parent).c_fm.count ;
-    fm_at     := $($#this.__parent).c_fm.at ;
+    fm_count  := $($#this.__parent).fm_count_brk ;
+    fm_at     := $($#this.__parent).fm_at_brk ;
     shape_meta := $($#this.__parent).c_con.shape_meta ;
-    add8      := $($#this.__parent).p_add8 ;
-    sub8      := $($#this.__parent).p_sub8 ;
-    lt8       := $($#this.__parent).p_lt8 ;
-    eq8       := $($#this.__parent).p_eq8 ;
-    eq1       := $($#this.__parent).p_eq1 ;
+    add8      := $($#this.__parent).p_add8_brk ;
+    sub8      := $($#this.__parent).p_sub8_brk ;
+    lt8       := $($#this.__parent).p_lt8_brk ;
+    eq8       := $($#this.__parent).p_eq8_brk ;
+    eq1       := $($#this.__parent).p_eq1_brk ;
     drop      := $($#this.__parent).fn_drop ;
     p_body    := $($#this.__parent).p_cleanup_all_body
 } ;

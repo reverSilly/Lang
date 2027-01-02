@@ -81,6 +81,8 @@
 .input cp_frame_has_closed_shape
 .decl cp_frame_ptr_frame(f: number, e: number, target_f: number)
 .input cp_frame_ptr_frame
+.decl cp_complete_this(f: number, e: number)
+.input cp_complete_this
 .decl cp_frame_ptr_slot(f: number, e: number, target_f: number)
 .input cp_frame_ptr_slot
 .decl cp_frame_ptr_unknown(f: number, e: number)
@@ -209,8 +211,7 @@ frame_has_non_mono_call(f) :-
 .decl frame_disqualified(f: number)
 frame_disqualified(f) :- is_block_frame(f), !cp_frame_layout_ok(f).
 frame_disqualified(f) :- is_block_frame(f), !frame_always_breaks(f), !cp_frame_has_closed_shape(f).
-frame_disqualified(f) :- active_builtin(f, t, K_THIS), cp_frame_ptr_unknown(f, t).
-frame_disqualified(f) :- active_builtin(f, t, K_THIS), cp_frame_ptr_frame(f, t, tf), tf != f.
+frame_disqualified(f) :- active_builtin(f, t, K_THIS), !cp_complete_this(f, t).
 frame_disqualified(f) :- (active_builtin(f, a, K_BLOCK) ; active_builtin(f, a, K_ALLOCATE) ; active_builtin(f, a, K_ALLOCATE_VAL)), !cp_frame_ptr_slot(f, a, f).
 frame_disqualified(f) :- frame_escapes(f).
 frame_disqualified(f) :- frame_may_suspend(f).

@@ -80,6 +80,28 @@ void test_fact_extractor_and_static_frame() {
     assert(annotated.find("MonoEval(") != std::string::npos);
 }
 
+void test_static_frame_requires_complete_this() {
+    auto field = make_this_field("x");
+    const auto* self = std::get<Ast::BuiltinExpr>(field->node).args[0].get();
+    auto blk = make_block(Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind("x", make_raw8(42)), make_break(make_deref(field)),
+    }));
+    auto cp = run_cp(blk);
+    const auto fid = cp.frame(blk.get())->frame_id;
+    const Opt::FrameExprKey key{fid, self};
+    assert(Analysis::extract_facts(blk, cp).cp_complete_this.size() == 1);
+    if (Analysis::static_analysis_available()) assert(Analysis::analyze_ast(blk, cp).is_static_frame(blk.get()));
+
+    auto partial = std::make_shared<Opt::AbstractFrameShape>();
+    partial->has_untracked_binds = true;
+    cp.frame_exprs.at(key) = Opt::AbstractValue::sym_frame(fid, partial);
+    auto facts = Analysis::extract_facts(blk, cp);
+    assert(facts.cp_complete_this.empty() && !facts.cp_frame_ptr_frame.empty());
+    assert(!Analysis::analyze_ast(blk, cp).is_static_frame(blk.get()));
+    cp.frame_exprs.erase(key);
+    assert(!Analysis::analyze_ast(blk, cp).is_static_frame(blk.get()));
+}
+
 void test_coro_suspend_propagation_and_cross_frame_drop_guard() {
     using K = Ast::BuiltinKind;
 
@@ -189,6 +211,7 @@ void test_shape_interner_unification_and_indirect_branch() {
 
 int main() {
     test_fact_extractor_and_static_frame();
+    test_static_frame_requires_complete_this();
     test_coro_suspend_propagation_and_cross_frame_drop_guard();
     test_shape_interner_unification_and_indirect_branch();
     std::cout << "All StaticAnalysis tests passed ("

@@ -483,6 +483,10 @@ void HybridLowerer::emit_copy_typed_value(
 }
 
 void HybridLowerer::emit_store_static_place_as_ptr(llvm::Value* dst_ptr, const StaticPlace& p) {
+    if (p.is_frame && (!p.frame_shape || !p.frame_shape->is_complete())) {
+        throw std::runtime_error(
+            "LlvmBackend: cannot materialize incomplete static frame shape as PointerLayout");
+    }
     llvm::Value* addr_i64 = builder_.CreatePtrToInt(emit_static_place_ptr(p), i64_ty_);
     const Runtime::ShapeLayout* frame_sl = (p.is_frame && p.frame_shape && cp_ && cp_->rt)
         ? reinterpret_cast<const Runtime::ShapeLayout*>(p.frame_shape->dyn.intern_open_shape(cp_->rt->shapes))
@@ -885,7 +889,8 @@ std::optional<LoweredVal> HybridLowerer::lower_memory_builtin(const Ast::Builtin
         if (!ptr_val) return std::nullopt;
         if (const auto* sp = std::get_if<StaticPlace>(&*ptr_val); sp && !sp->is_frame) {
             if (const Opt::AbstractValue* av = cp_expr_summary(expr); av && cp_ && cp_->rt) {
-                if (const auto* sf = std::get_if<Opt::SymbolicFrame>(&av->data)) {
+                if (const auto* sf = std::get_if<Opt::SymbolicFrame>(&av->data);
+                    sf && sf->shape && sf->shape->is_complete()) {
                     if (auto fit = cp_fid_to_eid_.find(sf->frame_id);
                         fit != cp_fid_to_eid_.end() && fit->second > 0 && analysis_.static_frames.contains(fit->second)) {
                         llvm::Value* slot_ptr = emit_static_place_ptr(*sp);

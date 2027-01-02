@@ -6,6 +6,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstring>
+#include <deque>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -17,6 +18,7 @@ namespace reverSilly::Lang::Opt::Detail {
 struct EvalRes {
     AbstractValue val = AbstractValue::bottom();
     bool pure = false;
+    Ast::ExprPtr residual{};
 };
 
 inline uint64_t subfield_byte_offset(const Runtime::ShapeLayout* root, const std::vector<uint32_t>& path) noexcept {
@@ -73,17 +75,78 @@ public:
 
     Analyzer(Runtime::RuntimeContext& r, Utility::VirtualStack& p, const ConstPropOptions& o,
              ConstPropStats& st, std::vector<Diagnostic>& diags)
-        : rt(r), pool(p), opts(o), stats(st), diagnostics(diags) {}
+        : rt(r), pool(p), opts(o), stats(st), diagnostics(diags) {
+        escape.shapes = &rt.shapes;
+        escape.proto_descs = &rt.proto_descs;
+    }
 
-    void run(const Ast::ExprPtr& root);
+    struct EvalBudgetExhausted {};
+    const PeOptions* pe = nullptr;
+    std::unordered_map<const Ast::Expr*, size_t> copies;
+    struct SccMember {
+        Runtime::SymbolId sym = 0;
+        uint32_t alloc_id = 0;
+        uint64_t desc = 0;
+        const Ast::AstProtoVal* target = nullptr;
+        size_t bind_idx = 0;
+    };
+    struct SccState {
+        std::vector<SccMember> members;
+        std::vector<std::optional<FrameStack>> entries;
+        std::vector<AbstractValue> ret_in;
+        std::vector<std::optional<FrameStack>> back_entries;
+    };
+    struct LoopBinding {
+        Runtime::SymbolId sym = 0;
+        uint32_t frame_id = 0;
+        uint32_t alloc_id = 0;
+        uint64_t desc = 0;
+        const Ast::AstProtoVal* target = nullptr;
+        LoopBinding* parent = nullptr;
+        bool safe = true;
+        bool emitting = false;
+        size_t non_tail_depth = 0;
+        SccState* scc = nullptr;
+    };
+    struct LoopVersion {
+        Runtime::SymbolId sym;
+        FrameStack entry;
+        AbstractValue result;
+        Ast::ExprPtr body;
+    };
+    std::unordered_map<const Ast::Expr*, std::vector<LoopVersion>> loop_versions;
+    LoopBinding* loop = nullptr;
+    void invalidate_loops() {
+        for (auto* scope = loop; scope; scope = scope->parent) scope->safe = false;
+    }
+    bool eval_bound_loop(const Ast::ExprPtr& bind, const Ast::ExprPtr& call, const Ast::ExprPtr& drop,
+                         FrameStack& fs, size_t depth, Ast::ExprPtr& residual_bind);
+    bool eval_mutual_scc(const Ast::SequenceExpr& seq, size_t eval_idx, FrameStack& fs, size_t depth,
+                         std::optional<std::vector<Ast::ExprPtr>>& items,
+                         std::vector<std::optional<size_t>>& orig_to_res, EvalRes& out_res);
+    bool eval_seed_loop(const Ast::ExprPtr& body, std::span<EvalRes> args, FrameStack& fs, size_t depth);
+    std::optional<EvalRes> eval_local_call(Runtime::SymbolId sym, const Ast::ExprPtr& code, FrameStack& fs, size_t depth);
+    bool is_backedge(const Ast::BuiltinExpr& call, const FrameEnv& frame) const;
+    std::optional<size_t> match_scc_backedge(const Ast::BuiltinExpr& call, const FrameEnv& frame) const;
+    bool scope_mentions_sym(const LoopBinding& scope, Runtime::SymbolId sym) const noexcept;
+    Ast::ExprPtr recursive_version(LoopBinding& binding, const FrameStack& entry, const AbstractValue& ret, size_t depth);
+    Ast::ExprPtr clone_version(const Ast::AstProtoVal& target, const Ast::ExprPtr& candidate, size_t overhead);
+    EvalRes eval_arm(const Ast::Expr* site, EvalRes& arg, FrameStack& fs, size_t depth);
+    Ast::ExprPtr run(const Ast::ExprPtr& root);
+    Ast::ExprPtr reify_constant(const AbstractValue& value) const;
+    void normalize_target(EvalRes& target);
+    Ast::ExprPtr fold_block(std::span<const EvalRes> args, const AbstractValue& value, const FrameEnv& parent);
+    const Ast::AstProtoVal* direct_target(const EvalRes& target) const;
+    Ast::ExprPtr specialize(const Ast::AstProtoVal& target, const Ast::ExprPtr& candidate,
+                            std::span<const EvalRes> block_args, bool contains_loop);
 
     struct ResolvedSlot { FrameEnv* frame = nullptr; Runtime::FieldEntry* fe = nullptr; AbstractSlot* slot = nullptr; bool trapped = false; };
     struct ConstResolvedSlot { const FrameEnv* frame = nullptr; const Runtime::FieldEntry* fe = nullptr; const AbstractSlot* slot = nullptr; bool trapped = false; };
 
 private:
-    static constexpr size_t kMaxConstUnroll = 8;
-    static constexpr size_t kMaxUnrollDepth = 64;
-    static constexpr size_t kMaxUnrollSteps = 16;
+    static constexpr size_t kMaxConstUnroll = 32;
+    static constexpr size_t kMaxUnrollDepth = 192;
+    static constexpr size_t kMaxUnrollSteps = 1024;
 
     struct ActiveProto {
         const Ast::Expr* body = nullptr;
@@ -98,7 +161,62 @@ private:
         std::optional<FrameStack> back_acc;
         std::optional<FrameEnv> rec_call_frame;
         AbstractValue ret_val = AbstractValue::bottom();
+        bool is_branch_arm = false;
+        bool is_unroll = false;
     };
+
+    bool can_bypass_branch_arm(const Ast::Expr* body, const FrameStack& fs) const noexcept {
+        size_t outer_idx = active_protos_.size();
+        for (size_t i = 0; i < active_protos_.size(); ++i) {
+            if (active_protos_[i].body == body) { outer_idx = i; break; }
+        }
+        if (outer_idx == active_protos_.size()) return false;
+        const ActiveProto& outer = active_protos_[outer_idx];
+        if (!outer.is_branch_arm || outer.in_fixpoint || dynamic_branch_depth_ <= outer.entry_dyn_depth) {
+            return false;
+        }
+        for (size_t u = active_protos_.size(); u-- > outer_idx + 1;) {
+            const ActiveProto& unroll = active_protos_[u];
+            if (!unroll.is_unroll || unroll.is_branch_arm ||
+                unroll.entry_frame_id != fs.cur().frame_id ||
+                unroll.entry_stack_depth != fs.frames.size()) {
+                continue;
+            }
+            bool has_outer_header = false;
+            for (size_t h = 0; h < outer_idx; ++h) {
+                const ActiveProto& hdr = active_protos_[h];
+                if (hdr.body == unroll.body &&
+                    hdr.entry_frame_id == unroll.entry_frame_id &&
+                    hdr.entry_stack_depth == unroll.entry_stack_depth) {
+                    has_outer_header = true;
+                    break;
+                }
+            }
+            if (!has_outer_header) continue;
+            for (size_t k = u + 1; k < active_protos_.size(); ++k) {
+                if (active_protos_[k].body == body) return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    bool can_unroll_rec(const ActiveProto& outer_act, size_t rec_count, size_t depth) {
+        if (outer_act.in_fixpoint || dynamic_branch_depth_ != outer_act.entry_dyn_depth || depth >= kMaxUnrollDepth) {
+            return false;
+        }
+        const size_t max_unroll = pe ? pe->max_recursive_unroll : kMaxConstUnroll;
+        const bool within_steps = pe ? (const_eval_steps_ < pe->max_const_eval_steps)
+                                     : (outer_act.unroll_steps < kMaxUnrollSteps);
+        if (rec_count >= max_unroll || !within_steps) {
+            if (pe) ++stats.budget_rejections;
+            return false;
+        }
+        ++stats.recursive_unrolls;
+        if (pe) ++const_eval_steps_;
+        for (auto& ap_e : active_protos_) ++ap_e.unroll_steps;
+        return true;
+    }
 
     std::pair<ActiveProto*, size_t> find_outermost_active(const Ast::Expr* body) noexcept {
         ActiveProto* first = nullptr;
@@ -112,11 +230,11 @@ private:
         return {first, count};
     }
 
-    std::vector<ActiveProto> active_protos_;
-    std::unordered_set<const Ast::Expr*> escaped_protos_;
+    std::deque<ActiveProto> active_protos_;
     std::unordered_map<const Ast::Expr*, AbstractValue> value_expr_cache_;
     uint32_t next_block_frame_id_ = 1;
     uint32_t dynamic_branch_depth_ = 0;
+    size_t const_eval_steps_ = 0;
     bool has_unknown_call_ = false;
     bool in_escaped_pass_ = false;
 
@@ -127,6 +245,7 @@ private:
     }
 
     void record_frame_summary(const Ast::Expr* block_expr, FrameSummary s) {
+        if (pe) return;
         auto [it, ins] = frame_summaries.try_emplace(block_expr, std::move(s));
         if (ins) return;
         FrameSummary& c = it->second;
@@ -145,37 +264,6 @@ private:
         c.seed_offsets.clear();
         c.seed_shapes.clear();
         if (c.break_shape != s.break_shape) c.break_shape = nullptr;
-    }
-
-    void collect_escaped_val(const Ast::AstValue& av) {
-        if (const auto* ap = std::get_if<Ast::AstProtoVal>(&av.data)) {
-            if (ap->ast) escaped_protos_.insert(ap->ast.get());
-        } else if (const auto* sv = std::get_if<Ast::StructVal>(&av.data)) {
-            for (const auto& f : sv->fields) collect_escaped_val(f.value);
-        }
-    }
-
-    void collect_escaped_protos(const Ast::Expr* e, bool is_direct_callee, std::unordered_set<const Ast::Expr*>& seen) {
-        if (!e) return;
-        if (const auto* ve = std::get_if<Ast::ValueExpr>(&e->node)) {
-            if (!is_direct_callee) collect_escaped_val(ve->value);
-            return;
-        }
-        if (!seen.insert(e).second) return;
-        if (const auto* seq = std::get_if<Ast::SequenceExpr>(&e->node)) {
-            for (const auto& i : seq->items) collect_escaped_protos(i.get(), false, seen);
-        } else if (const auto* b = std::get_if<Ast::BuiltinExpr>(&e->node)) {
-            if (b->kind == Ast::BuiltinKind::Proto && b->args.size() == 1) {
-                collect_escaped_protos(b->args[0].get(), is_direct_callee, seen);
-                return;
-            }
-            for (size_t i = 0; i < b->args.size(); ++i) {
-                const bool callee =
-                    (i == 0 && (b->kind == Ast::BuiltinKind::Evaluate || b->kind == Ast::BuiltinKind::Block || b->kind == Ast::BuiltinKind::New)) ||
-                    ((i == 1 || i == 2) && b->kind == Ast::BuiltinKind::Branch);
-                collect_escaped_protos(b->args[i].get(), callee, seen);
-            }
-        }
     }
 
     AbstractValue unit_val() const noexcept { return AbstractValue::constant(Runtime::Value{rt.shapes.unit_shape, nullptr}); }
@@ -223,16 +311,24 @@ private:
                                         size_t depth, bool require_cur_frame, bool require_direct);
     ResolvedSlot resolve_slot_mut(const Ast::Expr* e, const SymbolicSlot& ss, FrameStack& fs,
                                   size_t depth, bool require_cur_frame, bool require_direct);
-    EvalRes eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth);
-    EvalRes eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, FrameStack& fs, size_t depth);
-    EvalRes eval_branch(const Ast::Expr* expr, std::span<const EvalRes> args,
+    EvalRes eval_expr(const Ast::Expr* expr, FrameStack& fs, size_t depth, const Ast::ExprPtr* source = nullptr);
+    EvalRes eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, FrameStack& fs, size_t depth,
+                         const Ast::ExprPtr* source);
+    EvalRes apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, std::span<EvalRes> args,
+                          bool args_pure, FrameStack& fs, size_t depth, bool emit_residual = false);
+    EvalRes eval_branch(const Ast::Expr* expr, std::span<EvalRes> args,
                         bool args_pure, FrameStack& fs, size_t depth);
-    EvalRes eval_block(const Ast::Expr* block_expr, std::span<const EvalRes> args, FrameStack& fs, size_t depth);
+    EvalRes eval_block(const Ast::Expr* block_expr, std::span<EvalRes> args, FrameStack& fs, size_t depth,
+                       bool emit_residual = false);
     const Ast::Expr* resolve_ast_proto_expr(const AbstractValue& pval) const noexcept;
     void widen_frame_slots_for_recursion(FrameEnv& dst, const FrameEnv* rec_frame);
     void clobber_current_frame(FrameEnv& f);
-    EvalRes eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, size_t depth);
-    EvalRes eval_proto(const Ast::Expr* site, const AbstractValue& pval, FrameStack& fs, size_t depth);
+    EvalRes eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, size_t depth,
+                                const Ast::AstProtoVal* target = nullptr, LoopBinding* binding = nullptr,
+                                bool branch_arm = false);
+    EvalRes apply_ffi_call_effects(uint64_t args_shape_addr, uint64_t ret_shape_addr, FrameStack& fs);
+    EvalRes eval_proto(const Ast::Expr* site, const AbstractValue& pval, FrameStack& fs, size_t depth,
+                       bool branch_arm = false);
     std::optional<Diagnostic::Kind> check_int_ub(const Runtime::IntBinOp& op, Runtime::Value av, Runtime::Value bv) const noexcept;
     EvalRes eval_intrinsic_abs(const Ast::Expr* site, const Runtime::IntrinsicSpec& spec, FrameStack& fs, size_t depth);
 };

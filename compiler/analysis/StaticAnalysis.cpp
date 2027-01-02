@@ -100,8 +100,13 @@ private:
             const int32_t eid = *eid_opt;
 
             if (const auto* sf = std::get_if<Opt::SymbolicFrame>(&val.data)) {
-                if (auto fit = cp_fid_to_eid.find(sf->frame_id); sf->shape && sf->shape->is_complete() && fit != cp_fid_to_eid.end()) {
+                if (auto fit = cp_fid_to_eid.find(sf->frame_id); fit != cp_fid_to_eid.end()) {
                     out_.cp_frame_ptr_frame.emplace_back(owner_eid, eid, fit->second);
+                    const auto* b = std::get_if<Ast::BuiltinExpr>(&key.expr->node);
+                    if (b && b->kind == Ast::BuiltinKind::This && sf->frame_id == key.frame_id &&
+                        sf->shape && sf->shape->is_complete()) {
+                        out_.cp_complete_this.emplace_back(owner_eid, eid);
+                    }
                 } else {
                     out_.cp_frame_ptr_unknown.emplace_back(owner_eid, eid);
                 }
@@ -397,6 +402,7 @@ AnalysisResult analyze_ast(const Ast::ExprPtr& root, const Opt::ConstPropAnalysi
     insert_rel("cp_frame_layout_ok", facts.cp_frame_layout_ok);
     insert_rel("cp_frame_has_closed_shape", facts.cp_frame_has_closed_shape);
     insert_rel("cp_frame_ptr_frame", facts.cp_frame_ptr_frame);
+    insert_rel("cp_complete_this", facts.cp_complete_this);
     insert_rel("cp_frame_ptr_slot", facts.cp_frame_ptr_slot);
     insert_rel("cp_frame_ptr_unknown", facts.cp_frame_ptr_unknown);
 

@@ -41,6 +41,23 @@ wrap_env_op := ^(
     ))
 ) ;
 
+wrap_brk := ^(
+    #move(#block(^(
+        n_p   := #move(#block($.rt_call, $.F, __op, $.c_ast.value,      $.F, arena, $.arena, $.F, val, $.brk_p, $.F)) ;
+        pr_p  := #move(#block($.rt_call, $.F, __op, $.c_ast.builtin,    $.F, arena, $.arena, $.F, kind, proto, $.F, 0, $.n_p, $.F)) ;
+        ev_p  := #move(#block($.rt_call, $.F, __op, $.c_ast.builtin,    $.F, arena, $.arena, $.F, kind, evaluate, $.F, 0, $.pr_p, $.F)) ;
+        br_p  := #move(#block($.rt_call, $.F, __op, $.c_ast.builtin,    $.F, arena, $.arena, $.F, kind, break, $.F, 0, $.ev_p, $.F)) ;
+        p_out := #move(#block($.rt_call, $.F, __op, $.c_ast.proto_desc, $.F, ast, $.br_p, $.F)) ;
+        #break($.p_out)
+    ), $.F,
+        rt_call, $.rt_call, $.F,
+        c_ast, $.c_ast, $.F,
+        arena, $.arena, $.F,
+        F, $.F, $.F,
+        brk_p, $.brk_p, $.F
+    ))
+) ;
+
 ! 1. Load lib/std/syntax/types.lang -> binds `types` in root #this !
 path := "lib/std/syntax/types.lang" ;
 src := #evaluate($.c_io.read_file) ; #drop(.path) ;

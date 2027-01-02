@@ -1,6 +1,6 @@
 # Lang
 
-A minimalist, strictly layered, self-hosted programming language featuring a C++23 interpreter, self-hosted Layer 1 standard library, Core AST optimization pipeline (`AstInline` / `AstConstProp`), Soufflé 2.5 Datalog static analysis, and an LLVM 18 AOT backend.
+A minimalist, strictly layered, self-hosted programming language featuring a C++23 interpreter, self-hosted Layer 1 standard library, Core AST optimization pipeline (`PartialEval` / `AstConstProp`), Soufflé 2.5 Datalog static analysis, and an LLVM 18 AOT backend.
 
 > 中文说明请见 [README.md](README.md)。For architecture invariants and contributor guidelines, see [AGENTS.md](AGENTS.md).
 
@@ -19,7 +19,7 @@ compiler/           # C++23 compiler & runtime (strict acyclic module DAG; see A
   runtime/          # Unified evaluation substrate (CoreAbi, PureOps, FieldMap, Shape, FrameStack, ProtoDesc, Prototype, FfiDispatch, Runtime, CliArgs, AstValueBridge)
   parser/           # PEG engine & Layer 0 frontend
   eval/             # Pure Core tree-walking Evaluator
-  opt/              # Core AST partial-evaluation & optimization passes (AstInline, AstConstProp)
+  opt/              # Core AST partial-evaluation & optimization passes (PartialEval, AstConstProp)
   analysis/         # AstIndex, Soufflé 0-CFA rules (static_analysis.dl), StaticAnalysis C++ bridge
   aot/              # AOT runtime bridge & entry (AotBridge, aot_entry; zero Evaluator / cereal)
   backend/          # LLVM 18 AOT lowering (LlvmBackend, LlvmConstTable, LlvmIntrinsics, LlvmStaticFrame)

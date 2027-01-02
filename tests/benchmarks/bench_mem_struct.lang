@@ -37,9 +37,9 @@ i := #allocate_val(1, $.T_raw) ;
     } ;
     $.mem.drop (.pair) ;
     .i = $.i + 1
-) while ($.i < 11) ;
+) while ($.i < 501) ;
 
-! Sum_{i=1..10} (i + 2*i) = 3 * 55 = 165 !
-cond := $.acc == 165 ; #evaluate($.assert_true) ; #drop(.cond) ;
+! Sum_{i=1..500} (i + 2*i) = 3 * 125250 = 375750 !
+cond := $.acc == 375750 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 bench_mem_struct_passed ; ${}

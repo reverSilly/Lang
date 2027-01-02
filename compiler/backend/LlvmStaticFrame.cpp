@@ -369,9 +369,10 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
                 rt_fn("lang_rt_alloc_val", lang_val_ty_, {ptr_ty_, lang_val_ty_, i8_ty_}),
                 {rt_ctx_arg(), bval, dyn_is_mut});
         }
-        if (fn_ctx_.cur_sf_id > 0 && sret_shape_id > 0) {
+        if (fn_ctx_.cur_sf_id > 0) {
+            const int32_t copy_sh = (sret_shape_id > 0) ? sret_shape_id : parent_target_shape_id;
+            emit_store_lowered_to_ptr(dst_ptr, copy_sh, break_val);
             builder_.CreateCall(rt_fn("lang_rt_pop_frame", void_ty_, {ptr_ty_}), {rt_ctx_arg()});
-            emit_store_lowered_to_ptr(dst_ptr, sret_shape_id, break_val);
             return llvm::UndefValue::get(lang_val_ty_);
         }
         llvm::Value* bval = materialize_dyn(break_val);
@@ -425,6 +426,10 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
                 rt_fn("lang_rt_alloc_val", lang_val_ty_, {ptr_ty_, lang_val_ty_, i8_ty_}),
                 {rt_ctx_arg(), closed_val, dyn_is_mut});
         }
+    } else if (fn_ctx_.cur_sf_id > 0) {
+        emit_alloca_frame_close(this_sf, fsum, dst_ptr);
+        builder_.CreateCall(rt_fn("lang_rt_pop_frame", void_ty_, {ptr_ty_}), {rt_ctx_arg()});
+        placed_ft = llvm::UndefValue::get(lang_val_ty_);
     } else {
         llvm::Value* offs_ptr = emit_u64_array_global(fsum.closed_src_offsets, ".sf.offs");
         placed_ft = builder_.CreateCall(

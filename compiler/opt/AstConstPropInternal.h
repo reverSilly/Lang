@@ -22,6 +22,22 @@ inline uint64_t addr_of(const Runtime::ShapeLayout* sl) noexcept {
     return reinterpret_cast<uint64_t>(sl);
 }
 
+inline AbstractValue weaken_to_shape(const Runtime::ShapeLayout* sl) {
+    if (!sl) return AbstractValue::top();
+    return sl->size == 0 ? AbstractValue::constant(Runtime::Value{addr_of(sl), nullptr})
+                         : AbstractValue::shaped(sl);
+}
+
+inline bool is_plain_shaped(const AbstractValue& v, const Runtime::ShapeLayout* sl) noexcept {
+    if (!sl) return v.is_top();
+    if (sl->size == 0) {
+        const auto* cv = std::get_if<Runtime::Value>(&v.data);
+        return cv && cv->shape_addr == addr_of(sl) && cv->ptr == nullptr;
+    }
+    const auto* sv = std::get_if<ShapedValue>(&v.data);
+    return sv && sv->layout == sl && sv->known_fields.empty() && sv->lost_origins.empty();
+}
+
 template <typename T>
 AbstractValue push_const(Utility::VirtualStack& pool, uint64_t shape_addr, T val) {
     try {
@@ -58,23 +74,48 @@ inline constexpr uint32_t slot_key_alloc(SlotKey k) noexcept {
 }
 
 struct EscapeSink {
-    // Frame-level escape uses alloc_id == 0 (next_alloc_id starts at 1).
+    // Frame-level escape/loss uses alloc_id == 0 (next_alloc_id starts at 1).
     std::unordered_set<SlotKey> escaped;
+    std::unordered_set<SlotKey> lost_provenance;
     std::unordered_set<SlotKey> live_slots;
+    std::unordered_set<uint32_t> live_frames;
     std::unordered_map<SlotKey, std::unordered_set<SlotKey>> deps;
+    std::unordered_set<const Ast::Expr*> escaped_protos;
+    std::vector<const Ast::Expr*> escaped_proto_queue;
+    const Runtime::ShapeArena* shapes = nullptr;
+    const Runtime::ProtoDescArena* proto_descs = nullptr;
 
     void mark_frame_escaped(uint32_t fid);
     void mark_slot_escaped(SlotKey k);
+    void mark_frame_lost_provenance(uint32_t fid);
+    void mark_slot_lost_provenance(SlotKey k);
     void mark_slot_live(SlotKey k) { live_slots.insert(k); }
+    void mark_frame_live(uint32_t fid) { live_frames.insert(fid); }
+    void mark_proto_escaped(const Ast::Expr* ast) {
+        if (ast && escaped_protos.insert(ast).second) {
+            escaped_proto_queue.push_back(ast);
+        }
+    }
     void record_store(SlotKey dst, const AbstractValue& val);
     bool is_frame_escaped(uint32_t fid) const noexcept { return escaped.contains(make_frame_key(fid)); }
     bool is_slot_escaped(SlotKey k) const noexcept {
         return escaped.contains(k) || is_frame_escaped(slot_key_frame(k));
     }
+    bool is_frame_lost_provenance(uint32_t fid) const noexcept {
+        return lost_provenance.contains(make_frame_key(fid));
+    }
+    bool is_slot_lost_provenance(SlotKey k) const noexcept {
+        return lost_provenance.contains(k) || is_frame_lost_provenance(slot_key_frame(k));
+    }
+    bool is_slot_aliased_or_escaped(SlotKey k) const noexcept {
+        return is_slot_escaped(k) || is_slot_lost_provenance(k);
+    }
     bool is_slot_dead(SlotKey k) const noexcept {
-        return !live_slots.contains(k) && !is_slot_escaped(k);
+        return !live_slots.contains(k) && !live_frames.contains(slot_key_frame(k)) &&
+               !is_slot_escaped(k) && !is_slot_lost_provenance(k);
     }
     void mark_value_escaped(const AbstractValue& v);
+    void mark_value_lost_provenance(const AbstractValue& v);
 };
 
 AbstractValue field_at_idx(const AbstractValue& av, Runtime::ShapeArena& shapes,
@@ -141,6 +182,7 @@ struct FrameEnv : AbstractFrameShape {
     void alloc_unknown_placeholder();
     bool drop_slot(uint64_t offset, uint64_t expected_shape_addr);
     bool has_external_effect = false;
+    uint32_t min_mutated_depth = UINT32_MAX;
     void clobber_all(EscapeSink* sink = nullptr);
     bool needs_weaken_mut() const noexcept;
     void weaken_mut_slots(const Runtime::ShapeArena& shapes, EscapeSink* sink = nullptr);
@@ -152,7 +194,8 @@ inline bool frame_meta_would_change(const FrameEnv& d, const FrameEnv& o) noexce
            o.dyn.open_shape.align > d.dyn.open_shape.align ||
            (o.has_untracked_layout && !d.has_untracked_layout) ||
            (o.has_untracked_binds && !d.has_untracked_binds) ||
-           (o.has_external_effect && !d.has_external_effect);
+           (o.has_external_effect && !d.has_external_effect) ||
+           o.min_mutated_depth < d.min_mutated_depth;
 }
 
 struct FrameStack {
@@ -192,9 +235,17 @@ struct FrameStack {
         }
     }
     void mark_outer_mutation(uint32_t target_fid) {
+        size_t target_idx = frames.size();
         for (size_t i = frames.size(); i-- > 0;) {
-            if (frames[i]->frame_id == target_fid) break;
-            if (!frames[i]->has_external_effect) detach(i).has_external_effect = true;
+            if (frames[i]->frame_id == target_fid) { target_idx = i; break; }
+        }
+        if (target_idx == frames.size()) {
+            mark_external_effect();
+            return;
+        }
+        const uint32_t d = static_cast<uint32_t>(target_idx);
+        for (size_t i = frames.size(); i-- > target_idx + 1;) {
+            if (frames[i]->min_mutated_depth > d) detach(i).min_mutated_depth = d;
         }
     }
     void clobber_all_frames(EscapeSink* sink = nullptr) {
@@ -229,7 +280,7 @@ struct FrameStack {
                 }
                 bool any_slot_esc = false;
                 for (const auto& slot : cf.slot_vals) {
-                    if (sink->is_slot_escaped(make_slot_key(cf.frame_id, slot.alloc_id))) {
+                    if (sink->is_slot_aliased_or_escaped(make_slot_key(cf.frame_id, slot.alloc_id))) {
                         any_slot_esc = true;
                         break;
                     }
@@ -241,12 +292,9 @@ struct FrameStack {
                     f.has_untracked_binds = true;
                     f.invalidate_shape_cache();
                     for (auto& slot : f.slot_vals) {
-                        if (sink->is_slot_escaped(make_slot_key(f.frame_id, slot.alloc_id))) {
+                        if (sink->is_slot_aliased_or_escaped(make_slot_key(f.frame_id, slot.alloc_id))) {
                             sink->mark_value_escaped(slot.value);
-                            const Runtime::ShapeLayout* sl = slot.value.shape_layout(shapes);
-                            slot.value = !sl ? AbstractValue::top()
-                                             : (sl->size == 0 ? AbstractValue::constant(Runtime::Value{addr_of(sl), nullptr})
-                                                              : AbstractValue::shaped(sl));
+                            slot.value = weaken_to_shape(slot.value.shape_layout(shapes));
                         }
                     }
                 }
@@ -278,8 +326,6 @@ void join_loop_stacks(Runtime::ShapeArena& shapes, const ConstPropOptions& opts,
                       FrameStack& dst, const FrameStack& back, bool widen,
                       EscapeSink* sink = nullptr);
 
-enum class BranchDec : uint8_t { Unvisited, FoldToThen, FoldToElse, KeepOriginal };
-enum class BlockFoldDec : uint8_t { Unvisited, FoldToAllocVal, FoldToThisField, KeepOriginal };
 enum class SlotAccessKind : uint8_t { None, Op };
 
 struct ExprRecord {
@@ -287,14 +333,6 @@ struct ExprRecord {
     AbstractValue summary = AbstractValue::bottom();
     bool pure = true;
     bool may_trap_self = false;
-    BranchDec branch_dec = BranchDec::Unvisited;
-    bool cond_raw1 = true;
-    bool then_proto = true;
-    bool else_proto = true;
-    BlockFoldDec block_fold_dec = BlockFoldDec::Unvisited;
-    AbstractValue block_fold_val = AbstractValue::bottom();
-    Runtime::SymbolId block_fold_sym = 0;
-    uint8_t block_fold_mut = 0;
     struct SlotTargetSet {
         std::vector<SlotKey> slots;
         bool unknown = false;

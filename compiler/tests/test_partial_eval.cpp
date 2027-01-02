@@ -1,0 +1,148 @@
+#include "../analysis/AstIndex.h"
+#include "../ast/Ast.h"
+#include "../eval/Evaluator.h"
+#include "../opt/AstConstProp.h"
+#include "../runtime/Runtime.h"
+#include "TestHelpers.h"
+
+#include <cassert>
+#include <cstdint>
+#include <iostream>
+#include <utility>
+#include <vector>
+
+using namespace reverSilly::Lang;
+using namespace reverSilly::Lang::Ast;
+
+namespace {
+using namespace TestHelpers;
+
+ExprPtr call(const ExprPtr& body) {
+    auto desc = make_expr<ValueExpr>(AstValue(AstProtoVal{body}));
+    auto proto = make_expr<BuiltinExpr>(BuiltinKind::Proto, std::vector<ExprPtr>{desc});
+    return make_expr<BuiltinExpr>(BuiltinKind::Evaluate, std::vector<ExprPtr>{proto});
+}
+
+ExprPtr write_x(uint64_t value) {
+    return make_expr<BuiltinExpr>(BuiltinKind::Write,
+        std::vector<ExprPtr>{make_this_field("x"), make_raw8(value)});
+}
+
+uint64_t run(const ExprPtr& root) {
+    Runtime::RuntimeContext rt;
+    Eval::Evaluator ev(rt);
+    // Observe the mutation outside PE so a folded final read cannot hide a lost write.
+    auto probe = make_expr<SequenceExpr>(std::vector<ExprPtr>{root, make_deref_field("x")});
+    return rt.as<uint64_t>(ev.run(probe));
+}
+
+void test_shared_effectful_calls() {
+    auto body = write_x(42);
+    auto root = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_bind("x", make_raw8(0), 1), call(body), write_x(0), call(body)});
+    auto pe = Opt::partial_eval(root);
+    assert(pe.changed && run(root) == 42 && run(pe.root) == 42);
+
+    const auto& items = std::get<SequenceExpr>(pe.root->node).items;
+    assert(items.size() == 4);
+    auto idx = Analysis::AstIndex::build(pe.root);
+    // Shared effectful calls must not alias their residual expression nodes.
+    auto a = idx->expr_id(items[1].get()), b = idx->expr_id(items[3].get());
+    assert(items[1] != items[3] && a && b && *a != *b);
+}
+
+void test_nested_proto_boundary() {
+    // A prototype stored as data is not part of the executable clone budget.
+    auto nested = make_expr<SequenceExpr>(std::vector<ExprPtr>(100, write_x(99)));
+    StructVal env;
+    env.size = 8;
+    env.align = 8;
+    env.fields.push_back(AstStructField{"nested", 0, AstValue(AstProtoVal{nested}), 0});
+    auto body = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        write_x(7), make_expr<ValueExpr>(AstValue(std::move(env)))});
+    auto root = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_bind("x", make_raw8(0), 1), call(body), call(body)});
+    auto pe = Opt::partial_eval(root, {}, {.max_residual_nodes = 8});
+    assert(pe.stats.budget_rejections == 0);
+    assert(run(root) == 7 && run(pe.root) == 7);
+    const auto& items = std::get<SequenceExpr>(pe.root->node).items;
+    assert(items.size() == 3);
+    for (auto i : {1, 2}) {
+        const auto& result = std::get<SequenceExpr>(items[i]->node).items.back();
+        const auto& value = std::get<ValueExpr>(result->node).value;
+        const auto& field = std::get<StructVal>(value.data).fields.at(0);
+        assert(std::get<AstProtoVal>(field.value.data).ast == nested);
+    }
+}
+
+void test_pe_budgets() {
+    auto body = write_x(12345);
+    auto root = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_bind("x", make_raw8(0), 1), call(body), write_x(0), call(body)});
+    assert(run(root) == 12345);
+    for (auto budget : {Opt::PeOptions{.max_residual_nodes = 3},
+                        Opt::PeOptions{.max_specializations_per_proto = 1}}) {
+        auto pe = Opt::partial_eval(root, {}, budget);
+        assert(pe.stats.budget_rejections >= 1 && run(pe.root) == 12345);
+    }
+    auto aborted = Opt::partial_eval(root, {}, {.max_eval_steps = 1});
+    assert(aborted.stats.eval_budget_exhausted && !aborted.changed && aborted.root == root);
+
+    Opt::ConstPropOptions off;
+    off.enabled = false;
+    auto disabled = Opt::partial_eval(root, off);
+    assert(disabled.root == root && !disabled.changed);
+}
+
+void test_bounded_reentrant_shared_wrapper() {
+    // Mimics p_raii_apply_body: two distinct functions share one wrapper AST across nested #block frames.
+    auto call_in_block = [](const ExprPtr& body, const ExprPtr& fn_expr, const ExprPtr& dst_expr) {
+        auto proto = make_expr<BuiltinExpr>(BuiltinKind::Proto,
+            std::vector<ExprPtr>{make_expr<ValueExpr>(AstValue(AstProtoVal{body}))});
+        return make_expr<BuiltinExpr>(BuiltinKind::Block, std::vector<ExprPtr>{
+            proto, make_raw1(0),
+            make_symbol_expr("fn"), fn_expr, make_raw1(0),
+            make_symbol_expr("dst"), dst_expr, make_raw1(0),
+        });
+    };
+
+    auto eval_expr_proto = [](const ExprPtr& proto_desc_expr) {
+        auto proto = make_expr<BuiltinExpr>(BuiltinKind::Proto, std::vector<ExprPtr>{proto_desc_expr});
+        return make_expr<BuiltinExpr>(BuiltinKind::Evaluate, std::vector<ExprPtr>{proto});
+    };
+
+    auto wrapper = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_bind("saved", make_deref_field("fn"), 0),
+        make_break(eval_expr_proto(make_deref_field("saved"))),
+    });
+    auto inner = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_expr<BuiltinExpr>(BuiltinKind::Write,
+            std::vector<ExprPtr>{make_deref_field("dst"), make_raw8(99)}),
+        make_raw8(99),
+    });
+    auto outer = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_bind("inner_fn", make_expr<ValueExpr>(AstValue(AstProtoVal{inner})), 0),
+        call_in_block(call(wrapper), make_deref_field("inner_fn"), make_deref_field("dst")),
+    });
+    auto root = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_bind("x", make_raw8(0), 1),
+        make_bind("outer_fn", make_expr<ValueExpr>(AstValue(AstProtoVal{outer})), 0),
+        call_in_block(call(wrapper), make_deref_field("outer_fn"), make_this_field("x")),
+    });
+
+    auto pe = Opt::partial_eval(root);
+    assert(pe.changed);
+    assert(pe.stats.inlined_calls >= 2);
+    assert(run(root) == 99 && run(pe.root) == 99);
+}
+
+} // namespace
+
+int main() {
+    test_shared_effectful_calls();
+    test_nested_proto_boundary();
+    test_pe_budgets();
+    test_bounded_reentrant_shared_wrapper();
+    std::cout << "test_partial_eval: ALL PASSED\n";
+    return 0;
+}

@@ -45,6 +45,7 @@ struct ExtractedFacts {
     std::vector<std::tuple<int32_t, int32_t, int32_t>> cp_frame_ptr_frame;
     std::vector<std::tuple<int32_t, int32_t, int32_t>> cp_frame_ptr_slot;
     std::vector<std::pair<int32_t, int32_t>> cp_frame_ptr_unknown;
+    std::vector<std::pair<int32_t, int32_t>> cp_complete_this;
 
     // Single source of truth for ExprId, ValueId (== ProtoId), ShapeId, and SymIdx.
     std::shared_ptr<AstIndex> index;

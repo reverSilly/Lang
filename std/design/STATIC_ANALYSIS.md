@@ -8,7 +8,7 @@
 Standalone Core AST (3 Expr / 8 AstValue / 22 Builtin)
    │
    ▼
-[AstInline]                   — 内联小原型、拆分共享零参 Builtin（#this/#caller/#in）并隔离嵌套原型 clone_map
+[PartialEval]                 — 在线上下文敏感部分求值：局部折叠、按调用点 CloneSpine 特化并隔离嵌套原型
    │
    ▼
 [AstConstProp (analyze_only)] — 复用 Runtime::DynamicFrame + 递归不动点/widening，单一值 / Shape / 开放帧布局 / 死分支 / #this 快照源
@@ -23,7 +23,7 @@ Standalone Core AST (3 Expr / 8 AstValue / 22 Builtin)
 
 1. **零 Layer 1 假设**：所有规则仅面向 `CORE_SPEC.md` 冻结的 Core AST，严禁硬编码 Layer 1 语法糖或标准库符号名。
 2. **单一事实源（SSOT）**：值、Shape、指针目标（`SymbolicFrame` / `SymbolicSlot`）、开放帧布局与闭合计划完全由 `AstConstProp`（复用 `Runtime::DynamicFrame`）单趟计算；`static_analysis.dl` 不再重复推导常量、Shape 或槽位布局，总行数精简至 ~230 行。
-3. **按 `Expr*` 索引 + `AstInline` 节点拆分**：`AstConstProp` 与 Soufflé 均直接按去重后的 `Expr*` 索引；跨调用点/跨帧隔离由前置 `AstInline` 负责（拆分共享 `#this`/`#caller`/`#in` 并按调用点克隆内联原型体），避免在分析层用 0-CFA 模拟多态作用域。
+3. **按 `(frame_id, Expr*)` 索引 + `PartialEval` 节点拆分**：跨调用点/跨帧隔离由前置 `PartialEval` 负责（按调用点克隆特化体并隔离共享节点），避免在分析层用 0-CFA 模拟多态作用域。
 4. **健全性优先（Soundness-First）**：凡无法静态证明的动态值、部分开放布局或未知指针目标，一律通过 `unknown` / `!cp_frame_layout_ok` 阻断静态化并回退到 `lang_runtime` Hybrid 桥接。
 
 ---
@@ -99,4 +99,4 @@ Standalone Core AST (3 Expr / 8 AstValue / 22 Builtin)
 
 1. **禁止跨阶段污点**：`ShapeLayout` 的静态开放帧快照绝不进入 `ShapeArena`（避免与闭合结构体 `shape_ptr` 碰撞）。
 2. **动态 `#drop` 隔离**：一旦存在未解析 `#drop` 或指向静态帧槽位的动态 `#drop`，该静态帧自动降级回 `DynamicFrame`。
-3. **0-CFA 精度边界**：同一 `Prototype` 在多处多态调用点复用且未被 `AstInline` 克隆拆分时，多目标合并会触发 `frame_disqualified` 并安全回退到 Hybrid 路径（1-CFA / 函数特化见 Issue #75）。
+3. **0-CFA 精度边界**：同一 `Prototype` 在多处多态调用点复用且未被 `PartialEval` 克隆拆分时，多目标合并会触发 `frame_disqualified` 并安全回退到 Hybrid 路径（1-CFA / 函数特化见 Issue #75）。

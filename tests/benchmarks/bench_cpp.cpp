@@ -58,28 +58,28 @@ static int64_t fib_step(int64_t n) {
 __attribute__((noinline))
 static std::pair<int64_t, int64_t> run_bench_calls() {
     int64_t acc = 0;
-    for (int64_t i = 1; i < 11; ++i) {
+    for (int64_t i = 1; i < 201; ++i) {
         int64_t v1 = norm2_fn({i, i + 1});
         int64_t v2 = apply_twice_fn(inc_fn, i);
         int64_t v3 = apply_twice_fn(dbl_fn, i);
         acc += v1 + v2 + v3;
     }
-    int64_t f10 = fib_step(10);
-    return {acc, f10};
+    int64_t f12 = fib_step(12);
+    return {acc, f12};
 }
 
 int main() {
-    auto [c, s] = run_bench_loop(41);
-    assert(c == 12 && s == 197);
-    auto [acc, f10] = run_bench_calls();
-    assert(acc == 1185 && f10 == 55);
+    auto [c, s] = run_bench_loop(251);
+    assert(c == 53 && s == 5830);
+    auto [acc, f12] = run_bench_calls();
+    assert(acc == 5514700 && f12 == 144);
 
-    constexpr int N = 100000;
+    constexpr int N = 10000;
     volatile int64_t sink = 0;
 
     auto t0 = std::chrono::steady_clock::now();
     for (int i = 0; i < N; ++i) {
-        auto r = run_bench_loop(41);
+        auto r = run_bench_loop(251);
         sink += r.first + r.second;
     }
     auto t1 = std::chrono::steady_clock::now();

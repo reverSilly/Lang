@@ -39,9 +39,58 @@ bool try_drop_direct_this_field(RuntimeContext& rt, const Ast::ExprPtr& ptr_arg,
     return true;
 }
 
+// Reconstructs a direct SymbolicSlot from a ShapedValue(PointerLayout) whose `addr`
+// field is a frame-based SymbolicAddr with a live matching `alloc_id` and `shape_ptr`.
+std::optional<SymbolicSlot> try_resolve_frame_addr_slot(const AbstractValue& ptr_av,
+                                                        ShapeArena& shapes,
+                                                        const ShapeLayout* ptr_sl,
+                                                        const FrameStack& fs,
+                                                        bool require_known_mut) {
+    const auto* sv = std::get_if<ShapedValue>(&ptr_av.data);
+    if (!sv || sv->layout != ptr_sl) return std::nullopt;
+    const AbstractValue addr_av = field_at_idx(ptr_av, shapes, ptr_sl, 0);
+    const auto* aa = std::get_if<SymbolicAddr>(&addr_av.data);
+    if (!aa || !aa->has_frame || aa->alloc_id == 0) return std::nullopt;
+    const FrameEnv* f = fs.find(aa->frame_id);
+    if (!f) return std::nullopt;
+    const FieldEntry* fe = f->dyn.find_direct_slot(aa->offset);
+    if (!fe || f->slot_for(*fe).alloc_id != aa->alloc_id) return std::nullopt;
+    const AbstractValue sp_av = field_at_idx(ptr_av, shapes, ptr_sl, 1);
+    const auto* sp_sym = std::get_if<SymbolicAddr>(&sp_av.data);
+    if (!sp_sym || !sp_sym->shape || addr_of(sp_sym->shape) != fe->sub_shape_addr()) return std::nullopt;
+    const AbstractValue mut_av = field_at_idx(ptr_av, shapes, ptr_sl, 2);
+    const auto m0 = read_const<uint8_t>(mut_av, shapes.raw1_shape);
+    if (require_known_mut && !m0) return std::nullopt;
+    const uint8_t eff_mut = (m0 && *m0 != 0 && fe->mutability()) ? 1 : 0;
+    return SymbolicSlot{aa->frame_id, aa->offset, aa->alloc_id, {}, sp_sym->shape, eff_mut};
+}
+
 } // namespace
 
-EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, FrameStack& fs, size_t depth) {
+EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, FrameStack& fs, size_t depth,
+                               const Ast::ExprPtr* source) {
+        if (loop) {
+            if (loop->scc) {
+                if (auto target_idx = match_scc_backedge(b, fs.cur())) {
+                    if (loop->non_tail_depth != 0) loop->safe = false;
+                    auto& scc = *loop->scc;
+                    if (fs.cur().flow == FlowState::Normal) {
+                        if (!scc.back_entries[*target_idx]) scc.back_entries[*target_idx] = fs;
+                        else join_loop_stacks(rt.shapes, opts, *scc.back_entries[*target_idx], fs, false, &escape);
+                    }
+                    fs.mark_external_effect();
+                    fs.weaken_all_mut(rt.shapes, &escape);
+                    EvalRes r{scc.ret_in[*target_idx], false};
+                    if (source) r.residual = *source;
+                    return r;
+                }
+            } else if (is_backedge(b, fs.cur())) {
+                if (loop->non_tail_depth != 0) loop->safe = false;
+                auto r = eval_ast_proto_body(loop->target->ast.get(), fs, depth);
+                if (source) r.residual = *source;
+                return r;
+            }
+        }
         std::array<EvalRes, 4> args_inline;
         std::vector<EvalRes> args_heap;
         std::span<EvalRes> args;
@@ -53,7 +102,9 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
         }
         bool args_pure = true;
         for (size_t i = 0; i < b.args.size(); ++i) {
-            EvalRes r = eval_expr(b.args[i].get(), fs, depth);
+            if (loop) ++loop->non_tail_depth;
+            EvalRes r = eval_expr(b.args[i].get(), fs, depth, source ? &b.args[i] : nullptr);
+            if (loop) --loop->non_tail_depth;
             args_pure = args_pure && r.pure;
             if (fs.cur().flow != FlowState::Normal) return {AbstractValue::bottom(), false};
             args[i] = std::move(r);
@@ -65,11 +116,113 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
             return trap(expr, Diagnostic::Kind::InvalidBuiltinArgShape, "builtin arity mismatch", fs, depth);
         }
 
+        if (source && (b.kind == Ast::BuiltinKind::Evaluate || b.kind == Ast::BuiltinKind::Block))
+            normalize_target(args[0]);
+        if (loop && b.kind == Ast::BuiltinKind::Field) {
+            const auto sym = read_const<SymbolId>(args[1].val, rt.shapes.symbol_shape);
+            for (auto* scope = loop; scope; scope = scope->parent)
+                if (!sym || scope_mentions_sym(*scope, *sym)) scope->safe = false;
+        }
+        if (loop && (b.kind == Ast::BuiltinKind::New || b.kind == Ast::BuiltinKind::Resume ||
+                     (b.kind == Ast::BuiltinKind::Deref && std::holds_alternative<SymbolicFrame>(args[0].val.data))))
+            invalidate_loops();
+        EvalRes result = apply_builtin(expr, b, args, args_pure, fs, depth, source != nullptr);
+        const auto flow = fs.cur().flow;
+        if (!source || (flow != FlowState::Normal &&
+            !(flow == FlowState::Broke &&
+              (b.kind == Ast::BuiltinKind::Break ||
+               b.kind == Ast::BuiltinKind::Evaluate ||
+               b.kind == Ast::BuiltinKind::Branch)))) return result;
+
+        using K = Ast::BuiltinKind;
+        const auto proto = sl_of(rt.shapes.prototype_shape);
+        const bool valid_branch = b.kind == K::Branch && args[0].val.shape_layout(rt.shapes) == sl_of(rt.shapes.raw1_shape)
+            && args[1].val.shape_layout(rt.shapes) == proto && args[2].val.shape_layout(rt.shapes) == proto;
+        if (b.kind == K::Move && std::holds_alternative<SymbolicSlot>(result.val.data)) {
+            const auto* block = std::get_if<Ast::BuiltinExpr>(&b.args[0]->node);
+            const auto* alloc = std::get_if<Ast::BuiltinExpr>(&args[0].residual->node);
+            if (block && block->kind == K::Block && alloc && alloc->kind == K::AllocateVal) {
+                result.residual = alloc->args[0];
+                return result;
+            }
+        }
+        if (result.val.is_const() && (result.pure || b.kind == K::Deref || b.kind == K::Move)) {
+            if (auto value = reify_constant(result.val)) {
+                if (b.kind == K::Move || !result.pure) {
+                    auto effect = args[0].residual;
+                    if (b.kind == K::Move)
+                        effect = Ast::make_expr<Ast::BuiltinExpr>(K::Drop, std::vector<Ast::ExprPtr>{effect});
+                    value = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{effect, value});
+                }
+                result.residual = std::move(value);
+                ++stats.folded_constants;
+                return result;
+            }
+        }
+        if (result.residual) return result;
+        if (valid_branch) {
+            const auto cond = read_const<uint8_t>(args[0].val, rt.shapes.raw1_shape);
+            // A selected then-value must be captured before an effectful else argument.
+            auto literal_proto = [](const EvalRes& arg) {
+                const auto* p = std::get_if<Ast::BuiltinExpr>(&arg.residual->node);
+                return arg.pure && p && p->kind == K::Proto && p->args.size() == 1 &&
+                    std::holds_alternative<Ast::ValueExpr>(p->args.front()->node);
+            };
+            if (cond && (!*cond || literal_proto(args[2]))) {
+                std::vector<Ast::ExprPtr> items;
+                if (!std::holds_alternative<Ast::ValueExpr>(args[0].residual->node)) items.push_back(args[0].residual);
+                if (!*cond && !literal_proto(args[1])) items.push_back(args[1].residual);
+                auto call = Ast::make_expr<Ast::BuiltinExpr>(K::Evaluate,
+                    std::vector<Ast::ExprPtr>{args[*cond ? 1 : 2].residual});
+                if (items.empty()) result.residual = std::move(call);
+                else {
+                    items.push_back(std::move(call));
+                    result.residual = Ast::make_expr<Ast::SequenceExpr>(std::move(items));
+                }
+                ++stats.folded_branches;
+                return result;
+            }
+        }
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (args[i].residual == b.args[i]) continue;
+            auto updated = b.args;
+            for (; i < args.size(); ++i) updated[i] = std::move(args[i].residual);
+            result.residual = Ast::make_expr<Ast::BuiltinExpr>(b.kind, std::move(updated));
+            break;
+        }
+        return result;
+    }
+
+EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b, std::span<EvalRes> args,
+                                bool args_pure, FrameStack& fs, size_t depth, bool emit_residual) {
         const auto ptr_sl = sl_of(rt.shapes.pointer_shape);
         const auto raw1_sl = sl_of(rt.shapes.raw1_shape);
         const auto sym_sl = sl_of(rt.shapes.symbol_shape);
 
         using K = Ast::BuiltinKind;
+        switch (b.kind) {
+            case K::Touch:
+            case K::Drop:
+            case K::Move:
+            case K::Deref:
+                if (auto slot = try_resolve_frame_addr_slot(args[0].val, rt.shapes, ptr_sl, fs, false)) {
+                    args[0].val = AbstractValue::sym_slot(std::move(*slot));
+                }
+                break;
+            case K::Field:
+            case K::Write:
+                if (auto slot = try_resolve_frame_addr_slot(args[0].val, rt.shapes, ptr_sl, fs, true)) {
+                    args[0].val = AbstractValue::sym_slot(std::move(*slot));
+                }
+                break;
+            case K::Bind:
+                if (auto slot = try_resolve_frame_addr_slot(args[1].val, rt.shapes, ptr_sl, fs, false)) {
+                    args[1].val = AbstractValue::sym_slot(std::move(*slot));
+                }
+                break;
+            default:
+                break;
+        }
         switch (b.kind) {
             case K::This:
                 return {AbstractValue::sym_frame(fs.cur().frame_id, fs.cur().snapshot_shape()), args_pure};
@@ -144,6 +297,12 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
                     records[expr].record_slot_op(k, escape);
                     if (b.kind == K::AllocateVal) escape.record_store(k, args[0].val);
                     return {AbstractValue::sym_slot({cur.frame_id, off, aid, {}, sl, static_cast<uint8_t>(*mb != 0)}), false};
+                }
+                if (b.kind == K::AllocateVal && args[0].val.is_bottom() && mb && fs.cur().flow == FlowState::Normal) {
+                    uint32_t aid = 0;
+                    FrameEnv& cur = fs.cur_mut();
+                    const uint64_t off = cur.alloc_slot(0, SlotState::Live, *mb != 0, AbstractValue::bottom(), aid);
+                    return {AbstractValue::sym_slot({cur.frame_id, off, aid, {}, nullptr, static_cast<uint8_t>(*mb != 0)}), false};
                 }
                 mark_unknown_slot_op(expr, fs, b.kind == K::AllocateVal ? &args[0].val : nullptr);
                 uint32_t aid = 0;
@@ -440,7 +599,6 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
                     return {AbstractValue::top(), false};
                 }
                 if (const auto* ss = std::get_if<SymbolicSlot>(&args[0].val.data)) {
-                    // Keep slot live this round; if #deref folds to a constant, the next round reclaims it.
                     escape.mark_slot_live(make_slot_key(ss->frame_id, ss->alloc_id));
                     auto r = resolve_slot_read(expr, *ss, fs, depth, false, false);
                     if (r.trapped) return {AbstractValue::bottom(), false};
@@ -569,12 +727,25 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
                     s && s != sl_of(rt.shapes.prototype_shape)) {
                     return trap(expr, Diagnostic::Kind::InvalidBuiltinArgShape, "#evaluate arg not Prototype", fs, depth);
                 }
-                EvalRes r = eval_proto(expr, args[0].val, fs, depth);
-                return {std::move(r.val), args_pure && r.pure};
+                const auto* target = direct_target(args[0]);
+                Ast::AstProtoVal active_target;
+                if (!target && pe && emit_residual && args[0].pure) {
+                    if (const auto* sp = std::get_if<SymbolicProto>(&args[0].val.data); sp && sp->desc) {
+                        if (const auto* ap = std::get_if<AstProtoDesc>(&sp->desc->payload);
+                            ap && ap->ast && find_outermost_active(ap->ast.get()).first) {
+                            active_target.ast = ap->ast;
+                            target = &active_target;
+                        }
+                    }
+                }
+                EvalRes r = target ? eval_ast_proto_body(target->ast.get(), fs, depth, target)
+                                   : eval_proto(expr, args[0].val, fs, depth);
+                r.pure = args_pure && r.pure;
+                return r;
             }
 
             case K::Branch: return eval_branch(expr, args, args_pure, fs, depth);
-            case K::Block:  return eval_block(expr, args, fs, depth);
+            case K::Block:  return eval_block(expr, args, fs, depth, emit_residual);
         }
         return {AbstractValue::top(), false};
     }

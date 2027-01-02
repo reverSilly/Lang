@@ -4,8 +4,7 @@
 ! Usage: lang lib/std/start.lang tests/run_opt.lang <program.lang>             !
 !   1. Loads `lib/std/stage_target.lang` to stage `libc`/`mem`/`cli` + parse   !
 !      <program.lang> from `cli.at(1)` into target Core AST (`ast`)            !
-!   2. Runs the same Core AST opt convergence loop as `lib/std/build_llvm.lang`!
-!      (`inline_small_protos` <-> `const_propagation`, up to 6 rounds)         !
+!   2. Runs partial evaluation, analysis and rewriting once                    !
 !   3. Executes optimized `ast` in an isolated target Evaluator                !
 ! ============================================================================ !
 
@@ -15,23 +14,14 @@ ast  := #evaluate($.c_syn.parse) ; #drop(.src) ;
 p_stage := #proto(#evaluate($.c_ast.proto_desc)) ; #drop(.ast) ;
 #evaluate($.p_stage) ; #drop(.p_stage) ;
 
-! Run Core AST optimization convergence loop (inline_small_protos <-> const_propagation) !
-c_opt     := $.caps.opt ;
-opt_T     := $.caps.constants.\true ;
-opt_ast   := #allocate_val($.ast, $.opt_T) ;
-opt_round := #allocate_val(0, $.opt_T) ;
-opt_more  := #allocate_val(true, $.opt_T) ;
-(
-    r_inl := #block($.ev, $.F, f, $.c_opt.inline_small_protos, $.F, arena, $.arena, $.F, ast, $.opt_ast, $.F) ;
-    r_cp  := #block($.ev, $.F, f, $.c_opt.const_propagation,   $.F, arena, $.arena, $.F, ast, $.r_inl.ast, $.F) ;
-    .opt_ast = $.r_cp.ast ;
-    .opt_round = $.opt_round + 1 ;
-    .opt_more = #branch($.r_cp.changed, ^( $.opt_round < 6 ), ^( #branch($.r_inl.changed, ^( $.opt_round < 6 ), ^( false )) )) ;
-    #drop(.r_inl) ; #drop(.r_cp)
-) while $.opt_more ;
-#drop(.ast) ;
-ast := $.opt_ast ;
-#drop(.opt_ast) ; #drop(.opt_round) ; #drop(.opt_more) ; #drop(.opt_T) ; #drop(.c_opt) ;
+c_opt := $.caps.opt ;
+r_pe := #block($.ev, $.F, f, $.c_opt.partial_eval, $.F, arena, $.arena, $.F, ast, $.ast, $.F) ;
+r_an := #block($.ev, $.F, f, $.c_opt.analyze, $.F, arena, $.arena, $.F, ast, $.r_pe.ast, $.F) ;
+r_rw := #block($.ev, $.F, f, $.c_opt.rewrite, $.F, arena, $.arena, $.F, ast, $.r_pe.ast, $.F, analysis, $.r_an.analysis, $.F) ;
+#block($.ev, $.F, f, $.c_opt.release_analysis, $.F, analysis, $.r_an.analysis, $.F) ;
+#drop(.ast) ; #drop(.r_pe) ; #drop(.r_an) ;
+ast := $.r_rw.ast ;
+#drop(.r_rw) ; #drop(.c_opt) ;
 
 run_res := #evaluate($.caps.backends.interpreter.run) ; #drop(.ast) ;
 $.run_res
