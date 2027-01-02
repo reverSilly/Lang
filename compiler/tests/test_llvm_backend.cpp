@@ -1161,6 +1161,51 @@ static void test_void_block_and_const_return_ir() {
     assert(ir3.find("call %LangVal @lang_rt_scratch_commit") == std::string::npos);
 }
 
+static void test_discard_branch_no_join_ir() {
+    if (!Backend::llvm_backend_available() || !Analysis::static_analysis_available()) {
+        return;
+    }
+    using K = Ast::BuiltinKind;
+    auto unknown_bool = [] {
+        return Ast::make_expr<Ast::BuiltinExpr>(K::Destroy, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::Caller, std::vector<Ast::ExprPtr>{})});
+    };
+    auto cond = Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{make_this_field("c")});
+    auto body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
+        make_bind("a", make_raw8(1), 1),
+        // Non-tail #branch with mismatched arm shapes (unit vs Symbol `ok`) must not join or touch scratch.
+        Ast::make_expr<Ast::BuiltinExpr>(K::Branch, std::vector<Ast::ExprPtr>{
+            cond,
+            make_proto(Ast::make_expr<Ast::BuiltinExpr>(K::Write, std::vector<Ast::ExprPtr>{make_this_field("a"), make_raw8(2)})),
+            make_proto(Ast::make_symbol_expr("ok")),
+        }),
+        Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{
+            Ast::make_expr<Ast::BuiltinExpr>(K::Deref, std::vector<Ast::ExprPtr>{make_this_field("a")}),
+        }),
+    });
+    auto root = Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
+        make_proto(body), make_raw1(0),
+        Ast::make_symbol_expr("c"), unknown_bool(), make_raw1(0),
+    });
+    Backend::LlvmEmitOptions o0_opts;
+    o0_opts.kind = Backend::LlvmEmitKind::Ir;
+    o0_opts.opt_level = 0;
+    auto res = emit_llvm_analyzed(root, o0_opts);
+    std::string ir(reinterpret_cast<const char*>(res.bytes.data()), res.bytes.size());
+    auto p = ir.find("define internal void @lang_sf_proto_");
+    assert(p != std::string::npos);
+    auto e = ir.find("\n}\n", p);
+    std::string sf = ir.substr(p, e - p);
+    auto br_pos = sf.find("br.then:");
+    auto merge_pos = sf.find("br.merge:", br_pos == std::string::npos ? 0 : br_pos);
+    assert(br_pos != std::string::npos && merge_pos != std::string::npos);
+    std::string br_ir = sf.substr(br_pos, merge_pos - br_pos);
+    assert(br_ir.find("phi %LangVal") == std::string::npos);
+    assert(br_ir.find("@lang_rt_scratch_alloc") == std::string::npos);
+    assert(br_ir.find("@lang_rt_scratch_mark") == std::string::npos);
+    assert(br_ir.find("@lang_rt_scratch_commit") == std::string::npos);
+}
+
 int main() {
     test_unified_frame_stack_and_orthogonality();
     test_monomorphic_direct_calls_ir();
@@ -1175,6 +1220,7 @@ int main() {
     test_direct_intrinsic_block_and_syntactic_fallback_ir();
     test_proven_deref_write_no_rt_calls();
     test_void_block_and_const_return_ir();
+    test_discard_branch_no_join_ir();
     test_capabilities_llvm_emit();
     if (!Backend::llvm_backend_available()) {
         std::cout << "All LLVM backend tests passed (LLVM disabled build)." << std::endl;

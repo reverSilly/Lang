@@ -757,7 +757,7 @@ bool HybridLowerer::emit_proto_expr_side_effects(const Ast::ExprPtr& proto_expr)
         target = &b->args[0];
     }
     ScratchScope sc(*this);
-    if (!lower_expr(*target)) return false;
+    if (!lower_expr(*target, EvalCtx::Discard)) return false;
     sc.reset_now();
     return true;
 }
@@ -776,14 +776,14 @@ std::optional<int32_t> HybridLowerer::try_syntactic_proto_id(const Ast::Expr* pr
 }
 
 std::optional<LoweredVal> HybridLowerer::emit_eval_proto_expr(
-    const Ast::ExprPtr& proto_expr, const Ast::Expr* call_expr, int branch_idx, bool in_tail) {
+    const Ast::ExprPtr& proto_expr, const Ast::Expr* call_expr, int branch_idx, EvalCtx eval_ctx) {
     if (fn_ctx_.cur_sf_id > 0) {
         auto pid = (branch_idx == 0)
             ? analysis_.monomorphic_eval_proto(call_expr)
             : analysis_.monomorphic_branch_proto(call_expr, branch_idx);
         if (pid) {
             if (!emit_proto_expr_side_effects(proto_expr)) return std::nullopt;
-            return emit_monomorphic_proto_in_static_frame(*pid, call_expr, in_tail);
+            return emit_monomorphic_proto_in_static_frame(*pid, call_expr, eval_ctx);
         }
     }
     llvm::Function* direct_fn = try_monomorphic_target(call_expr, branch_idx);
@@ -953,13 +953,13 @@ std::optional<LoweredVal> HybridLowerer::lower_memory_builtin(const Ast::Builtin
 }
 
 std::optional<LoweredVal> HybridLowerer::lower_control_builtin(
-    const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled, bool in_tail) {
+    const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled, EvalCtx eval_ctx) {
     using K = Ast::BuiltinKind;
     handled = false;
 
     if (b.kind == K::Evaluate) {
         handled = true;
-        return emit_eval_proto_expr(b.args[0], expr, 0, in_tail);
+        return emit_eval_proto_expr(b.args[0], expr, 0, eval_ctx);
     }
 
     if (b.kind == K::Block) {
@@ -979,7 +979,7 @@ std::optional<LoweredVal> HybridLowerer::lower_control_builtin(
         if (const_cond) {
             cond_sc.reset_now();
             const int live_arm = (*const_cond != 0) ? 1 : 2;
-            return emit_eval_proto_expr(b.args[static_cast<size_t>(live_arm)], expr, live_arm, in_tail);
+            return emit_eval_proto_expr(b.args[static_cast<size_t>(live_arm)], expr, live_arm, eval_ctx);
         }
         llvm::Value* cond_i8 = emit_read_i8(*cond_val);
         llvm::Value* cond_i1 = builder_.CreateICmpNE(cond_i8, llvm::ConstantInt::get(i8_ty_, 0), "br.cond");
@@ -990,25 +990,25 @@ std::optional<LoweredVal> HybridLowerer::lower_control_builtin(
         builder_.CreateCondBr(cond_i1, then_bb, else_bb);
 
         builder_.SetInsertPoint(then_bb);
-        auto then_val = emit_eval_proto_expr(b.args[1], expr, 1, in_tail);
+        auto then_val = emit_eval_proto_expr(b.args[1], expr, 1, eval_ctx);
         llvm::BasicBlock* then_end = builder_.GetInsertBlock();
         bool then_live = then_val.has_value() && !then_end->getTerminator();
 
         builder_.SetInsertPoint(else_bb);
-        auto else_val = emit_eval_proto_expr(b.args[2], expr, 2, in_tail);
+        auto else_val = emit_eval_proto_expr(b.args[2], expr, 2, eval_ctx);
         llvm::BasicBlock* else_end = builder_.GetInsertBlock();
         bool else_live = else_val.has_value() && !else_end->getTerminator();
 
         if (!then_live && !else_live) return std::nullopt;
-        if (then_live && !else_live) {
-            builder_.SetInsertPoint(then_end);
-            return *then_val;
-        }
-        if (!then_live && else_live) {
-            builder_.SetInsertPoint(else_end);
-            return *else_val;
-        }
+        if (then_live && !else_live) { builder_.SetInsertPoint(then_end); return eval_ctx == EvalCtx::Discard ? ConstAstVal{&unit_ast_val_} : *then_val; }
+        if (!then_live && else_live) { builder_.SetInsertPoint(else_end); return eval_ctx == EvalCtx::Discard ? ConstAstVal{&unit_ast_val_} : *else_val; }
         auto* merge_bb = llvm::BasicBlock::Create(ctx_, "br.merge", current_fn());
+        if (eval_ctx == EvalCtx::Discard) {
+            builder_.SetInsertPoint(then_end); builder_.CreateBr(merge_bb);
+            builder_.SetInsertPoint(else_end); builder_.CreateBr(merge_bb);
+            builder_.SetInsertPoint(merge_bb);
+            return ConstAstVal{&unit_ast_val_};
+        }
         return emit_join_lowered(then_end, *then_val, else_end, *else_val, merge_bb, "br.res");
     }
 
@@ -1167,7 +1167,8 @@ std::optional<LoweredVal> HybridLowerer::lower_dynamic_builtin(const Ast::Builti
     throw std::runtime_error("LlvmBackend: unhandled BuiltinKind");
 }
 
-std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool in_tail) {
+std::optional<LoweredVal> HybridLowerer::lower_builtin(
+    const Ast::BuiltinExpr& b, const Ast::Expr* expr, EvalCtx eval_ctx) {
     using K = Ast::BuiltinKind;
     bool handled = false;
     if (auto res = try_lower_static_frame_builtin(b, expr, handled); handled) {
@@ -1176,13 +1177,13 @@ std::optional<LoweredVal> HybridLowerer::lower_builtin(const Ast::BuiltinExpr& b
     if (b.kind == K::Deref || b.kind == K::Write || b.kind == K::Drop || b.kind == K::Move) {
         return lower_memory_builtin(b, expr);
     }
-    if (auto res = lower_control_builtin(b, expr, handled, in_tail); handled) {
+    if (auto res = lower_control_builtin(b, expr, handled, eval_ctx); handled) {
         return res;
     }
     return lower_dynamic_builtin(b);
 }
 
-std::optional<LoweredVal> HybridLowerer::lower_expr(const Ast::ExprPtr& expr, bool in_tail) {
+std::optional<LoweredVal> HybridLowerer::lower_expr(const Ast::ExprPtr& expr, EvalCtx eval_ctx) {
     if (!expr) {
         throw std::runtime_error("LlvmBackend: null ExprPtr");
     }
@@ -1210,7 +1211,7 @@ std::optional<LoweredVal> HybridLowerer::lower_expr(const Ast::ExprPtr& expr, bo
                 for (size_t i = 0; i < node.items.size(); ++i) {
                     const bool is_last = (i + 1 == node.items.size());
                     ScratchScope stmt_sc(*this);
-                    auto v = lower_expr(node.items[i], in_tail && is_last);
+                    auto v = lower_expr(node.items[i], is_last ? eval_ctx : EvalCtx::Discard);
                     if (!v) {
                         return std::nullopt;
                     }
@@ -1223,7 +1224,7 @@ std::optional<LoweredVal> HybridLowerer::lower_expr(const Ast::ExprPtr& expr, bo
                 return last;
             },
             [&](const Ast::BuiltinExpr& node) -> std::optional<LoweredVal> {
-                return lower_builtin(node, expr.get(), in_tail);
+                return lower_builtin(node, expr.get(), eval_ctx);
             },
         },
         expr->node);

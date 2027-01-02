@@ -302,7 +302,7 @@ llvm::Function* HybridLowerer::get_or_emit_sf_proto_fn(
         fn_ctx_.cur_sf_cp_fid = cp_fid;
         fn_ctx_.cur_sf_ptr = fn->getArg(sf_arg_idx);
         fn_ctx_.omit_break_store = omit_break_flag;
-        auto result = lower_expr(body, /*in_tail=*/!is_block_body);
+        auto result = lower_expr(body, is_block_body ? EvalCtx::Discard : EvalCtx::Tail);
         if (result.has_value() && !builder_.GetInsertBlock()->getTerminator()) {
             emit_fn_return(0, *result, /*skip_sret_store=*/is_block_body);
         }
@@ -317,8 +317,8 @@ std::optional<LoweredVal> HybridLowerer::emit_call_sf_proto(
     bool propagate_break,
     bool omit_break_arg,
     bool void_ret,
-    bool in_tail) {
-    if (in_tail && propagate_break && !omit_break_arg && !fn_ctx_.omit_break_store &&
+    EvalCtx eval_ctx) {
+    if (eval_ctx == EvalCtx::Tail && propagate_break && !omit_break_arg && !fn_ctx_.omit_break_store &&
         !void_ret && sret_shape_id == fn_ctx_.sret_shape_id &&
         sf_fn->getFunctionType() == current_fn()->getFunctionType()) {
         if (fn_ctx_.scratch_ops_counter > 0) {
@@ -686,7 +686,7 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
 }
 
 std::optional<LoweredVal> HybridLowerer::emit_monomorphic_proto_in_static_frame(
-    int32_t proto_id, const Ast::Expr* call_expr, bool in_tail) {
+    int32_t proto_id, const Ast::Expr* call_expr, EvalCtx eval_ctx) {
     const Ast::AstValue* av = lookup_proto_val(proto_id);
     if (!av) return std::nullopt;
     if (const auto* iv = std::get_if<Ast::IntrinsicVal>(&av->data)) {
@@ -702,7 +702,7 @@ std::optional<LoweredVal> HybridLowerer::emit_monomorphic_proto_in_static_frame(
         llvm::Function* sf_fn = get_or_emit_sf_proto_fn(
             fn_ctx_.cur_sf_id, fn_ctx_.cur_sf_block_expr, fn_ctx_.cur_sf_cp_fid, ap->ast, sret_shape_id);
         return emit_call_sf_proto(sf_fn, sret_shape_id, fn_ctx_.cur_sf_ptr, /*propagate_break=*/true,
-                                  /*omit_break_arg=*/false, /*void_ret=*/false, in_tail);
+                                  /*omit_break_arg=*/false, /*void_ret=*/false, eval_ctx);
     }
     return std::nullopt;
 }
