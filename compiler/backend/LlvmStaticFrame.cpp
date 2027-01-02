@@ -302,7 +302,7 @@ llvm::Function* HybridLowerer::get_or_emit_sf_proto_fn(
         fn_ctx_.cur_sf_cp_fid = cp_fid;
         fn_ctx_.cur_sf_ptr = fn->getArg(sf_arg_idx);
         fn_ctx_.omit_break_store = omit_break_flag;
-        auto result = lower_expr(body);
+        auto result = lower_expr(body, /*in_tail=*/!is_block_body);
         if (result.has_value() && !builder_.GetInsertBlock()->getTerminator()) {
             emit_fn_return(0, *result, /*skip_sret_store=*/is_block_body);
         }
@@ -310,13 +310,40 @@ llvm::Function* HybridLowerer::get_or_emit_sf_proto_fn(
     return fn;
 }
 
-LoweredVal HybridLowerer::emit_call_sf_proto(
+std::optional<LoweredVal> HybridLowerer::emit_call_sf_proto(
     llvm::Function* sf_fn,
     int32_t sret_shape_id,
     llvm::Value* this_sf_ptr,
     bool propagate_break,
     bool omit_break_arg,
-    bool void_ret) {
+    bool void_ret,
+    bool in_tail) {
+    if (in_tail && propagate_break && !omit_break_arg && !fn_ctx_.omit_break_store &&
+        !void_ret && sret_shape_id == fn_ctx_.sret_shape_id &&
+        sf_fn->getFunctionType() == current_fn()->getFunctionType()) {
+        if (fn_ctx_.scratch_ops_counter > 0) {
+            builder_.CreateCall(
+                rt_fn("lang_rt_scratch_reset", void_ty_, {ptr_ty_, ptr_ty_}),
+                {rt_ctx_arg(), get_or_create_entry_mark()});
+        }
+        std::vector<llvm::Value*> call_args;
+        call_args.reserve(sret_shape_id > 0 ? 4u : 3u);
+        call_args.push_back(rt_ctx_arg());
+        call_args.push_back(out_is_break_arg());
+        if (sret_shape_id > 0) {
+            call_args.push_back(current_fn()->getArg(2));
+        }
+        call_args.push_back(this_sf_ptr);
+        llvm::CallInst* ci = builder_.CreateCall(sf_fn, call_args);
+        ci->setTailCall(true);
+        if (sret_shape_id > 0) {
+            builder_.CreateRetVoid();
+        } else {
+            builder_.CreateRet(ci);
+        }
+        return std::nullopt;
+    }
+
     std::vector<llvm::Value*> call_args;
     call_args.reserve(sret_shape_id > 0 ? 4u : 3u);
     call_args.push_back(rt_ctx_arg());
@@ -408,7 +435,7 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
     }
 
     // Call @lang_sf_proto_<N> with propagate_break=false: this #block absorbs any #break.
-    LoweredVal break_val = emit_call_sf_proto(
+    LoweredVal break_val = *emit_call_sf_proto(
         sf_fn, sret_shape_id, this_sf, /*propagate_break=*/false,
         /*omit_break_arg=*/omit_break, /*void_ret=*/void_block_body);
 
@@ -659,7 +686,7 @@ std::optional<LoweredVal> HybridLowerer::emit_block_unified(
 }
 
 std::optional<LoweredVal> HybridLowerer::emit_monomorphic_proto_in_static_frame(
-    int32_t proto_id, const Ast::Expr* call_expr) {
+    int32_t proto_id, const Ast::Expr* call_expr, bool in_tail) {
     const Ast::AstValue* av = lookup_proto_val(proto_id);
     if (!av) return std::nullopt;
     if (const auto* iv = std::get_if<Ast::IntrinsicVal>(&av->data)) {
@@ -674,7 +701,8 @@ std::optional<LoweredVal> HybridLowerer::emit_monomorphic_proto_in_static_frame(
         const int32_t sret_shape_id = compute_proto_sret_shape(fn_ctx_.cur_sf_block_expr, ap->ast.get());
         llvm::Function* sf_fn = get_or_emit_sf_proto_fn(
             fn_ctx_.cur_sf_id, fn_ctx_.cur_sf_block_expr, fn_ctx_.cur_sf_cp_fid, ap->ast, sret_shape_id);
-        return emit_call_sf_proto(sf_fn, sret_shape_id, fn_ctx_.cur_sf_ptr, /*propagate_break=*/true);
+        return emit_call_sf_proto(sf_fn, sret_shape_id, fn_ctx_.cur_sf_ptr, /*propagate_break=*/true,
+                                  /*omit_break_arg=*/false, /*void_ret=*/false, in_tail);
     }
     return std::nullopt;
 }

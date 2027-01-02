@@ -197,10 +197,11 @@ private:
     llvm::Function* try_monomorphic_target(const Ast::Expr* expr, int branch_idx = 0);
     bool emit_proto_expr_side_effects(const Ast::ExprPtr& proto_expr);
     std::optional<LoweredVal> emit_eval_proto_expr(
-        const Ast::ExprPtr& proto_expr, const Ast::Expr* call_expr, int branch_idx = 0);
+        const Ast::ExprPtr& proto_expr, const Ast::Expr* call_expr, int branch_idx = 0, bool in_tail = false);
     std::optional<LoweredVal> try_lower_static_frame_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled);
     std::optional<LoweredVal> lower_memory_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr);
-    std::optional<LoweredVal> lower_control_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled);
+    std::optional<LoweredVal> lower_control_builtin(
+        const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool& handled, bool in_tail = false);
     struct PackedBlockSeeds {
         llvm::Value* count = nullptr;
         llvm::Value* syms = nullptr;
@@ -209,8 +210,8 @@ private:
     };
     PackedBlockSeeds emit_pack_block_seeds(llvm::ArrayRef<LoweredVal> seed_args);
     std::optional<LoweredVal> lower_dynamic_builtin(const Ast::BuiltinExpr& b);
-    std::optional<LoweredVal> lower_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr);
-    std::optional<LoweredVal> lower_expr(const Ast::ExprPtr& expr);
+    std::optional<LoweredVal> lower_builtin(const Ast::BuiltinExpr& b, const Ast::Expr* expr, bool in_tail = false);
+    std::optional<LoweredVal> lower_expr(const Ast::ExprPtr& expr, bool in_tail = false);
 
     // Constant table & .rodata static shapes (LlvmConstTable.cpp)
     llvm::GlobalVariable* create_rodata_global(
@@ -282,13 +283,14 @@ private:
         bool is_block_body = false,
         bool omit_break_flag = false,
         bool void_block_body = false);
-    LoweredVal emit_call_sf_proto(
+    std::optional<LoweredVal> emit_call_sf_proto(
         llvm::Function* sf_fn,
         int32_t sret_shape_id,
         llvm::Value* this_sf_ptr,
         bool propagate_break,
         bool omit_break_arg = false,
-        bool void_ret = false);
+        bool void_ret = false,
+        bool in_tail = false);
     llvm::Value* emit_static_block_placed(
         const Ast::BuiltinExpr& b,
         const Ast::Expr* block_expr,
@@ -302,7 +304,8 @@ private:
     std::optional<LoweredVal> emit_block_unified(
         const Ast::BuiltinExpr& b,
         const Ast::Expr* expr);
-    std::optional<LoweredVal> emit_monomorphic_proto_in_static_frame(int32_t proto_id, const Ast::Expr* call_expr);
+    std::optional<LoweredVal> emit_monomorphic_proto_in_static_frame(
+        int32_t proto_id, const Ast::Expr* call_expr, bool in_tail = false);
 
     llvm::LLVMContext& ctx_;
     llvm::Module& mod_;
