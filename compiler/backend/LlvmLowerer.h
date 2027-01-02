@@ -280,13 +280,15 @@ private:
         const Ast::ExprPtr& body,
         int32_t sret_shape_id,
         bool is_block_body = false,
-        bool omit_break_flag = false);
+        bool omit_break_flag = false,
+        bool void_block_body = false);
     LoweredVal emit_call_sf_proto(
         llvm::Function* sf_fn,
         int32_t sret_shape_id,
         llvm::Value* this_sf_ptr,
         bool propagate_break,
-        bool omit_break_arg = false);
+        bool omit_break_arg = false,
+        bool void_ret = false);
     llvm::Value* emit_static_block_placed(
         const Ast::BuiltinExpr& b,
         const Ast::Expr* block_expr,

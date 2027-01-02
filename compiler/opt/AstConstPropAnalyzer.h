@@ -251,6 +251,7 @@ private:
         if (ins) return;
         FrameSummary& c = it->second;
         c.frame_escaped = c.frame_escaped || s.frame_escaped;
+        c.has_break = c.has_break || s.has_break;
         if (c.is_static_layout && s.is_static_layout && c.frame_id == s.frame_id && c.body_size == s.body_size &&
             c.body_align == s.body_align && c.closed_shape == s.closed_shape && c.closed_src_offsets == s.closed_src_offsets &&
             c.seed_offsets == s.seed_offsets && c.seed_shapes == s.seed_shapes && c.break_shape == s.break_shape) {

@@ -637,7 +637,8 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> arg
                           done.dyn.open_shape.align ? done.dyn.open_shape.align : 1, nullptr, {},
                           done.is_closed_world() ? std::move(seed_offsets) : std::vector<uint64_t>{},
                           done.is_closed_world() ? std::move(seed_shapes) : std::vector<const ShapeLayout*>{},
-                          done.break_acc.shape_layout(rt.shapes), blk_escaped};
+                          done.break_acc.shape_layout(rt.shapes), blk_escaped,
+                          !done.is_closed_world() || !done.break_acc.is_bottom()};
 
         if (done.flow == FlowState::Unreachable && done.break_acc.is_bottom()) {
             escape.mark_frame_escaped(done.frame_id);

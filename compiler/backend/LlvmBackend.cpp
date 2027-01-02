@@ -192,19 +192,23 @@ void HybridLowerer::emit_return(uint8_t is_break, llvm::Value* lang_val) {
 }
 
 void HybridLowerer::emit_fn_return(uint8_t is_break, const LoweredVal& val, bool skip_sret_store) {
-    if (fn_ctx_.sret_shape_id > 0) {
-        if (!skip_sret_store) {
-            emit_store_lowered_to_ptr(current_fn()->getArg(2), fn_ctx_.sret_shape_id, val);
-        }
+    const bool is_void = current_fn()->getReturnType()->isVoidTy();
+    if (is_void && fn_ctx_.sret_shape_id == 0 && !skip_sret_store) {
+        emit_trap("unreachable #break in no-break block");
+        return;
+    }
+    const bool no_commit = is_void || skip_sret_store || std::holds_alternative<ConstAstVal>(val);
+    if (fn_ctx_.sret_shape_id > 0 && !skip_sret_store) {
+        emit_store_lowered_to_ptr(current_fn()->getArg(2), fn_ctx_.sret_shape_id, val);
+    }
+    if (no_commit) {
         if (fn_ctx_.scratch_ops_counter > 0) {
-            builder_.CreateCall(
-                rt_fn("lang_rt_scratch_reset", void_ty_, {ptr_ty_, ptr_ty_}),
-                {rt_ctx_arg(), get_or_create_entry_mark()});
+            builder_.CreateCall(rt_fn("lang_rt_scratch_reset", void_ty_, {ptr_ty_, ptr_ty_}),
+                                {rt_ctx_arg(), get_or_create_entry_mark()});
         }
-        if (!fn_ctx_.omit_break_store) {
-            builder_.CreateStore(llvm::ConstantInt::get(i8_ty_, is_break), out_is_break_arg());
-        }
-        builder_.CreateRetVoid();
+        if (!fn_ctx_.omit_break_store) builder_.CreateStore(llvm::ConstantInt::get(i8_ty_, is_break), out_is_break_arg());
+        if (is_void) builder_.CreateRetVoid();
+        else builder_.CreateRet(skip_sret_store ? static_cast<llvm::Value*>(llvm::UndefValue::get(lang_val_ty_)) : materialize_dyn(val));
         return;
     }
     emit_return(is_break, materialize_dyn(val));

@@ -2458,11 +2458,12 @@ void test_mem_proofs_must_hold_and_rhs_shape() {
     auto w_top = write_of(make_this_field("a"), unknown_rhs);
     auto d_uninit = deref_of(make_this_field("u2"));
 
+    auto shape_raw8 = [] { return Ast::make_expr<Ast::BuiltinExpr>(K::Shape, std::vector<Ast::ExprPtr>{make_raw8(0)}); };
     auto body = Ast::make_expr<Ast::SequenceExpr>(std::vector<Ast::ExprPtr>{
         make_bind("a", make_raw8(1), 1),
         Ast::make_expr<Ast::BuiltinExpr>(K::Bind, std::vector<Ast::ExprPtr>{
             Ast::make_symbol_expr("u"),
-            Ast::make_expr<Ast::BuiltinExpr>(K::Allocate, std::vector<Ast::ExprPtr>{make_raw8(0), make_raw1(1)}),
+            Ast::make_expr<Ast::BuiltinExpr>(K::Allocate, std::vector<Ast::ExprPtr>{shape_raw8(), make_raw1(1)}),
         }),
         w_uninit,
         d_live,
@@ -2470,13 +2471,16 @@ void test_mem_proofs_must_hold_and_rhs_shape() {
         w_top,
         Ast::make_expr<Ast::BuiltinExpr>(K::Bind, std::vector<Ast::ExprPtr>{
             Ast::make_symbol_expr("u2"),
-            Ast::make_expr<Ast::BuiltinExpr>(K::Allocate, std::vector<Ast::ExprPtr>{make_raw8(0), make_raw1(1)}),
+            Ast::make_expr<Ast::BuiltinExpr>(K::Allocate, std::vector<Ast::ExprPtr>{shape_raw8(), make_raw1(1)}),
         }),
         d_uninit,
         Ast::make_expr<Ast::BuiltinExpr>(K::Break, std::vector<Ast::ExprPtr>{make_raw8(0)}),
     });
+    auto proto_body = Ast::make_expr<Ast::BuiltinExpr>(K::Proto, std::vector<Ast::ExprPtr>{
+        Ast::make_expr<Ast::ValueExpr>(Ast::AstValue(Ast::AstProtoVal{body})),
+    });
     auto blk = Ast::make_expr<Ast::BuiltinExpr>(K::Block, std::vector<Ast::ExprPtr>{
-        make_proto(body), make_raw1(0),
+        proto_body, make_raw1(0),
     });
 
     auto an = Opt::analyze_ast(blk);

@@ -188,6 +188,7 @@ struct FrameSummary {
     std::vector<const Runtime::ShapeLayout*> seed_shapes;
     const Runtime::ShapeLayout* break_shape = nullptr;
     bool frame_escaped = true;
+    bool has_break = true;
 };
 
 struct ExprInfo {
