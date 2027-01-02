@@ -1,12 +1,12 @@
 #include "../ast/AstCodec.h"
+#include "../utility/Overloaded.h"
 #include "TestHelpers.h"
-#include <tuple>
 
 #include <cassert>
 #include <cstdint>
 #include <iostream>
-#include <stdexcept>
 #include <string>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -15,8 +15,10 @@ using namespace reverSilly::Lang::Ast;
 namespace {
 
 using reverSilly::Lang::TestHelpers::expect_throws;
+using reverSilly::Lang::Utility::Overloaded;
 
-template <class... Ts> struct overloaded : Ts... { using Ts::operator()...; };
+template <class... Ts>
+using overloaded = Overloaded<Ts...>;
 
 bool eq_shape(const AstShape& a, const AstShape& b);
 bool eq_value(const AstValue& a, const AstValue& b);

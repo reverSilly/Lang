@@ -4,13 +4,14 @@
 #include "../eval/Evaluator.h"
 #include "../parser/Layer0.h"
 #include "../runtime/Runtime.h"
+#include "TestHelpers.h"
 
 #include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <iostream>
-#include <stdexcept>
 #include <string>
 
 using namespace reverSilly::Lang::Ast;
@@ -18,6 +19,7 @@ using namespace reverSilly::Lang::Parser;
 using namespace reverSilly::Lang::Runtime;
 using namespace reverSilly::Lang::Caps;
 using namespace reverSilly::Lang::Eval;
+using reverSilly::Lang::TestHelpers::expect_throws;
 
 static Value make_abi(RuntimeContext& rt, uint64_t args_s, uint64_t ret_s) {
     FrameDesc* tmp = rt.active_coro->push_frame();
@@ -210,50 +212,42 @@ static void test_ffi_f64_tag_struct_by_value_and_layout_check() {
     int32_t rem = rt.as<int32_t>(rt.deref(rt.field(d_slot, rt.symbols.intern("rem"))));
     assert(quot == 3 && rem == 2);
 
+    auto check_err = [&](const char* src, std::initializer_list<const char*> needles) {
+        bool threw = false;
+        try {
+            (void)ev.run(fe.parse(src));
+        } catch (const std::runtime_error& e) {
+            threw = true;
+            std::string_view msg = e.what();
+            for (const char* n : needles) {
+                assert(msg.find(n) != std::string_view::npos);
+            }
+        }
+        assert(threw);
+    };
+
     // 3. Shape mismatch on argument must throw with readable expected vs actual Shape
-    bool arg_threw = false;
-    try {
-        (void)ev.run(fe.parse(R"(
-            #drop(#field(#this, numer)) ;
-            #bind(numer, #allocate_val(#deref(#field(#this, Z)), #deref(#field(#this, F)))) ;
-            #evaluate(#proto(#deref(#field(#this, c_div))))
-        )"));
-    } catch (const std::runtime_error& e) {
-        std::string msg = e.what();
-        assert(msg.find("expected raw4") != std::string::npos);
-        assert(msg.find("got raw8") != std::string::npos);
-        arg_threw = true;
-    }
-    assert(arg_threw);
+    check_err(R"(
+        #drop(#field(#this, numer)) ;
+        #bind(numer, #allocate_val(#deref(#field(#this, Z)), #deref(#field(#this, F)))) ;
+        #evaluate(#proto(#deref(#field(#this, c_div))))
+    )", {"expected raw4", "got raw8"});
 
     // 3b. Passing a Pointer where raw4 is expected must report "got Pointer"
-    bool ptr_arg_threw = false;
-    try {
-        (void)ev.run(fe.parse(R"(
-            #drop(#field(#this, numer)) ;
-            #bind(numer, #allocate_val(#field(#this, Z), #deref(#field(#this, F)))) ;
-            #evaluate(#proto(#deref(#field(#this, c_div))))
-        )"));
-    } catch (const std::runtime_error& e) {
-        std::string msg = e.what();
-        assert(msg.find("expected raw4") != std::string::npos);
-        assert(msg.find("got Pointer") != std::string::npos);
-        ptr_arg_threw = true;
-    }
-    assert(ptr_arg_threw);
+    check_err(R"(
+        #drop(#field(#this, numer)) ;
+        #bind(numer, #allocate_val(#field(#this, Z), #deref(#field(#this, F)))) ;
+        #evaluate(#proto(#deref(#field(#this, c_div))))
+    )", {"expected raw4", "got Pointer"});
 
     // 4. Non-C-ABI packed struct layout must be rejected eagerly by extern_symbol
-    bool layout_threw = false;
-    try {
+    expect_throws([&]() {
         (void)ev.run(fe.parse(R"(
             #bind(name, #allocate_val(#deref(#field(#this, sym_div)), #deref(#field(#this, F)))) ;
             #bind(abi, #allocate_val(#deref(#field(#this, abi_bad_packed)), #deref(#field(#this, F)))) ;
             #evaluate(#deref(#field(#field(#field(#this, capabilities), ffi), extern_symbol)))
         )"));
-    } catch (const std::runtime_error&) {
-        layout_threw = true;
-    }
-    assert(layout_threw);
+    }, "packed struct ABI rejected by extern_symbol");
 }
 
 static int32_t sample_add_i32(int32_t a, int32_t b) { return a + b; }
@@ -268,14 +262,7 @@ static void test_ffi_bind_ptr_two_stage_indirect_call() {
         {rt.symbols.intern("0"), rt.shapes.raw4_shape, 0},
         {rt.symbols.intern("1"), rt.shapes.raw4_shape, 0},
     });
-    FrameDesc* tmp = rt.active_coro->push_frame();
-    auto v_args = rt.make_pointer(PointerLayout{add_args, rt.shapes.shape_meta, 0});
-    tmp->bind(rt.symbols.intern("args"), tmp->allocate_val(v_args.shape_addr, rt.bytes(v_args), false));
-    auto v_ret = rt.make_pointer(PointerLayout{rt.shapes.raw4_shape, rt.shapes.shape_meta, 0});
-    tmp->bind(rt.symbols.intern("ret"), tmp->allocate_val(v_ret.shape_addr, rt.bytes(v_ret), false));
-    auto v_cc = rt.make_symbol(rt.symbols.intern("c"));
-    tmp->bind(rt.symbols.intern("cc"), tmp->allocate_val(v_cc.shape_addr, rt.bytes(v_cc), false));
-    Value abi_add = rt.deref(rt.active_coro->close_current_frame(rt.shapes, false));
+    Value abi_add = make_abi(rt, add_args, rt.shapes.raw4_shape);
 
     FrameDesc* root = rt.current_frame();
     root->bind(rt.symbols.intern("abi_add"), rt.allocate_val(abi_add, false));
@@ -314,13 +301,7 @@ static void test_ffi_bind_ptr_two_stage_indirect_call() {
     assert(std::holds_alternative<FfiBindPtrVal>(lifted_binder.data));
 
     Value bound_v = rt.deref(root->field(rt.symbols.intern("bound_fn")));
-    bool bound_rejected = false;
-    try {
-        (void)reify_ast_value(rt, bound_v);
-    } catch (const std::runtime_error&) {
-        bound_rejected = true;
-    }
-    assert(bound_rejected);
+    expect_throws([&]() { (void)reify_ast_value(rt, bound_v); }, "reify NativeProto bound_fn");
 }
 
 static void test_ffi_extern_load_time_materialization() {
@@ -386,13 +367,8 @@ static void test_ffi_extern_load_time_materialization() {
         assert(cached_p.has_value());
         const PrototypeObject* pobj = rt.prototypes.get(*cached_p);
         assert(std::holds_alternative<NativeProto>(pobj->payload));
-        bool reify_rejected = false;
-        try {
-            (void)reify_ast_value(rt, rt.make_proto(*cached_p));
-        } catch (const std::runtime_error&) {
-            reify_rejected = true;
-        }
-        assert(reify_rejected);
+        expect_throws([&]() { (void)reify_ast_value(rt, rt.make_proto(*cached_p)); },
+                      "reify materialized NativeProto");
     }
 
     // 2. Missing symbol MUST fail when instantiated via #proto(desc).
@@ -404,13 +380,7 @@ static void test_ffi_extern_load_time_materialization() {
 
         RuntimeContext rt;
         Evaluator ev(rt);
-        bool failed_at_proto = false;
-        try {
-            (void)ev.run(bad_inst);
-        } catch (const std::runtime_error&) {
-            failed_at_proto = true;
-        }
-        assert(failed_at_proto);
+        expect_throws([&]() { (void)ev.run(bad_inst); }, "missing ffi symbol at #proto");
     }
 }
 

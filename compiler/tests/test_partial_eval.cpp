@@ -187,23 +187,8 @@ void test_cross_frame_lookup_folding() {
     assert(run(wrapped) == 77 && run(pe.root) == 77);
     // The lookup #block inside `inner` should fold into `#field(#deref(#field(#this, __parent)), target)`.
     // Only the `mid` and `inner` #blocks remain (2 total, down from 3).
-    auto count_blocks = [](const auto& self, const ExprPtr& e) -> size_t {
-        if (!e) return 0;
-        size_t n = 0;
-        if (const auto* b = std::get_if<BuiltinExpr>(&e->node)) {
-            if (b->kind == BuiltinKind::Block) ++n;
-            for (const auto& arg : b->args) n += self(self, arg);
-        } else if (const auto* s = std::get_if<SequenceExpr>(&e->node)) {
-            for (const auto& item : s->items) n += self(self, item);
-        } else if (const auto* v = std::get_if<ValueExpr>(&e->node)) {
-            if (const auto* ap = std::get_if<AstProtoVal>(&v->value.data); ap && ap->ast) {
-                n += self(self, ap->ast);
-            }
-        }
-        return n;
-    };
-    assert(count_blocks(count_blocks, wrapped) == 3);
-    assert(count_blocks(count_blocks, pe.root) == 2);
+    assert(count_builtin(wrapped, BuiltinKind::Block) == 3);
+    assert(count_builtin(pe.root, BuiltinKind::Block) == 2);
 }
 
 } // namespace

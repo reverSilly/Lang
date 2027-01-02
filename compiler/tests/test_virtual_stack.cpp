@@ -1,12 +1,13 @@
 #include "../utility/VirtualStack.h"
+#include "TestHelpers.h"
 
 #include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
-#include <stdexcept>
 #include <utility>
 
+using reverSilly::Lang::TestHelpers::expect_throws;
 using reverSilly::Lang::Utility::VirtualStack;
 
 int main() {
@@ -75,13 +76,7 @@ int main() {
     assert(st.used() == 0);
 
     // 8. Overflow throws std::runtime_error cleanly
-    bool threw = false;
-    try {
-        (void)st.alloc(st.capacity() + 1, 1);
-    } catch (const std::runtime_error&) {
-        threw = true;
-    }
-    assert(threw);
+    expect_throws([&] { (void)st.alloc(st.capacity() + 1, 1); }, "VirtualStack overflow");
 
     // 9. Move semantics preserve fixed base address & committed watermark
     uint8_t* orig_base = st.base();

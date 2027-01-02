@@ -4,6 +4,7 @@
 #include "../eval/Evaluator.h"
 #include "../parser/Layer0.h"
 #include "../runtime/Runtime.h"
+#include "TestHelpers.h"
 
 #include <cassert>
 #include <cstdint>
@@ -16,6 +17,8 @@ using namespace reverSilly::Lang::Parser;
 using namespace reverSilly::Lang::Runtime;
 using namespace reverSilly::Lang::Caps;
 using namespace reverSilly::Lang::Eval;
+using reverSilly::Lang::TestHelpers::expect_throws;
+using reverSilly::Lang::TestHelpers::expect_throws_msg;
 
 static void test_io_read_write_and_symbols_intern() {
     RuntimeContext rt;
@@ -24,6 +27,10 @@ static void test_io_read_write_and_symbols_intern() {
     Frontend fe;
 
     const std::string tmp_path = "tmp_cap_io_test.txt";
+    struct TempFileGuard {
+        const char* path;
+        ~TempFileGuard() { std::remove(path); }
+    } tmp_guard{tmp_path.c_str()};
     const std::string payload = "hello_lang_cap_io";
 
     auto* rf = rt.current_frame();
@@ -42,8 +49,6 @@ static void test_io_read_write_and_symbols_intern() {
         #bind(bytes, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), io), read_file))), #deref(#field(#this, F)))) ;
         #evaluate(#proto(#deref(#field(#field(#field(#this, capabilities), symbols), intern_bytes))))
     )"));
-
-    std::remove(tmp_path.c_str());
 
     assert(sym_val.shape_addr == rt.shapes.symbol_shape);
     assert(rt.symbols.name(rt.as<SymbolId>(sym_val)) == payload);
@@ -276,7 +281,7 @@ static void test_prototype_factory_intrinsics() {
     bind_val("f64_b", rt.push<double>(rt.shapes.raw8_shape, 2.5));
     bind_val("f32_a", rt.push<float>(rt.shapes.raw4_shape, 1.5f));
 
-    // 1. sdiv(-10, 3) == -3, srem(-10, 3) == -1 (4B signed) + verify IntrinsicProto variant
+    // 1. sdiv(-10, 3) == -3 (4B signed) + verify IntrinsicProto variant
     Value sdiv_res = ev.run(fe.parse(R"(
         #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
         #bind(T, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), true)), #deref(#field(#this, F)))) ;
@@ -356,7 +361,7 @@ static void test_prototype_factory_intrinsics() {
     assert(f2i_res.shape_addr == rt.shapes.raw4_shape);
     assert(rt.as<int32_t>(f2i_res) == 7);
 
-    // 4. Bitwise & arithmetic shr: (-10 >> 1) == -5, bit_xor, eq_bytes
+    // 4. Arithmetic shr: (-10 >> 3) == -2
     Value ashr_res = ev.run(fe.parse(R"(
         #drop(#field(#this, width)) ; #drop(#field(#this, lhs)) ; #drop(#field(#this, rhs)) ;
         #bind(width, #allocate_val(#deref(#field(#this, W4)), #deref(#field(#this, F)))) ;
@@ -501,13 +506,9 @@ static void test_stageable_runtime_intrinsics_and_intern_shape() {
             target_rt.active_coro->drop_in_chain(target_rt.current_frame()->field(target_rt.symbols.intern("shape")));
             trf->bind(target_rt.symbols.intern("shape"),
                       target_rt.allocate_val(target_rt.push(target_rt.shapes.shape_meta, bad_sl), false));
-            bool threw = false;
-            try {
+            expect_throws([&]() {
                 (void)ev.run(fe.parse("#evaluate(#proto(#deref(#field(#field(#this, sh), intern_shape))))"));
-            } catch (const std::runtime_error&) {
-                threw = true;
-            }
-            assert(threw);
+            }, "intern_shape invalid layout");
         };
 
         expect_intern_throws(ShapeLayout{8, 0, FieldMapInline{}}); // align == 0
@@ -542,31 +543,12 @@ static void test_backends_interpreter_run_isolation() {
     // 2. Stageability negative tests (capabilities isolation in backends.interpreter.run is covered in tests/test_ast_build.lang)
     auto* rf = rt.current_frame();
     // Stageability negative tests: reify_ast_value strictly rejects Pointer, Handle, and NativeProto (capabilities)
-    {
-        bool ptr_rejected = false;
-        try {
-            (void)reify_ast_value(rt, rt.make_pointer(rf->field(rt.symbols.intern("capabilities"))));
-        } catch (const std::runtime_error&) {
-            ptr_rejected = true;
-        }
-        assert(ptr_rejected);
-
-        bool handle_rejected = false;
-        try {
-            (void)reify_ast_value(rt, rt.make_handle(12345));
-        } catch (const std::runtime_error&) {
-            handle_rejected = true;
-        }
-        assert(handle_rejected);
-
-        bool caps_rejected = false;
-        try {
-            (void)reify_ast_value(rt, rt.deref(rf->field(rt.symbols.intern("capabilities"))));
-        } catch (const std::runtime_error&) {
-            caps_rejected = true;
-        }
-        assert(caps_rejected);
-    }
+    expect_throws([&]() { (void)reify_ast_value(rt, rt.make_pointer(rf->field(rt.symbols.intern("capabilities")))); },
+                  "reify Pointer");
+    expect_throws([&]() { (void)reify_ast_value(rt, rt.make_handle(12345)); },
+                  "reify Handle");
+    expect_throws([&]() { (void)reify_ast_value(rt, rt.deref(rf->field(rt.symbols.intern("capabilities")))); },
+                  "reify capabilities/NativeProto");
 }
 
 
@@ -616,8 +598,7 @@ static void test_backends_interpreter_emit() {
     assert(magic == "LANGPK02");
 
     // 2. Reject unsupported options.kind
-    bool bad_kind_rejected = false;
-    try {
+    expect_throws([&]() {
         (void)ev.run(fe.parse(R"(
             #bind(F, #allocate_val(#deref(#field(#field(#field(#this, capabilities), constants), false)), #deref(#field(#field(#field(#this, capabilities), constants), false)))) ;
             #bind(arena, #allocate_val(#evaluate(#deref(#field(#field(#field(#this, capabilities), ast), new_arena))), #deref(#field(#this, F)))) ;
@@ -627,10 +608,7 @@ static void test_backends_interpreter_emit() {
             #bind(options, #allocate_val(#block(^( #bind(kind, #allocate_val(object, #deref(#field(#deref(#field(#this, __parent)), F)))) ; #drop(#field(#this, __parent)) ), #deref(#field(#this, F)), __parent, #this, #deref(#field(#this, F))), #deref(#field(#this, F)))) ;
             #evaluate(#deref(#field(#field(#field(#field(#this, capabilities), backends), interpreter), emit)))
         )"));
-    } catch (const std::runtime_error&) {
-        bad_kind_rejected = true;
-    }
-    assert(bad_kind_rejected);
+    }, "unsupported options.kind");
 }
 
 static void test_opt_module_partial_eval_and_analysis() {
@@ -710,8 +688,7 @@ static void test_opt_module_partial_eval_and_analysis() {
     const std::string src_trap = "#deref(#field(#this, missing_slot))";
     rt.current_frame()->bind(rt.symbols.intern("src_trap"),
              rt.allocate_val(rt.make_raw_bytes(src_trap.data(), src_trap.size()), false));
-    bool bad_policy_rejected = false;
-    try {
+    expect_throws_msg([&]() {
         (void)ev.run(fe.parse(R"(
             #drop(#field(#this, src)) ; #drop(#field(#this, ast)) ;
             #bind(src, #allocate_val(#deref(#field(#this, src_trap)), #deref(#field(#this, F)))) ;
@@ -719,22 +696,15 @@ static void test_opt_module_partial_eval_and_analysis() {
             #bind(options, #block(#deref(#field(#this, p_opt_bad_tp)), #deref(#field(#this, F)), __parent, #this, #deref(#field(#this, F)))) ;
             #evaluate(#deref(#field(#field(#field(#this, capabilities), opt), analyze)))
         )"));
-    } catch (const std::runtime_error& e) {
-        bad_policy_rejected = std::string(e.what()).find("unsupported options.trap_policy") != std::string::npos;
-    }
-    assert(bad_policy_rejected);
+    }, "unsupported options.trap_policy", "invalid options.trap_policy");
 
-    bool trap_rejected = false;
-    try {
+    expect_throws_msg([&]() {
         (void)ev.run(fe.parse(R"(
             #drop(#field(#this, options)) ;
             #bind(options, #block(#deref(#field(#this, p_opt_reject)), #deref(#field(#this, F)), __parent, #this, #deref(#field(#this, F)))) ;
             #evaluate(#deref(#field(#field(#field(#this, capabilities), opt), analyze)))
         )"));
-    } catch (const std::runtime_error& e) {
-        trap_rejected = std::string(e.what()).find("capabilities.opt.analyze:") != std::string::npos;
-    }
-    assert(trap_rejected);
+    }, "capabilities.opt.analyze:", "trap_policy = reject");
 
     // 4. RFC-010 Slice 4: split capabilities.opt.analyze / rewrite / release_analysis + root mismatch & released handle checks
     Value split_eval = ev.run(fe.parse(R"(
@@ -750,29 +720,21 @@ static void test_opt_module_partial_eval_and_analysis() {
     assert(rt.as<uint8_t>(split_eval) == 0);
 
     // Root mismatch: the analysis for #shape(hello) cannot rewrite the earlier hello root.
-    bool cap_mismatch = false;
-    try {
+    expect_throws_msg([&]() {
         (void)ev.run(fe.parse(R"(
             #drop(#field(#this, ast)) ;
             #bind(ast, #allocate_val(#deref(#field(#field(#this, r1), ast)), #deref(#field(#this, F)))) ;
             #evaluate(#deref(#field(#field(#field(#this, capabilities), opt), rewrite)))
         )"));
-    } catch (const std::runtime_error& e) {
-        cap_mismatch = std::string(e.what()).find("does not match AST root") != std::string::npos;
-    }
-    assert(cap_mismatch);
+    }, "does not match AST root", "opt.rewrite root mismatch");
 
     // Release handle, then using it must throw "already released"
-    bool cap_released = false;
-    try {
+    expect_throws_msg([&]() {
         (void)ev.run(fe.parse(R"(
             #evaluate(#deref(#field(#field(#field(#this, capabilities), opt), release_analysis))) ;
             #evaluate(#deref(#field(#field(#field(#this, capabilities), opt), rewrite)))
         )"));
-    } catch (const std::runtime_error& e) {
-        cap_released = std::string(e.what()).find("already released") != std::string::npos;
-    }
-    assert(cap_released);
+    }, "already released", "opt.rewrite after release_analysis");
 
     (void)ev.run(fe.parse(R"(
         #evaluate(#deref(#field(#field(#field(#this, capabilities), ast), destroy_arena))) ;

@@ -16,7 +16,6 @@ using namespace reverSilly::Lang;
 namespace {
 
 using namespace TestHelpers;
-using TestHelpers::make_bind;
 
 Opt::ConstPropAnalysis run_cp(const Ast::ExprPtr& root) {
     Opt::ConstPropOptions opts;
