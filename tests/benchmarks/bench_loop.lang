@@ -11,31 +11,32 @@ assert_true := ^(
     ok if $.cond else #deref(#field(#this, __assertion_failed__))
 ) ;
 
-limit := 251 ;
-count := #allocate_val(0, $.T_raw) ;
-sum   := #allocate_val(0, $.T_raw) ;
-n     := #allocate_val(2, $.T_raw) ;
+res := {
+    limit := 251 ;
+    count := #allocate_val(0, $.T_raw) ;
+    sum   := #allocate_val(0, $.T_raw) ;
+    n     := #allocate_val(2, $.T_raw) ;
 
-(
-    is_prime := #allocate_val(1, $.T_raw) ;
-    d        := #allocate_val(2, $.T_raw) ;
-    (
-        m := #allocate_val($.d * $.d, $.T_raw) ;
-        (.m = $.m + $.d) while ($.m < $.n) ;
-        (.is_prime = 0) if ($.m == $.n) else ok ;
-        #drop(.m) ;
-        .d = $.d + 1
-    ) while (($.d * $.d < $.n + 1) if ($.is_prime == 1) else false) ;
-    (
-        .count = $.count + 1 ;
-        .sum   = $.sum + $.n
-    ) if ($.is_prime == 1) else ok ;
-    #drop(.is_prime) ;
-    #drop(.d) ;
-    .n = $.n + 1
-) while ($.n < $.limit) ;
+    {
+        is_prime := #allocate_val(1, $.T_raw) ;
+        d        := #allocate_val(2, $.T_raw) ;
+        {
+            m := #allocate_val($.d * $.d, $.T_raw) ;
+            { .m = $.m + $.d } while ($.m < $.n) ;
+            { .is_prime = 0 } if ($.m == $.n) else ok ;
+            .d = $.d + 1
+        } while (($.d * $.d < $.n + 1) if ($.is_prime == 1) else false) ;
+        {
+            .count = $.count + 1 ;
+            .sum   = $.sum + $.n
+        } if ($.is_prime == 1) else ok ;
+        .n = $.n + 1
+    } while ($.n < $.limit) ;
 
-cond := $.count == 53 ;   #evaluate($.assert_true) ; #drop(.cond) ;
-cond := $.sum   == 5830 ; #evaluate($.assert_true) ; #drop(.cond) ;
+    { count := $.count ; sum := $.sum }
+} ;
+
+cond := $.res.count == 53 ;   #evaluate($.assert_true) ; #drop(.cond) ;
+cond := $.res.sum   == 5830 ; #evaluate($.assert_true) ; #drop(.cond) ;
 
 bench_loop_passed ; ${}
