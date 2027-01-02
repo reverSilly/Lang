@@ -44,7 +44,6 @@ std::optional<std::string_view> HybridLowerer::cp_const_symbol(const Ast::Expr* 
 
 int32_t HybridLowerer::compute_proto_sret_shape(const Ast::Expr* blk_expr, const Ast::Expr* proto_root) {
     if (!cp_ || !cp_->rt || !proto_root) return 0;
-    const auto* ptr_sl = reinterpret_cast<const Runtime::ShapeLayout*>(cp_->rt->shapes.pointer_shape);
     const Runtime::ShapeLayout* brk_sl = nullptr;
     if (const Opt::FrameSummary* fsum = cp_->frame(blk_expr)) {
         brk_sl = fsum->break_shape;
@@ -52,10 +51,10 @@ int32_t HybridLowerer::compute_proto_sret_shape(const Ast::Expr* blk_expr, const
     const Opt::AbstractValue* rav = cp_expr_summary(proto_root);
     if (!rav) return 0;
     if (rav->is_bottom()) {
-        return (brk_sl && brk_sl != ptr_sl) ? intern_cp_shape(brk_sl) : 0;
+        return brk_sl ? intern_cp_shape(brk_sl) : 0;
     }
     const Runtime::ShapeLayout* root_sl = rav->shape_layout(cp_->rt->shapes);
-    if (!root_sl || root_sl == ptr_sl) return 0;
+    if (!root_sl) return 0;
     if (brk_sl && brk_sl != root_sl) return 0;
     return intern_cp_shape(root_sl);
 }
@@ -339,8 +338,7 @@ llvm::Value* HybridLowerer::emit_static_block_placed(
             seed_args[seed_idx * 3 + 1]);
     }
 
-    const auto* ptr_sl = reinterpret_cast<const Runtime::ShapeLayout*>(cp_->rt->shapes.pointer_shape);
-    const int32_t sret_shape_id = (fsum.break_shape && fsum.break_shape != ptr_sl)
+    const int32_t sret_shape_id = fsum.break_shape
         ? intern_cp_shape(fsum.break_shape)
         : 0;
     const bool always_breaks = analysis_.frame_always_breaks_by_id(b_id);

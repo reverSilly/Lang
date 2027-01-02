@@ -548,7 +548,9 @@ static void test_lowered_val_boundary_and_zst_ir() {
     assert(het_ir.find("call %LangVal @lang_rt_block") == std::string::npos);
     assert(het_ir.find("call %LangVal @lang_rt_bind") == std::string::npos);
     assert(het_ir.find("@lang_builtin_shape_pointer = available_externally constant") != std::string::npos);
-    assert(het_ir.find("%br.res = phi %LangVal") != std::string::npos);
+    assert(het_ir.find("%br.res = alloca [3 x i64]") != std::string::npos);
+    assert(het_ir.find("%br.res = phi %LangVal") == std::string::npos);
+    assert(het_ir.find("@lang_rt_scratch_alloc") == std::string::npos);
 }
 
 static void test_nested_static_block_sret_ir() {
