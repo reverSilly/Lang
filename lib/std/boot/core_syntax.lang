@@ -82,7 +82,6 @@ iops := $#block(^(
  ; #drop(#field(#this, __parent))), $.F, __parent, #this, $.F) ;
 
 TWO   := $.W2 ;
-FOUR  := $.W4 ;
 EIGHT := $.W8 ;
 TEN   := $#block(^( a := $#deref(#field(#this, __parent)).EIGHT ; b := $#deref(#field(#this, __parent)).TWO ; #break(#evaluate(#proto($#deref(#field(#this, __parent)).p_add_i64))) ), $.F, __parent, #this, $.F) ;
 ASCII_ZERO := $#block(^(

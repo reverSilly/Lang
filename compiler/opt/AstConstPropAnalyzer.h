@@ -3,14 +3,11 @@
 #include "AstConstPropInternal.h"
 
 #include <algorithm>
-#include <cassert>
 #include <cstddef>
-#include <cstring>
 #include <deque>
 #include <optional>
 #include <span>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace reverSilly::Lang::Opt::Detail {
@@ -89,7 +86,6 @@ public:
         uint32_t alloc_id = 0;
         uint64_t desc = 0;
         const Ast::AstProtoVal* target = nullptr;
-        size_t bind_idx = 0;
     };
     struct SccState {
         std::vector<SccMember> members;

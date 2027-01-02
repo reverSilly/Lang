@@ -43,7 +43,7 @@ struct ProtoDescObject {
 };
 
 // Address-stable interned arena for portable immutable ProtoDesc handles (proto_desc_shape).
-// Also maintains the idempotent desc_addr <-> proto_addr cache used by `#proto(desc)`.
+// Also maintains the idempotent desc_addr -> proto_addr cache used by `#proto(desc)`.
 class ProtoDescArena {
 private:
     std::deque<ProtoDescObject> objects_;
@@ -53,7 +53,6 @@ private:
     std::unordered_map<std::string, uint64_t> ffi_bind_ptr_intern_;
     std::unordered_map<const void*, uint64_t> aot_fn_intern_;
     std::unordered_map<uint64_t, uint64_t> desc_to_proto_;
-    std::unordered_map<uint64_t, uint64_t> proto_to_desc_;
 
     template <typename Payload>
     uint64_t emplace(Payload&& p) {
@@ -72,7 +71,6 @@ public:
 
     std::optional<uint64_t> cached_proto(uint64_t desc_addr) const noexcept;
     void cache_proto(uint64_t desc_addr, uint64_t proto_addr);
-    std::optional<uint64_t> origin_desc(uint64_t proto_addr) const noexcept;
 };
 
 } // namespace reverSilly::Lang::Runtime

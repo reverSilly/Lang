@@ -776,7 +776,7 @@ bool FrameEnv::needs_weaken_mut() const noexcept {
     return false;
 }
 
-void FrameEnv::weaken_mut_slots(const ShapeArena&, EscapeSink* sink) {
+void FrameEnv::weaken_mut_slots(EscapeSink* sink) {
     for (size_t i = 0; i < dyn.entries.size(); ++i) {
         const FieldEntry& fe = dyn.entries[i];
         if (!fe.mutability() && fe.slot_state() == SlotState::Live) continue;

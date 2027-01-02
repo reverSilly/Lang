@@ -7,14 +7,12 @@
 #include <coroutine>
 #include <cstdint>
 #include <exception>
-#include <unordered_map>
 #include <utility>
 
 namespace reverSilly::Lang::Eval {
 
 using EvalOutcome = Runtime::EvalOutcome;
 using EvalTask = Runtime::EvalTask;
-using EvalStep = Runtime::EvalStep;
 
 struct CoroEntry {
     struct promise_type {
@@ -55,7 +53,7 @@ struct CoroEntry {
     }
 };
 
-// Core Evaluator: 4 Standalone AST Nodes + 20 Symmetric Core Builtins + C++20 Symmetric Coroutines
+// Core Evaluator: 3 Standalone AST Nodes + 22 Symmetric Core Builtins + C++20 Symmetric Coroutines
 class Evaluator {
 public:
     Runtime::RuntimeContext& rt;
@@ -69,8 +67,6 @@ public:
         Runtime::Value val;
         bool is_mut;
     };
-    Runtime::Value eval_block_sync(
-        uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr);
 
 private:
 
@@ -87,7 +83,6 @@ private:
     Runtime::Value run_entry_sync(CoroEntry&& entry);
     CoroEntry run_main_entry(Ast::ExprPtr expr);
     CoroEntry run_proto_entry(uint64_t proto_addr, bool* out_is_break);
-    CoroEntry run_block_entry(uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr);
     CoroEntry run_child_coro(Runtime::Coroutine* self, uint64_t proto_addr);
     EvalTask eval_block_into(uint64_t proto_addr, std::span<const BlockSeed> seeds, uint8_t* dst_ptr, uint8_t* scratch_mark = nullptr);
     EvalTask eval_proto(uint64_t proto_addr);

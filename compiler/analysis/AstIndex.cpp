@@ -1,5 +1,6 @@
 #include "AstIndex.h"
 
+#include "../ast/AstKey.h"
 #include "../runtime/AstValueBridge.h"
 #include "../utility/Overloaded.h"
 
@@ -48,11 +49,6 @@ int32_t AstIndex::intern_shape(const Ast::AstShape& shape) const {
 const Ast::AstShape* AstIndex::shape_layout(int32_t id) const noexcept {
     return (id > 0 && static_cast<size_t>(id) < shape_asts_.size())
         ? &shape_asts_[static_cast<size_t>(id)] : nullptr;
-}
-
-const Runtime::ShapeLayout* AstIndex::runtime_shape(int32_t id) const noexcept {
-    return (id > 0 && static_cast<size_t>(id) < shape_addrs_.size())
-        ? reinterpret_cast<const Runtime::ShapeLayout*>(shape_addrs_[static_cast<size_t>(id)]) : nullptr;
 }
 
 std::shared_ptr<AstIndex> AstIndex::build(const Ast::ExprPtr& root) {

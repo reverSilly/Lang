@@ -254,7 +254,7 @@ bool Analyzer::eval_mutual_scc(const SequenceExpr& seq, size_t eval_idx, FrameSt
         if (!fwd_ok[i] || !rev_ok[i]) continue;
         if (!dropped[i]) return false;
         if (i == *entry_cand) entry_pos = state.members.size();
-        state.members.push_back({cands[i].sym, cands[i].alloc_id, cands[i].desc, cands[i].target, cands[i].bind_idx});
+        state.members.push_back({cands[i].sym, cands[i].alloc_id, cands[i].desc, cands[i].target});
         scc_cands.push_back(&cands[i]);
     }
     if (!entry_pos || state.members.size() < 2) return false;
@@ -405,7 +405,7 @@ bool Analyzer::eval_mutual_scc(const SequenceExpr& seq, size_t eval_idx, FrameSt
 
     fs = *state.entries[*entry_pos];
     fs.mark_external_effect();
-    fs.weaken_all_mut(rt.shapes, &escape);
+    fs.weaken_all_mut(&escape);
     if (!any_normal && any_broke) {
         fs.cur_mut().flow = FlowState::Broke;
         fs.cur_mut().break_acc = join_values(rt.shapes, opts, fs.cur().break_acc, merged_break, 0, &escape);

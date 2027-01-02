@@ -4,7 +4,6 @@
 #if defined(LANG_HAS_LLVM)
 
 #include <algorithm>
-#include <cstring>
 #include <stdexcept>
 
 namespace reverSilly::Lang::Backend::Detail {

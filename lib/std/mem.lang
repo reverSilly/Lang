@@ -16,7 +16,6 @@ T     := $.c_con.\true ;
 Z     := $.c_con.u64_zero ;
 ONE   := $.c_con.u64_one ;
 W1    := $(($.c_con.raw1_shape).size) ;
-W4    := $(($.c_con.raw4_shape).size) ;
 W8    := $(($.c_con.raw8_shape).size) ;
 
 ! Stageable raw integer & comparison intrinsics !

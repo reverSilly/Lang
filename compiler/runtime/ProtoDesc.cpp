@@ -2,7 +2,6 @@
 
 #include "../utility/Overloaded.h"
 
-#include <cstring>
 #include <stdexcept>
 
 namespace reverSilly::Lang::Runtime {
@@ -113,12 +112,6 @@ std::optional<uint64_t> ProtoDescArena::cached_proto(uint64_t desc_addr) const n
 
 void ProtoDescArena::cache_proto(uint64_t desc_addr, uint64_t proto_addr) {
     desc_to_proto_[desc_addr] = proto_addr;
-    proto_to_desc_[proto_addr] = desc_addr;
-}
-
-std::optional<uint64_t> ProtoDescArena::origin_desc(uint64_t proto_addr) const noexcept {
-    if (auto it = proto_to_desc_.find(proto_addr); it != proto_to_desc_.end()) return it->second;
-    return std::nullopt;
 }
 
 } // namespace reverSilly::Lang::Runtime

@@ -1,6 +1,5 @@
 #include "AstConstPropAnalyzer.h"
 
-#include <cstring>
 #include <stdexcept>
 #include <vector>
 
@@ -79,7 +78,7 @@ EvalRes Analyzer::eval_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b,
                         else join_loop_stacks(rt.shapes, opts, *scc.back_entries[*target_idx], fs, false, &escape);
                     }
                     fs.mark_external_effect();
-                    fs.weaken_all_mut(rt.shapes, &escape);
+                    fs.weaken_all_mut(&escape);
                     EvalRes r{scc.ret_in[*target_idx], false};
                     if (source) r.residual = *source;
                     return r;
@@ -247,7 +246,7 @@ EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b
             }
             case K::Destroy:       fs.mark_external_effect(); return {AbstractValue::shaped(raw1_sl), false};
             case K::CoroRootFrame: fs.mark_external_effect(); return {AbstractValue::shaped(ptr_sl), false};
-            case K::Resume:        fs.mark_external_effect(); escape.mark_value_escaped(args[1].val); fs.weaken_all_mut(rt.shapes, &escape); return {unit_val(), false};
+            case K::Resume:        fs.mark_external_effect(); escape.mark_value_escaped(args[1].val); fs.weaken_all_mut(&escape); return {unit_val(), false};
 
             case K::Shape: {
                 const ShapeLayout* sl = args[0].val.shape_layout(rt.shapes);
@@ -675,7 +674,7 @@ EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b
                     if (r.trapped) return {AbstractValue::bottom(), false};
                     if (!r.fe || !r.slot) {
                         mark_unknown_slot_op(expr, fs, &args[0].val, &args[1].val);
-                        fs.weaken_all_mut(rt.shapes, &escape);
+                        fs.weaken_all_mut(&escape);
                         return {unit_val(), false};
                     }
                     fs.mark_outer_mutation(ss->frame_id);
@@ -733,7 +732,7 @@ EvalRes Analyzer::apply_builtin(const Ast::Expr* expr, const Ast::BuiltinExpr& b
                         return trap(expr, Diagnostic::Kind::WriteToImmutable, "#write immutable pointer", fs, depth);
                     }
                 }
-                fs.weaken_all_mut(rt.shapes, &escape);
+                fs.weaken_all_mut(&escape);
                 return {unit_val(), false};
             }
 

@@ -742,7 +742,6 @@ llvm::Function* HybridLowerer::try_monomorphic_target(const Ast::Expr* expr, int
     if (branch_idx == 0) {
         if (const auto* b = std::get_if<Ast::BuiltinExpr>(&expr->node)) {
             if (b->kind == Ast::BuiltinKind::Evaluate) pid = analysis_.monomorphic_eval_proto(expr);
-            else if (b->kind == Ast::BuiltinKind::Block) pid = analysis_.monomorphic_block_proto(expr);
         }
     } else {
         pid = analysis_.monomorphic_branch_proto(expr, branch_idx);

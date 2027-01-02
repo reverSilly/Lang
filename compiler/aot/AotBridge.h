@@ -70,7 +70,7 @@ uint64_t lang_rt_make_ffi_bind_ptr_desc(
     const char* cc,
     uint64_t cc_len);
 
-// --- Direct Arena / Stateful Runtime Intrinsics (ADR-0003 PR 3B) ---
+// --- Direct Arena / Stateful Runtime Intrinsics ---
 void lang_rt_field_map_insert(
     LangRtCtx* ctx, const void* fm, uint64_t sym, const void* rel_ptr, void* out_fm);
 void lang_rt_intern_shape(LangRtCtx* ctx, const void* shape_layout, void* out_ptr);

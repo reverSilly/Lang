@@ -1,4 +1,4 @@
-! lib/std/types.lang — Stdlib ZST-Marker Primitive Type System (Pure Layer 1)  !
+! lib/std/syntax/types.lang — Stdlib ZST-Marker Primitive Type System (Pure Layer 1)  !
 !                                                                              !
 ! Written in core_syntax Layer 1 ({}, "...", smart :=, =, if/else, while).     !
 ! Defines zero-overhead descriptive Shapes via ZST markers (07-types §2.2):    !

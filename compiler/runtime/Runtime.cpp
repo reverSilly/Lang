@@ -3,7 +3,6 @@
 
 #include <cstring>
 #include <stdexcept>
-#include <vector>
 
 namespace reverSilly::Lang::Runtime {
 

@@ -26,7 +26,6 @@ static_assert(
 
 struct ProtoClosureEntry {
     ffi_closure* closure = nullptr;
-    void* code = nullptr;
     uint64_t proto_addr = 0;
     bool returns_proto = false;
 };
@@ -406,7 +405,7 @@ uint64_t make_proto_closure(LangRtCtx* ctx, uint64_t proto_addr, bool returns_pr
         if (closure) ffi_closure_free(closure);
         throw std::runtime_error("#proto: ffi_closure_alloc failed");
     }
-    ctx->proto_closures.push_back(ProtoClosureEntry{closure, code, proto_addr, returns_proto});
+    ctx->proto_closures.push_back(ProtoClosureEntry{closure, proto_addr, returns_proto});
     ProtoClosureEntry& entry = ctx->proto_closures.back();
     if (ffi_prep_closure_loc(
             closure, const_cast<ffi_cif*>(&kCif.cif), &proto_closure_trampoline, &entry, code) != FFI_OK) {

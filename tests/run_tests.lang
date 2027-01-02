@@ -2,7 +2,7 @@
 ! tests/run_tests.lang — Unified Compile-Time & FFI E2E Test Driver            !
 !                                                                              !
 ! Usage: lang lib/std/start.lang tests/run_tests.lang                          !
-!   1. Stages lib/std/libc.lang at compile time (`to_proto` + `#block`)        !
+!   1. Stages lib/std/libc.lang at compile time (`proto_desc` + `#block`)        !
 !   2. Runs compile-time test `tests/test_ast_build.lang`                      !
 !   3. Lifts `libc` + cast intrinsics into `tests/test_ffi.lang` AST and runs  !
 !      it in a fresh isolated target RuntimeContext (`backends.interpreter`)   !
@@ -20,7 +20,7 @@ path := "tests/test_ast_build.lang" ;
 src  := #evaluate($.c_io.read_file) ; #drop(.path) ;
 ast  := #evaluate($.c_syn.parse) ; #drop(.src) ;
 ast_build_p := #proto(#evaluate($.c_ast.proto_desc)) ; #drop(.ast) ;
-res_ast_build := #block($.ast_build_p, $.F, __parent, #this, $.F) ;
+#block($.ast_build_p, $.F, __parent, #this, $.F) ;
 
 ! 3. Isolated target FFI test: lift `libc` + cast intrinsics into `tests/test_ffi.lang` !
 path := "tests/test_ffi.lang" ;
@@ -48,6 +48,6 @@ a_bind_t84  := #block($.lift_val, $.F, __parent, #this, $.F, name, trunc_8_4, $.
 a_bind_s48  := #block($.lift_val, $.F, __parent, #this, $.F, name, sext_4_8,  $.F, val, $.sext_4_8,  $.F) ;
 
 ast := #block($.ev, $.F, f, $.c_ast.seq, $.F, arena, $.arena, $.F, \0, $.a_bind_libc_desc, $.F, \1, $.a_init_libc, $.F, \2, $.a_bind_t84, $.F, \3, $.a_bind_s48, $.F, \4, $.ffi_body_ast, $.F) ;
-res_ffi := #evaluate($.caps.backends.interpreter.run) ; #drop(.ast) ;
+#evaluate($.caps.backends.interpreter.run) ; #drop(.ast) ;
 
 all_tests_passed

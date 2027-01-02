@@ -102,7 +102,6 @@ struct SymbolicProto {
 struct SymbolicBoundFfi {
     uint64_t args_shape_addr = 0;
     uint64_t ret_shape_addr = 0;
-    Runtime::SymbolId cc = 0;
     bool operator==(const SymbolicBoundFfi&) const noexcept = default;
 };
 
@@ -142,8 +141,8 @@ struct AbstractValue {
         return {SymbolicAddr{nullptr, fid, aid, off, true}};
     }
     static AbstractValue sym_proto(const Runtime::ProtoDescObject* d) noexcept { return {SymbolicProto{d}}; }
-    static AbstractValue sym_bound_ffi(uint64_t args_shape, uint64_t ret_shape, Runtime::SymbolId cc) noexcept {
-        return {SymbolicBoundFfi{args_shape, ret_shape, cc}};
+    static AbstractValue sym_bound_ffi(uint64_t args_shape, uint64_t ret_shape) noexcept {
+        return {SymbolicBoundFfi{args_shape, ret_shape}};
     }
     static AbstractValue shaped(const Runtime::ShapeLayout* sl);
     static AbstractValue shaped(const Runtime::ShapeLayout* sl, std::vector<ShapedField> f, std::vector<uint64_t> o = {});
@@ -177,7 +176,6 @@ inline AbstractValue AbstractValue::shaped(const Runtime::ShapeLayout* sl, std::
 }
 
 struct FrameSummary {
-    const Ast::Expr* block_expr = nullptr;
     uint32_t frame_id = 0;
     bool is_static_layout = false;
     uint64_t body_size = 0;
@@ -238,7 +236,6 @@ struct ConstPropStats {
     size_t folded_branches = 0;
     size_t folded_proto_targets = 0;
     size_t intrinsic_evals = 0;
-    size_t diagnostics_emitted = 0;
     size_t eliminated_dead_slots = 0;
     size_t eliminated_dead_binds = 0;
     size_t eliminated_dead_writes = 0;

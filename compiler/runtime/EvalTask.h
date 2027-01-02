@@ -5,7 +5,6 @@
 #include <coroutine>
 #include <exception>
 #include <utility>
-#include <variant>
 
 namespace reverSilly::Lang::Runtime {
 
@@ -66,17 +65,6 @@ struct EvalTask {
     };
 
     Awaiter operator co_await() && noexcept { return Awaiter{handle}; }
-};
-
-struct EvalStep {
-    std::variant<EvalOutcome, EvalTask> body;
-
-    static EvalStep sync(EvalOutcome out) noexcept {
-        return EvalStep{std::move(out)};
-    }
-    static EvalStep async(EvalTask task) noexcept {
-        return EvalStep{std::move(task)};
-    }
 };
 
 } // namespace reverSilly::Lang::Runtime

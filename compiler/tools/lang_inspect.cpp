@@ -13,11 +13,9 @@
 #include <fstream>
 #include <iostream>
 #include <map>
-#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -264,13 +262,6 @@ void dump_facts(const fs::path& dir,
     write_facts_2(dir, "cp_frame_ptr_unknown", facts.cp_frame_ptr_unknown);
 
     {
-        std::ofstream f(dir / "sym_table.tsv");
-        f << "sym_id\tname\n";
-        for (size_t sid = 1; sid <= facts.index->sym_count(); ++sid) {
-            f << sid << "\t" << facts.index->sym_name(static_cast<int32_t>(sid)) << "\n";
-        }
-    }
-    {
         std::ofstream f(dir / "proto_meta.tsv");
         f << "proto_id\trefs\teval_refs\tblock_refs\tshallow_exprs\ttransitive_exprs\tsnippet\n";
         for (const auto& [p, m] : meta) {
@@ -305,7 +296,7 @@ int main(int argc, char** argv) {
 
         if (!opts.dump_facts_dir.empty()) {
             dump_facts(opts.dump_facts_dir, facts, meta);
-            std::cout << "Dumped 20 Souffle EDB .facts files + sym_table.tsv + proto_meta.tsv to "
+            std::cout << "Dumped Souffle EDB .facts files + proto_meta.tsv to "
                       << opts.dump_facts_dir << "\n";
         }
 

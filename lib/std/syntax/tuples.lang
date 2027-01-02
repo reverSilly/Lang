@@ -24,7 +24,6 @@ u64_to_dec := `(
         T    := $#this.caps.constants.\true ;
         Z    := $#this.caps.constants.u64_zero ;
         p_op := $#this.env.eval_op ;
-        p_call := #proto($#this.env.call_op) ;
         #break("0") if ($#this.n_in == $#this.Z) else (
             n   := #allocate_val($#this.n_in, $#this.T) ;
             out := #allocate_val("", $#this.T) ;

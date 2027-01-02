@@ -1,7 +1,6 @@
 #pragma once
 
 #include "CoreAbi.h"
-#include "../utility/SymbolPool.h"
 
 #include <memory>
 #include <span>

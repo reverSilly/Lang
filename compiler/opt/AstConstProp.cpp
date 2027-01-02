@@ -13,7 +13,6 @@
 #include <cstring>
 #include <optional>
 #include <stdexcept>
-#include <unordered_set>
 
 namespace reverSilly::Lang::Opt {
 
@@ -144,7 +143,6 @@ EvalRes Analyzer::trap(const Ast::Expr* e, Diagnostic::Kind kind, std::string ms
                 } else {
                     diag_index_.emplace(dk, diagnostics.size());
                     diagnostics.push_back({sev, kind, e, std::move(msg)});
-                    ++stats.diagnostics_emitted;
                 }
             }
         }
@@ -384,7 +382,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> arg
             escape.mark_frame_escaped(child_fid);
             fs.clobber_escaped_frames(rt.shapes, &escape);
             fs.cur_mut().alloc_unknown_placeholder();
-            record_frame_summary(block_expr, FrameSummary{block_expr, child_fid, false, 0, 1, nullptr, {}, {}, {}, nullptr, true});
+            record_frame_summary(block_expr, FrameSummary{child_fid, false, 0, 1, nullptr, {}, {}, {}, nullptr, true});
             return {AbstractValue::shaped(ptr_sl), false};
         }
 
@@ -473,7 +471,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> arg
             if (!done.is_closed_world()) escape.mark_frame_escaped(done.frame_id);
             const bool blk_escaped = !done.is_closed_world() || escape.is_frame_escaped(done.frame_id);
             record_frame_summary(block_expr, FrameSummary{
-                block_expr, done.frame_id, done.is_closed_world(), done.dyn.peak_size,
+                done.frame_id, done.is_closed_world(), done.dyn.peak_size,
                 done.dyn.open_shape.align ? done.dyn.open_shape.align : 1, nullptr, {},
                 done.is_closed_world() ? std::move(seed_offsets) : std::vector<uint64_t>{},
                 done.is_closed_world() ? std::move(seed_shapes) : std::vector<const ShapeLayout*>{},
@@ -508,7 +506,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> arg
                     widen_frame_slots_for_recursion(*outer_act->rec_call_frame, &rec_child);
                 }
                 fs.mark_external_effect();
-                fs.weaken_all_mut(rt.shapes, &escape);
+                fs.weaken_all_mut(&escape);
                 if (outer_act->in_fixpoint && is_mut) {
                     if (const ShapeLayout* ret_sl = outer_act->ret_val.shape_layout(rt.shapes)) {
                         uint32_t aid = 0;
@@ -555,7 +553,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> arg
             auto run_block_iter = [&](const AbstractValue& guess, const FrameEnv* rec_frame,
                                       FrameStack& out_fs, FrameEnv& out_done, ActiveProto& out_act) {
                 out_fs = saved_fs;
-                out_fs.weaken_all_mut(rt.shapes, &escape);
+                out_fs.weaken_all_mut(&escape);
                 out_fs.push_frame(make_child(true, rec_frame));
                 active_protos_.push_back(ActiveProto{body, true, false, false, true, dynamic_branch_depth_, 0,
                                                      out_fs.cur().frame_id, out_fs.frames.size(),
@@ -633,7 +631,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> arg
             escape.mark_frame_escaped(done.frame_id);
         }
         const bool blk_escaped = !done.is_closed_world() || escape.is_frame_escaped(done.frame_id);
-        FrameSummary fsum{block_expr, done.frame_id, done.is_closed_world(), done.dyn.peak_size,
+        FrameSummary fsum{done.frame_id, done.is_closed_world(), done.dyn.peak_size,
                           done.dyn.open_shape.align ? done.dyn.open_shape.align : 1, nullptr, {},
                           done.is_closed_world() ? std::move(seed_offsets) : std::vector<uint64_t>{},
                           done.is_closed_world() ? std::move(seed_shapes) : std::vector<const ShapeLayout*>{},
@@ -690,7 +688,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> arg
         if (pe && emit_residual && !blk_act.hit_rec && !block_ext) {
             residual = fold_block(args, bval, fs);
         }
-        if (!residual && target && !blk_act.hit_rec && !blk_act.hit_cross_frame_rec) {
+        if (!residual && target && !blk_act.hit_rec) {
             residual = specialize(*target, candidate, args, versions_before != stats.recursive_versions);
         }
         if (const ShapeLayout* res_sl = bval.shape_layout(rt.shapes); res_sl && is_mut) {
@@ -823,13 +821,13 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
                         else join_loop_stacks(rt.shapes, opts, *outer_act->back_acc, fs, false, &escape);
                     }
                     fs.mark_external_effect();
-                    fs.weaken_all_mut(rt.shapes, &escape);
+                    fs.weaken_all_mut(&escape);
                     return {outer_act->ret_val, false};
                 }
                 if (outer_act->is_block) {
                     outer_act->hit_rec = true;
                     fs.mark_external_effect();
-                    fs.weaken_all_mut(rt.shapes, &escape);
+                    fs.weaken_all_mut(&escape);
                     clobber_current_frame(fs.cur_mut());
                     fs.cur_mut().break_acc = AbstractValue::top();
                     return {AbstractValue::top(), false};
@@ -844,7 +842,7 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
                     widen_frame_slots_for_recursion(*outer_act->rec_call_frame, &fs.cur());
                 }
                 fs.mark_external_effect();
-                fs.weaken_all_mut(rt.shapes, &escape);
+                fs.weaken_all_mut(&escape);
                 clobber_current_frame(fs.cur_mut());
                 fs.cur_mut().break_acc = AbstractValue::top();
                 return {AbstractValue::top(), false};
@@ -873,13 +871,13 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
         if (!act.hit_rec) {
             if (act.hit_cross_frame_rec) {
                 FrameStack widened_fs = iter_in;
-                widened_fs.weaken_all_mut(rt.shapes, &escape);
+                widened_fs.weaken_all_mut(&escape);
                 widen_frame_slots_for_recursion(widened_fs.cur_mut(), act.rec_call_frame ? &*act.rec_call_frame : nullptr);
                 active_protos_.push_back(ActiveProto{body, false, false, false, true, dynamic_branch_depth_, 0,
                                                      widened_fs.cur().frame_id, widened_fs.frames.size(), std::nullopt, std::nullopt});
                 EvalRes rw = eval_expr(body, widened_fs, depth);
                 active_protos_.pop_back();
-                cur_fs.weaken_all_mut(rt.shapes, &escape);
+                cur_fs.weaken_all_mut(&escape);
                 const AbstractValue w_brk = widened_fs.cur().break_acc;
                 FrameEnv& ccf = cur_fs.cur_mut();
                 ccf.break_acc = join_values(rt.shapes, opts, ccf.break_acc, w_brk, 0, &escape);
@@ -924,7 +922,7 @@ EvalRes Analyzer::eval_ast_proto_body(const Ast::Expr* body, FrameStack& fs, siz
             active_protos_.pop_back();
         }
         if (!converged) {
-            iter_in.weaken_all_mut(rt.shapes, &escape);
+            iter_in.weaken_all_mut(&escape);
             clobber_current_frame(iter_in.cur_mut());
             cur_fs = iter_in;
             active_protos_.push_back(ActiveProto{body, false, false, false, true, dynamic_branch_depth_, 0,
@@ -1025,7 +1023,7 @@ EvalRes Analyzer::apply_ffi_call_effects(uint64_t args_shape_addr, uint64_t ret_
         }
         // C FFI lacks LangRtCtx* (cannot mutate frame layout/binds), but can still
         // mutate Lang memory through passed or externally reachable pointers.
-        fs.weaken_all_mut(rt.shapes, &escape);
+        fs.weaken_all_mut(&escape);
         for (;;) {
             const size_t before_esc = escape.escaped.size();
             bool weakened_any = false;
@@ -1082,7 +1080,7 @@ EvalRes Analyzer::eval_proto(const Ast::Expr* site, const AbstractValue& pval, F
                     } else {
                         escape.mark_frame_escaped(cur.frame_id);
                     }
-                    return {AbstractValue::sym_bound_ffi(fb.spec.args_shape_addr, fb.spec.ret_shape_addr, fb.spec.cc), false};
+                    return {AbstractValue::sym_bound_ffi(fb.spec.args_shape_addr, fb.spec.ret_shape_addr), false};
                 },
                 [&](const FfiExternDesc& fe) -> EvalRes {
                     return apply_ffi_call_effects(fe.binding.args_shape_addr, fe.binding.ret_shape_addr, fs);
@@ -1185,8 +1183,8 @@ EvalRes Analyzer::eval_intrinsic_abs(const Ast::Expr* site, const IntrinsicSpec&
                 }
                 auto z0 = read_const<uint64_t>(*abs_args[0], rt.shapes.raw8_shape);
                 auto z1 = read_const<uint64_t>(*abs_args[1], rt.shapes.raw8_shape);
-                const bool aa_nonnull = aa && (!aa->has_frame || aa->offset == 0 || aa->alloc_id != 0 || aa->offset < (1ULL << 32));
-                const bool ab_nonnull = ab && (!ab->has_frame || ab->offset == 0 || ab->alloc_id != 0 || ab->offset < (1ULL << 32));
+                const bool aa_nonnull = aa && (!aa->has_frame || aa->alloc_id != 0 || aa->offset < (1ULL << 32));
+                const bool ab_nonnull = ab && (!ab->has_frame || ab->alloc_id != 0 || ab->offset < (1ULL << 32));
                 if ((aa_nonnull && z1 && *z1 == 0) || (ab_nonnull && z0 && *z0 == 0)) {
                     ++stats.intrinsic_evals;
                     return {push_const<uint8_t>(pool, rt.shapes.raw1_shape, 0), true};
@@ -1383,7 +1381,6 @@ ConstPropResult const_propagation(const Ast::ExprPtr& root, const ConstPropOptio
     res.stats.fixpoint_iterations += an.stats.fixpoint_iterations;
     res.stats.recursive_unrolls += an.stats.recursive_unrolls;
     res.stats.intrinsic_evals += an.stats.intrinsic_evals;
-    res.stats.diagnostics_emitted = an.stats.diagnostics_emitted;
     res.stats.eliminated_dead_slots += rw.stats.eliminated_dead_slots;
     res.stats.eliminated_dead_binds += rw.stats.eliminated_dead_binds;
     res.stats.eliminated_dead_writes += rw.stats.eliminated_dead_writes;

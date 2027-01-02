@@ -9,10 +9,9 @@
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 #include <sstream>
 #include <string>
-#include <string_view>
-#include <vector>
 
 int main(int argc, char** argv) {
     reverSilly::Lang::Runtime::Profiler::SummaryGuard _profile_guard;

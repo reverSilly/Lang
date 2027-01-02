@@ -4,7 +4,6 @@
 #include "Runtime.h"
 
 #include <cstdint>
-#include <unordered_map>
 
 namespace reverSilly::Lang::Runtime {
 

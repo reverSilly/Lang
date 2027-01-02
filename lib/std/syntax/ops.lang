@@ -503,7 +503,6 @@ ref_cmp     := #move(#block($.rt_call, $.F, __op, $.c_syn.ref,    $.F, fe, $.fe,
 ! ============================================================================ !
 build_if_bool_ast := `(
     #move(#block(^(
-        p_op  := $.env_eval_op ;
         n_F   := #move(#block($.env_call_op, $.F, __op, $.caps.ast.value,   $.F, arena, $.arena, $.F, val, $.F, $.F)) ;
         w_c   := #move(#block($.env_call_op, $.F, __op, $.caps.ast.word,    $.F, arena, $.arena, $.F, sym, __if_c, $.F)) ;
         w_raw := #move(#block($.env_call_op, $.F, __op, $.caps.ast.word,    $.F, arena, $.arena, $.F, sym, __raw, $.F)) ;
@@ -537,7 +536,6 @@ build_if_bool_ast := `(
         F, $.caps.constants.\false, $.caps.constants.\false,
         caps, $.caps, $.caps.constants.\false,
         arena, $.arena, $.caps.constants.\false,
-        env_eval_op, $.env.eval_op, $.caps.constants.\false,
         env_call_op, #proto($.env.call_op), $.caps.constants.\false,
         if_cond, $.if_cond, $.caps.constants.\false,
         if_then, $.if_then, $.caps.constants.\false,

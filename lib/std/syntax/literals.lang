@@ -1,4 +1,4 @@
-! lib/std/literals.lang — Typed Layer 1 Literals (depends on types.lang)       !
+! lib/std/syntax/literals.lang — Typed Layer 1 Literals (depends on types.lang)       !
 !                                                                              !
 ! Registers on fe:                                                             !
 !   - BoolTrue  ("true"  not_WordChar) -> types.true_val  (Boolean)               !
@@ -11,8 +11,7 @@ lit_env := #move(#block($.rt_struct, $.F,
     iops,    $.iops,       $.F,
     ten,     $.TEN,        $.F,
     zero_ch, $.ASCII_ZERO, $.F,
-    eval_op, $.p_eval_op,  $.F,
-    call_op, $.p_call_proto,    $.F
+    eval_op, $.p_eval_op,  $.F
 )) ;
 
 #drop(.h_env) ; h_env := $.lit_env ;
