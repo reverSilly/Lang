@@ -687,7 +687,7 @@ EvalRes Analyzer::eval_block(const Ast::Expr* block_expr, std::span<EvalRes> arg
         }
         Ast::ExprPtr residual;
         if (pe && emit_residual && !blk_act.hit_rec && !block_ext) {
-            residual = fold_block(args, bval, fs.cur());
+            residual = fold_block(args, bval, fs);
         }
         if (!residual && target && !blk_act.hit_rec && !blk_act.hit_cross_frame_rec) {
             residual = specialize(*target, candidate, args, versions_before != stats.recursive_versions);

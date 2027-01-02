@@ -136,6 +136,76 @@ void test_bounded_reentrant_shared_wrapper() {
     assert(run(root) == 99 && run(pe.root) == 99);
 }
 
+void test_cross_frame_lookup_folding() {
+    auto this_expr = [] { return make_expr<BuiltinExpr>(BuiltinKind::This, std::vector<ExprPtr>{}); };
+    auto field_of = [](ExprPtr base, const char* name) {
+        return make_expr<BuiltinExpr>(BuiltinKind::Field, std::vector<ExprPtr>{std::move(base), make_symbol_expr(name)});
+    };
+    auto deref_of = [](ExprPtr ptr) {
+        return make_expr<BuiltinExpr>(BuiltinKind::Deref, std::vector<ExprPtr>{std::move(ptr)});
+    };
+    auto block_of = [](ExprPtr body, std::vector<ExprPtr> seeds) {
+        auto proto = make_expr<BuiltinExpr>(BuiltinKind::Proto,
+            std::vector<ExprPtr>{make_expr<ValueExpr>(AstValue(AstProtoVal{std::move(body)}))});
+        std::vector<ExprPtr> args;
+        args.push_back(std::move(proto));
+        args.push_back(make_raw1(0));
+        for (auto& s : seeds) args.push_back(std::move(s));
+        return make_expr<BuiltinExpr>(BuiltinKind::Block, std::move(args));
+    };
+
+    // 3-hop upward lookup (lookup -> inner -> mid -> root) returning pointer to outer `target` slot.
+    auto lookup_3hop = make_break(field_of(
+        deref_of(field_of(deref_of(field_of(deref_of(field_of(this_expr(), "__parent")), "__parent")), "__parent")),
+        "target"));
+    auto inner_body = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_bind("p", deref_of(block_of(lookup_3hop, {make_symbol_expr("__parent"), this_expr(), make_raw1(0)})), 0),
+        make_expr<BuiltinExpr>(BuiltinKind::Write, std::vector<ExprPtr>{deref_of(make_this_field("p")), make_raw8(77)}),
+        make_break(make_raw8(0)),
+    });
+    auto mid_body = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_bind("inner", block_of(inner_body, {make_symbol_expr("__parent"), this_expr(), make_raw1(0)}), 0),
+        make_break(make_raw8(0)),
+    });
+    // Allocate `after` in the outer frame *after* the nested block to exercise late frame growth.
+    auto root = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_bind("target", make_raw8(0), 1),
+        make_bind("mid", block_of(mid_body, {make_symbol_expr("__parent"), this_expr(), make_raw1(0)}), 0),
+        make_bind("after", make_raw8(1), 0),
+        make_expr<BuiltinExpr>(BuiltinKind::Write, std::vector<ExprPtr>{
+            make_this_field("x"),
+            deref_of(make_this_field("target")),
+        }),
+    });
+    auto wrapped = make_expr<SequenceExpr>(std::vector<ExprPtr>{
+        make_bind("x", make_raw8(0), 1),
+        root,
+    });
+
+    auto pe = Opt::partial_eval(wrapped);
+    assert(pe.changed);
+    assert(run(wrapped) == 77 && run(pe.root) == 77);
+    // The lookup #block inside `inner` should fold into `#field(#deref(#field(#this, __parent)), target)`.
+    // Only the `mid` and `inner` #blocks remain (2 total, down from 3).
+    auto count_blocks = [](const auto& self, const ExprPtr& e) -> size_t {
+        if (!e) return 0;
+        size_t n = 0;
+        if (const auto* b = std::get_if<BuiltinExpr>(&e->node)) {
+            if (b->kind == BuiltinKind::Block) ++n;
+            for (const auto& arg : b->args) n += self(self, arg);
+        } else if (const auto* s = std::get_if<SequenceExpr>(&e->node)) {
+            for (const auto& item : s->items) n += self(self, item);
+        } else if (const auto* v = std::get_if<ValueExpr>(&e->node)) {
+            if (const auto* ap = std::get_if<AstProtoVal>(&v->value.data); ap && ap->ast) {
+                n += self(self, ap->ast);
+            }
+        }
+        return n;
+    };
+    assert(count_blocks(count_blocks, wrapped) == 3);
+    assert(count_blocks(count_blocks, pe.root) == 2);
+}
+
 } // namespace
 
 int main() {
@@ -143,6 +213,7 @@ int main() {
     test_nested_proto_boundary();
     test_pe_budgets();
     test_bounded_reentrant_shared_wrapper();
+    test_cross_frame_lookup_folding();
     std::cout << "test_partial_eval: ALL PASSED\n";
     return 0;
 }

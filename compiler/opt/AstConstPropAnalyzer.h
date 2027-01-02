@@ -135,7 +135,7 @@ public:
     Ast::ExprPtr run(const Ast::ExprPtr& root);
     Ast::ExprPtr reify_constant(const AbstractValue& value) const;
     void normalize_target(EvalRes& target);
-    Ast::ExprPtr fold_block(std::span<const EvalRes> args, const AbstractValue& value, const FrameEnv& parent);
+    Ast::ExprPtr fold_block(std::span<const EvalRes> args, const AbstractValue& value, const FrameStack& fs);
     const Ast::AstProtoVal* direct_target(const EvalRes& target) const;
     Ast::ExprPtr specialize(const Ast::AstProtoVal& target, const Ast::ExprPtr& candidate,
                             std::span<const EvalRes> block_args, bool contains_loop);
